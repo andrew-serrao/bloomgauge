@@ -7,6 +7,8 @@ import re
 
 LIMIT = 32768
 VERSION = re.compile(r'\d{1,3}\.\d{1,3}\.\d{1,4}')
+# A beta's number at the end of its notes id: "bloom-1.36.64-beta45" is Beta 45.
+BETA = re.compile(r'(?:^|-)beta([1-9]\d{0,3})\Z')
 
 
 def read_bounded(path):
@@ -35,11 +37,12 @@ def snapshot(resources=None):
         else pathlib.Path(__file__).resolve().parent
     )
     version = 'development'
+    channel = None
     try:
-        value = plistlib.loads(read_bounded(root.parent / 'Info.plist')).get(
-            'CFBundleShortVersionString'
-        )
+        info = plistlib.loads(read_bounded(root.parent / 'Info.plist'))
+        value = info.get('CFBundleShortVersionString')
         version = value if isinstance(value, str) and VERSION.fullmatch(value) else 'unknown'
+        channel = info.get('BloomReleaseChannel')
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         pass
     result = {'installedVersion': version, 'release': None}
@@ -66,6 +69,11 @@ def snapshot(resources=None):
             ):
                 return result
         result['release'] = notes
+        # Beta builds are known by their beta number too ("Beta 45 (1.36.64)"). Personal and
+        # source builds share the notes but not the name, so they show the version alone.
+        beta = BETA.search(notes['id'])
+        if channel == 'beta' and beta:
+            result['beta'] = int(beta.group(1))
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
         pass
     return result

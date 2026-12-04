@@ -5,16 +5,26 @@ import threading
 import time
 import unittest
 import urllib.error
-from unittest.mock import Mock
+import unittest.mock
+from unittest.mock import Mock, patch
+
+import alerts
+import tiny_jobs
 
 import test_remote
-from alerts import Alerts, event_key, without_amounts
+from alerts import Alerts, clock_label, event_key, without_amounts
 from history import History
 from live_earnings import EarningsPulse
 from notify_settings import DEFAULTS, NotificationSettings, merged, quiet_now
 
 ACCOUNT, DEVICE = 'acct', 'mac-1'
 NOON = time.mktime((2026, 9, 28, 12, 0, 0, 0, 0, -1))
+# The Manager's expected pay (expected_source.gather) for a trip's model and the one it left.
+EXPECTED = {
+    'qwen': {'usdPerHour': 0.31, 'tier': 'own', 'basis': {'source': 'own'}},
+    'gemma': {'usdPerHour': 0.08, 'tier': 'class', 'basis': {'source': 'shared'}},
+}
+NIGHT = time.mktime((2026, 9, 28, 23, 30, 0, 0, 0, -1))  # inside the suggested 22:00-07:00
 
 
 def fake_push(ready=True, accept=True):
@@ -62,6 +72,35 @@ class SettingsTests(Fixture):
         self.assertEqual(out['earnings'], {'usdPerHour': 0.25, 'minutes': 30})
         self.assertTrue(out['quietHours']['enabled'])
         self.assertEqual(NotificationSettings(self.h).get(), out)  # persisted
+
+    def test_quiet_hours_are_off_for_a_new_install(self):
+        """Andrew, Sep 30: alerts go out as soon as they can; the phone's Focus or Sleep mode
+        handles nights."""
+        self.assertIs(DEFAULTS['quietHours']['enabled'], False)
+        self.assertIs(self.settings.get()['quietHours']['enabled'], False)
+        self.assertFalse(quiet_now(self.settings.get(), NIGHT))
+
+    def test_saved_quiet_hours_keep_the_owners_choice(self):
+        """No migration: quiet hours were never on by default and only the owner's switch turns
+        them on. Settings an older build saved with the window untouched read as off; a window
+        the owner turned on is kept, the suggested 22:00-07:00 included."""
+        untouched = json.loads(json.dumps(DEFAULTS))  # saved after changing something else
+        untouched['kinds']['demandSpike'] = {'mac': True, 'phone': False}
+        for stored, held in (
+            (untouched, False),
+            ({'phoneAmounts': False}, False),  # an older file without quiet hours
+            ({'quietHours': {'enabled': True, 'start': '22:00', 'end': '07:00'}}, True),
+            ({'quietHours': {'enabled': True, 'start': '23:30', 'end': '06:15'}}, True),
+        ):
+            with self.subTest(stored=stored.get('quietHours')):
+                self.h.cache('notification-settings', stored)
+                out = NotificationSettings(self.h).get()
+                expected = stored.get('quietHours', DEFAULTS['quietHours'])
+                self.assertEqual(out['quietHours'], expected)
+                self.assertIs(quiet_now(out, NIGHT), held)
+                # Reading never rewrites the owner's saved quiet hours.
+                saved = self.h.cache('notification-settings')
+                self.assertEqual(saved.get('quietHours'), stored.get('quietHours'))
 
     def test_invalid_values_are_rejected_with_plain_messages(self):
         for change in (
@@ -127,7 +166,7 @@ class FanOutTests(Fixture):
     def test_both_channels_once_per_event(self):
         self.assertTrue(self.alerts.send(ACCOUNT, 'problems', 'e1', 'Title', 'Body'))
         self.assertTrue(self.alerts.send(ACCOUNT, 'problems', 'e1', 'Title', 'Body'))
-        self.push.enqueue_notice.assert_called_once_with(ACCOUNT, 'e1', 'Title', 'Body', screen='test')
+        self.push.enqueue_notice.assert_called_once_with(ACCOUNT, 'e1', 'Title', 'Body', screen='now')
         items = self.mac_items()
         self.assertEqual([(i['title'], i['body'], i['kind']) for i in items], [('Title', 'Body', 'problems')])
         self.assertEqual(self.alerts.recent(ACCOUNT)[0]['channels'], ['mac', 'phone'])
@@ -143,11 +182,50 @@ class FanOutTests(Fixture):
         self.push.enqueue_notice.assert_not_called()
         self.assertEqual(self.mac_items(), [])
         self.assertEqual(self.alerts.recent(ACCOUNT), [])
-        # Problems still come through quiet hours.
+        # Problems still come through quiet hours, unless the sender says one can wait.
         self.assertEqual(self.alerts.send(ACCOUNT, 'problems', 'e3', 'T', 'B'), 'sent')
+        self.assertEqual(len(self.mac_items()), 1)
+        quiet = self.alerts.send(ACCOUNT, 'problems', 'e4', 'T', 'B', urgent=False)
+        self.assertEqual(quiet, 'quiet')
         self.assertEqual(len(self.mac_items()), 1)
         self.save(quietHours={'enabled': False})
         self.assertEqual(self.alerts.send(ACCOUNT, 'earningsHigh', 'e2', 'T', 'B'), 'sent')
+        later = self.alerts.send(ACCOUNT, 'problems', 'e4', 'T', 'B', urgent=False)
+        self.assertEqual(later, 'sent')
+
+    def test_by_default_an_alert_at_night_goes_out_at_once(self):
+        """Quiet hours off (the default, Andrew Sep 30): at 23:30 an ordinary alert and good
+        news that would wait for quiet hours (urgent=False) both go right away."""
+        send = self.alerts.send
+        self.assertEqual(send(ACCOUNT, 'earningsHigh', 'e1', 'T', 'B', now=NIGHT), 'sent')
+        self.assertEqual(send(ACCOUNT, 'problems', 'e2', 'T', 'B', now=NIGHT, urgent=False), 'sent')
+        # A recovery that worked, as stall_control.send_pending sends it.
+        night = Alerts(self.h, self.settings, self.push, clock=lambda: NIGHT)
+        good_news = night.channel('problems').enqueue_notice(ACCOUNT, 'e3', 'T', 'B', urgent=False)
+        self.assertTrue(good_news)
+        self.assertEqual(self.push.enqueue_notice.call_count, 3)
+
+    def test_a_window_the_owner_turned_on_still_holds(self):
+        self.save(quietHours={'enabled': True, 'start': '22:00', 'end': '07:00'})
+        send = self.alerts.send
+        self.assertEqual(send(ACCOUNT, 'earningsHigh', 'e1', 'T', 'B', now=NIGHT), 'quiet')
+        good_news = send(ACCOUNT, 'problems', 'e2', 'T', 'B', now=NIGHT, urgent=False)
+        self.assertEqual(good_news, 'quiet')
+        self.assertEqual(send(ACCOUNT, 'problems', 'e3', 'T', 'B', now=NIGHT), 'sent')  # urgent
+        self.assertEqual(self.push.enqueue_notice.call_count, 1)
+        morning = NIGHT + 7.5 * 3600  # 07:00
+        self.assertEqual(send(ACCOUNT, 'earningsHigh', 'e1', 'T', 'B', now=morning), 'sent')
+
+    def test_an_alert_can_leave_the_phone_out(self):
+        mac_only = self.alerts.send(ACCOUNT, 'problems', 'e1', 'T', 'B', skip=('phone',))
+        self.assertEqual(mac_only, 'sent')
+        self.push.enqueue_notice.assert_not_called()
+        self.assertEqual([i['title'] for i in self.mac_items()], ['T'])
+        self.assertEqual(self.alerts.recent(ACCOUNT)[0]['channels'], ['mac'])
+        # With the Mac switched off for this kind, there is nowhere left: off, not held.
+        self.save(kinds={'problems': {'mac': False}})
+        nowhere = self.alerts.send(ACCOUNT, 'problems', 'e2', 'T', 'B', skip=('phone',))
+        self.assertEqual(nowhere, 'off')
 
     def test_phone_shows_amounts_unless_turned_off(self):
         self.assertIs(DEFAULTS['phoneAmounts'], True)  # Andrew, Sep 28
@@ -217,7 +295,7 @@ class MacRelayTests(Fixture):
         self.assertEqual(reply['pollSeconds'], 15)
         [item] = reply['items']
         self.assertEqual(item['id'], event_key(ACCOUNT, 'problems', 'e1'))
-        self.assertEqual(item['screen'], 'test')
+        self.assertEqual(item['screen'], 'now')
         self.assertEqual(self.alerts.poll(ACCOUNT, 'granted', NOON + 901)['items'], [])
         self.alerts.ack([item['id']], NOON + 1)
         self.assertEqual(self.mac_items(), [])
@@ -313,30 +391,113 @@ class ManagerTests(Fixture):
 
     def test_first_arming_check_then_excursion_start(self):
         self.save(phoneAmounts=False)  # amounts turned off for the phone; on by default
-        arming = {'model': 'qwen', 'since': NOON - 60, 'checks': 1, 'lastCheckAt': NOON - 60}
-        view = {'home': {'model': 'gemma'}, 'arming': {'model': 'qwen', 'ratio': 2.34}}
+        view = {'home': {'model': 'gemma'}, 'arming': {'model': 'qwen', 'ratio': 2.34, 'needed': 6}}
+        # The one rule (Oct 6): one ten-minute check ahead of home (of six) isn't news yet.
+        early = {'model': 'qwen', 'since': NOON - 600, 'checks': 1, 'lastCheckAt': NOON}
+        self.alerts.check_manager(ACCOUNT, NOON, self.optimizer({'arming': early, 'home': {'model': 'gemma'}}, view))
+        self.push.enqueue_notice.assert_not_called()
+        self.assertEqual(self.mac_items(), [])
+        # Four of six (within two checks of the move) is, 40 minutes into the run.
+        arming = {'model': 'qwen', 'since': NOON - 2400, 'checks': 4, 'lastCheckAt': NOON - 60}
         o = self.optimizer({'arming': arming, 'home': {'model': 'gemma'}}, view)
         self.alerts.check_manager(ACCOUNT, NOON, o)
         self.alerts.check_manager(ACCOUNT, NOON + 5, o)
         [item] = self.mac_items()
-        self.assertIn('qwen paying 2.3x gemma', item['body'])
+        self.assertIn('qwen paying more than gemma on Macs like this one', item['body'])
+        self.assertNotIn('×', item['body'])  # the lane's ratio has no source to name
+        # Every ten-minute check ahead of home, not an hourly one: two more checks to go.
+        self.assertIn('If it keeps paying more than gemma at every check until about', item['body'])
+        self.assertIn(clock_label(NOON - 60 + 1200), item['body'])
+        self.assertNotIn('hourly', item['body'])
         self.assertEqual(item['title'], 'BloomGauge · considering a switch')
         excursion = {
             'target': 'qwen',
             'from': 'gemma',
             'startedAt': NOON + 3600,
-            'predictedUsdPerHour': 0.31,
+            'predictedUsdPerHour': 0.12,  # the evidence lane's own math: never shown
         }
         o = self.optimizer({'excursion': excursion, 'home': {'model': 'gemma'}}, view)
-        self.alerts.check_manager(ACCOUNT, NOON + 3610, o)
-        self.alerts.check_manager(ACCOUNT, NOON + 3615, o)
+        with patch.object(alerts.expected_source, 'gather', return_value=EXPECTED):
+            self.alerts.check_manager(ACCOUNT, NOON + 3610, o)
+            self.alerts.check_manager(ACCOUNT, NOON + 3615, o)
         [item] = self.alerts.poll(ACCOUNT, 'granted', NOON + 3615)['items']  # the arming one expired
-        self.assertIn('Now serving qwen (was gemma) to catch high demand; expected about $0.31/h', item['body'])
+        self.assertIn(
+            'Now serving qwen (was gemma): Macs like yours earn more on it; expected about '
+            '$0.31/h (Your pay)',
+            item['body'],
+        )
+        self.assertEqual(item['title'], 'BloomGauge · switched models')
         self.assertNotIn('$', self.push.enqueue_notice.call_args.args[3])
         # Over or stale: nothing new.
         self.alerts.check_manager(ACCOUNT, NOON + 3700, self.optimizer({'excursion': {**excursion, 'endReason': 'x'}}))
         self.alerts.check_manager(ACCOUNT, NOON + 9000, self.optimizer({'excursion': excursion}))
         self.assertEqual(self.push.enqueue_notice.call_count, 2)
+
+    def test_standard_trip_names_its_own_pay_not_homes_rate(self):
+        """The 1.63 consistency audit: a Standard (pay now) trip stored home's rate as its
+        predictedUsdPerHour; the notice printed it as what the trip would earn and called a pay
+        switch a demand one."""
+        self.save(phoneAmounts=False)  # amounts turned off for the phone; on by default
+        view = {'at': NOON + 3600}
+        excursion = {
+            'target': 'qwen',
+            'from': 'gemma',
+            'startedAt': NOON + 3600,
+            'predictedUsdPerHour': 0.08,  # home's rate
+            'kind': 'rule',
+            'test': 'pay',
+            'payUsdPerHour': 0.12,
+            'homePayUsdPerHour': 0.08,
+        }
+        o = self.optimizer({'excursion': excursion, 'home': {'model': 'gemma'}}, view)
+        with patch.object(alerts.expected_source, 'gather', return_value=EXPECTED):
+            self.alerts.check_manager(ACCOUNT, NOON + 3610, o)
+        [item] = self.alerts.poll(ACCOUNT, 'granted', NOON + 3615)['items']
+        self.assertIn(
+            'Now serving qwen (was gemma): expected pay is about $0.31/h (Your pay) there against '
+            '$0.080/h (Macs like yours) on the model it left',
+            item['body'],
+        )
+        self.assertNotIn('demand', item['body'])
+        self.assertNotIn('$', self.push.enqueue_notice.call_args.args[3])
+
+    def test_a_trip_without_expected_pay_shows_no_figure(self):
+        """Andrew, Oct 29: every earnings figure says where it comes from, so with no expected
+        pay (an old collector, a read that failed) the notice names none."""
+        excursion = {'target': 'qwen', 'from': 'gemma', 'startedAt': NOON + 3600, 'predictedUsdPerHour': 0.31}
+        o = self.optimizer({'excursion': excursion, 'home': {'model': 'gemma'}}, {'at': NOON + 3600})
+        with patch.object(alerts.expected_source, 'gather', side_effect=RuntimeError('no view')):
+            self.alerts.check_manager(ACCOUNT, NOON + 3610, o)
+        [item] = self.alerts.poll(ACCOUNT, 'granted', NOON + 3615)['items']
+        self.assertIn('Now serving qwen (was gemma): Macs like yours earn more on it. ', item['body'])
+        self.assertNotIn('$', item['body'])
+
+    def test_step_words_match_the_apps_source_tag(self):
+        own = {'usdPerHour': 0.05, 'tier': 'own', 'basis': {'source': 'own'}}
+        self.assertEqual(alerts.expected_text(own), '$0.050/h (Your pay)')
+        mixed = {**own, 'basis': {'source': 'own', 'ownWeight': 0.6}}
+        self.assertEqual(alerts.step_words(mixed), 'Your pay + Macs like yours')
+        self.assertEqual(alerts.step_words({'tier': 'class', 'basis': {'source': 'shared'}}), 'Macs like yours')
+        self.assertEqual(alerts.step_words({'tier': 'class', 'basis': {'source': 'class'}}), 'List price')
+        self.assertEqual(alerts.step_words({'tier': 'network'}), 'Rough')
+        self.assertIsNone(alerts.expected_text(None))
+        self.assertIsNone(alerts.expected_text({'tier': 'own', 'usdPerHour': None}))
+
+    def test_load_rule_trip_names_the_rule_and_no_money(self):
+        view = {'at': NOON + 3600}
+        excursion = {
+            'target': 'qwen',
+            'from': 'gemma',
+            'startedAt': NOON + 3600,
+            'predictedUsdPerHour': 0.08,
+            'kind': 'rule',
+            'test': 'load',
+        }
+        o = self.optimizer({'excursion': excursion, 'home': {'model': 'gemma'}}, view)
+        self.alerts.check_manager(ACCOUNT, NOON + 3610, o)
+        [item] = self.alerts.poll(ACCOUNT, 'granted', NOON + 3615)['items']
+        self.assertIn('Now serving qwen (was gemma): your switch rule is met.', item['body'])
+        self.assertNotIn('$', item['body'])
 
     def test_old_or_restarted_arming_is_not_news_for_three_hours(self):
         old = {'model': 'qwen', 'since': NOON - 7200, 'checks': 1, 'lastCheckAt': NOON - 7200}
@@ -351,7 +512,7 @@ class ManagerTests(Fixture):
         other = {'model': 'llama', 'since': NOON + 7200, 'checks': 1, 'lastCheckAt': NOON + 7200}
         self.alerts.check_manager(ACCOUNT, NOON + 7200, self.optimizer({'arming': other}))
         self.assertEqual(self.push.enqueue_notice.call_count, 3)
-        self.assertIn('paying more than your home model', self.push.enqueue_notice.call_args_list[0].args[3])
+        self.assertIn('paying more than the model it runs', self.push.enqueue_notice.call_args_list[0].args[3])
 
 
 class SpikeTests(Fixture):
@@ -369,7 +530,7 @@ class SpikeTests(Fixture):
         self.alerts.check_spikes(ACCOUNT, DEVICE, NOON)  # still fresh: told once turned on
         self.alerts.check_spikes(ACCOUNT, DEVICE, NOON + 5)
         [item] = self.mac_items()
-        self.assertEqual((item['screen'], item['body']), ('demand', 'qwen: demand is 3.1x its usual level on Darkbloom right now.'))
+        self.assertEqual((item['screen'], item['body']), ('demand', 'qwen: load is 3.1× usual on Darkbloom right now.'))
         with self.h.lock:
             for i in range(3, 12):
                 self.h.db.execute(
@@ -380,6 +541,84 @@ class SpikeTests(Fixture):
         self.assertEqual(len(self.alerts.poll(ACCOUNT, 'granted', NOON)['items']), 10)  # a batch
         self.assertEqual(self.alerts.mac_status(ACCOUNT, NOON)['pending'], 10)
         self.assertIn('well above', self.mac_items()[-1]['body'])
+
+
+class TinyWaveTests(Fixture):
+    def optimizer(self, hour, recent):
+        """A store that answers tiny_jobs for the hour and for the last 15 minutes."""
+        store = Mock()
+        store.tiny_jobs.side_effect = lambda account, device, now, seconds=3600: tiny_jobs.summarize(
+            *(hour if seconds == 3600 else recent), seconds
+        )
+        return Mock(store=store)
+
+    def test_a_wave_alerts_the_mac_once_per_block_and_not_the_phone(self):
+        wave = self.optimizer((226, 189), (60, 50))
+        self.assertEqual(DEFAULTS['kinds']['tinyRequests'], {'mac': True, 'phone': False})
+        self.alerts.check_tiny(ACCOUNT, DEVICE, NOON, wave)
+        self.alerts.check_tiny(ACCOUNT, DEVICE, NOON + 600, wave)  # same block: once
+        [item] = self.mac_items()
+        self.assertEqual(item['screen'], 'overview')
+        self.assertIn('84% of this Mac\'s jobs in the last hour paid almost nothing', item['body'])
+        self.push.enqueue_notice.assert_not_called()
+        self.alerts.check_tiny(ACCOUNT, DEVICE, NOON + 13 * 3600, wave)  # a later block
+        self.assertEqual(len(self.mac_items()), 2)
+
+    def test_no_wave_no_alert(self):
+        for hour, recent in (
+            ((661, 1), (60, 0)),  # a normal hour
+            ((19, 19), (19, 19)),  # too few jobs to say
+            ((226, 189), (60, 5)),  # the hour was a wave but it has stopped
+            ((226, 189), (3, 3)),  # too quiet in the last 15 minutes to say it is going
+        ):
+            self.alerts.check_tiny(ACCOUNT, DEVICE, NOON, self.optimizer(hour, recent))
+        self.assertEqual(self.mac_items(), [])
+
+    def test_turned_off_it_stays_quiet(self):
+        self.save(kinds={'tinyRequests': {'mac': False}})
+        self.alerts.check_tiny(ACCOUNT, DEVICE, NOON, self.optimizer((226, 189), (60, 50)))
+        self.assertEqual(self.mac_items(), [])
+
+
+class NetworkLowTests(Fixture):
+    LOW = {'start': NOON - 6 * 3600, 'hours': 6, 'share': 0.42}
+
+    def sent(self):
+        with self.h.lock:
+            return self.h.db.execute(
+                "SELECT COUNT(*) FROM alert_events WHERE kind='networkLow'"
+            ).fetchone()[0]
+
+    def test_a_low_run_alerts_mac_and_phone_once(self):
+        self.assertEqual(DEFAULTS['kinds']['networkLow'], {'mac': True, 'phone': True})
+        with unittest.mock.patch('network_volume.low_demand', return_value=self.LOW) as low:
+            self.alerts.check_network_low(ACCOUNT, NOON)
+            self.alerts.check_network_low(ACCOUNT, NOON + 60)  # read every 10 minutes
+            self.assertEqual(low.call_count, 1)
+            self.alerts.check_network_low(ACCOUNT, NOON + 900)  # the same run: no second alert
+        [item] = self.mac_items()
+        self.assertEqual(item['screen'], 'demand')
+        self.assertIn('unusually low for 6 hours', item['body'])
+        self.assertIn('42% of usual', item['body'])
+        self.push.enqueue_notice.assert_called_once()
+
+    def test_a_second_run_within_12_hours_is_quiet_and_off_reads_nothing(self):
+        later = {**self.LOW, 'start': NOON + 3600}
+        with unittest.mock.patch('network_volume.low_demand', side_effect=[self.LOW, later, later]):
+            self.alerts.check_network_low(ACCOUNT, NOON)
+            self.alerts.check_network_low(ACCOUNT, NOON + 7 * 3600)  # a new run, 7 h on
+            self.assertEqual(self.sent(), 1)
+            self.alerts.check_network_low(ACCOUNT, NOON + 13 * 3600)  # past 12 h: it goes
+        self.assertEqual(self.sent(), 2)
+        self.save(kinds={'networkLow': {'mac': False, 'phone': False}})
+        with unittest.mock.patch('network_volume.low_demand') as low:
+            self.alerts.check_network_low(ACCOUNT, NOON + 30 * 3600)
+        low.assert_not_called()
+
+    def test_no_run_no_alert(self):
+        with unittest.mock.patch('network_volume.low_demand', return_value=None):
+            self.alerts.check_network_low(ACCOUNT, NOON)
+        self.assertEqual(self.mac_items(), [])
 
 
 class NotificationHTTPTests(unittest.TestCase):
@@ -406,7 +645,9 @@ class NotificationHTTPTests(unittest.TestCase):
         with self.read(self.local, '/api/notifications') as response:
             view = json.load(response)
         self.assertEqual(view['settings'], DEFAULTS)
-        self.assertEqual(set(view), {'settings', 'defaults', 'limits', 'mac', 'phone', 'earningsNow', 'recent', 'remote'})
+        expected = {'settings', 'defaults', 'limits', 'mac', 'phone', 'earningsNow', 'recent', 'remote'}
+        # A build with the optional power module adds its readings and setup hints.
+        self.assertEqual(set(view), expected | ({'power'} if collector.power else set()))
         self.assertFalse(view['remote'])
         headers = {'Content-Type': 'application/json', 'X-Bloom-Action': 'notifications'}
         out = self.post(self.local, '/api/notifications', {'action': 'save', 'settings': {'phoneAmounts': True}}, headers)
@@ -451,6 +692,11 @@ class NotificationHTTPTests(unittest.TestCase):
         self.denied(self.phone, path, {**headers, **self.headers}, b'{"action":"poll"}')
         reply = self.post(self.local, path, {'action': 'poll', 'permission': 'denied'}, headers)
         [item] = reply['items']
+        # The menu bar glance rides on the same poll (menubar_glance.py): no verdict yet here.
+        self.assertEqual(
+            set(reply['glance']), {'state', 'icon', 'title', 'pace', 'today', 'at'}
+        )
+        self.assertIn(reply['glance']['icon'], ('plain', 'alert', 'problem', 'paused'))
         for bad in ({'action': 'ack', 'ids': ['x']}, {'action': 'ack', 'ids': [item['id']] * 21}, {'action': 'poll', 'x': 1}):
             with self.assertRaises(urllib.error.HTTPError) as result:
                 self.post(self.local, path, bad, headers)

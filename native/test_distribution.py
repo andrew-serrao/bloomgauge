@@ -23,6 +23,11 @@ class DistributionTests(unittest.TestCase):
         self.dmg = Path(self.temp.name) / 'BloomGauge Beta.dmg'
         self.dmg.write_bytes(b'fixture signed container')
         self.calls = []
+        # Never pick up the operator's real API key configuration.
+        self.keydir = Path(self.temp.name) / 'asc'
+        patcher = patch.object(d, 'API_KEY_DIR', self.keydir)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def command(self, args, **kwargs):
         self.calls.append(args)
@@ -172,11 +177,59 @@ class DistributionTests(unittest.TestCase):
             d.finish(self.dmg, 'fixture-profile')
         self.assertEqual(target.read_text(), 'leave intact')
 
+    KEY_ID = 'ABCDE12345'
+    ISSUER = '69a6de7f-1234-47e3-e053-5b8c7c11a4d1'
+
+    def configure_key(self, mode=0o600, issuer=ISSUER):
+        (self.keydir / 'private_keys').mkdir(parents=True)
+        key = self.keydir / 'private_keys' / f'AuthKey_{self.KEY_ID}.p8'
+        key.write_text('fixture, never read')
+        key.chmod(mode)
+        (self.keydir / 'bloom-notary.json').write_text(
+            json.dumps({'keyId': self.KEY_ID, **({'issuerId': issuer} if issuer else {})})
+        )
+        return key
+
+    def test_keychain_profile_is_used_without_api_key_config(self):
+        self.assertEqual(d.auth('fixture-profile'), ['--keychain-profile', 'fixture-profile'])
+        with self.assertRaises(RuntimeError):
+            d.auth('')
+
+    def test_api_key_file_replaces_missing_keychain_profile(self):
+        key = self.configure_key()
+        expected = ['--key', str(key), '--key-id', self.KEY_ID, '--issuer', self.ISSUER]
+        self.assertEqual(d.auth(''), expected)
+        with patch.object(d, 'run', side_effect=self.command):
+            self.assertTrue(d.preflight(IDENTITY, '')['ready'])
+            d.submit(self.dmg, '')
+        submit = next(c for c in self.calls if c[1:3] == ['notarytool', 'submit'])
+        self.assertNotIn('--keychain-profile', submit)
+        self.assertEqual(submit[submit.index('--key'):submit.index('--key') + 6], expected)
+
+    def test_individual_api_key_has_no_issuer(self):
+        key = self.configure_key(issuer=None)
+        self.assertEqual(d.auth(''), ['--key', str(key), '--key-id', self.KEY_ID])
+        with patch.object(d, 'run', side_effect=self.command):
+            d.submit(self.dmg, '')
+        submit = next(c for c in self.calls if c[1:3] == ['notarytool', 'submit'])
+        self.assertNotIn('--issuer', submit)
+
+    def test_api_key_file_must_be_private_and_ids_valid(self):
+        self.configure_key(mode=0o644)
+        with self.assertRaises(RuntimeError):
+            d.auth('fixture-profile')
+        with patch.object(d, 'run', side_effect=self.command):
+            self.assertFalse(d.preflight(IDENTITY, 'fixture-profile')['ready'])
+        (self.keydir / 'bloom-notary.json').write_text(json.dumps({'keyId': 'bad id', 'issuerId': self.ISSUER}))
+        with self.assertRaises(RuntimeError):
+            d.auth('fixture-profile')
+
     def test_customer_notes_do_not_claim_unverified_notarization(self):
         source = Path(__file__).parent / 'BETA_README.txt'
         self.assertEqual(d.installer_readme(source, False), source.read_text())
         signed = d.installer_readme(source, True)
-        self.assertIn('must finish notarization', signed)
+        self.assertIn('signed with Apple Developer ID', signed)
+        self.assertNotIn('organizer', signed)
         self.assertNotIn('this preview is not notarized', signed)
         self.assertNotIn('DEVELOPER PREVIEW.', signed)
 

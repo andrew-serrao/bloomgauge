@@ -1,0 +1,230 @@
+/* Beta 59 Control › Now: preview + Confirm (mode-confirm-bar.tsx). The app's dark look and green
+   accent (work/beta59/mock/modes-59-mock2.html). */
+.optimizer-mode-picker button.mode-current:not([aria-pressed='true']) {
+  border-color: var(--c-4f8f74);
+}
+.optimizer-mode-picker .mode-tag,
+.mode-field-sub .mode-tag {
+  display: inline-block;
+  justify-self: start;
+  font-style: normal;
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  vertical-align: middle;
+  background: var(--c-173129);
+  color: var(--c-82efb5);
+}
+.mode-field-sub .mode-tag {
+  margin-left: 0;
+  background: transparent;
+  border: 1px solid var(--c-b8a8ec);
+  color: var(--c-b8a8ec);
+}
+.mode-choices {
+  display: grid;
+  gap: 16px;
+  margin-top: 16px;
+}
+.mode-field {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.mode-field-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 14px;
+  color: var(--c-eaf0f4);
+}
+.mode-field-sub {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--c-9eb4ac);
+}
+.mode-field select {
+  appearance: none;
+  width: 100%;
+  min-height: 44px;
+  padding: 12px 12px;
+  border: 1px solid var(--c-2d3d44);
+  border-radius: 10px;
+  background: var(--c-121c24);
+  color: var(--c-eaf0f4);
+  font: inherit;
+}
+.mode-field select.placeholder {
+  color: var(--c-9eb4ac);
+}
+.mode-field select:focus-visible,
+.mode-chip:focus-visible {
+  outline: 2px solid var(--c-a995ff);
+  outline-offset: 2px;
+}
+.mode-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.mode-chip {
+  min-height: 36px;
+  padding: 8px 12px;
+  border: 1px solid var(--c-2d3d44);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--c-dce8e2);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+.mode-chip[aria-pressed='true'] {
+  border-color: var(--c-69d4a2);
+  background: var(--c-173129);
+  color: var(--c-82efb5);
+}
+.mode-chip:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.manual-picker-row .model-estimate {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-left: auto;
+  padding-left: 8px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  color: var(--c-9eb4ac);
+  white-space: nowrap;
+}
+/* Phone (Andrew, Oct 30): the pay and its source chip squeezed the name to one letter a line.
+   The name takes the row; the pay and chip go on their own line under it. */
+@media (max-width: 640px) {
+  /* Two classes: app/globals.css (display: flex) can load after this file. */
+  .manual-picker-rows .manual-picker-row {
+    display: grid;
+    grid-template-columns: 20px minmax(0, 1fr);
+    column-gap: 12px;
+  }
+  .manual-picker-rows .manual-picker-row .model-estimate {
+    grid-column: 2;
+    justify-content: flex-start;
+    margin: 2px 0 0;
+    padding-left: 0;
+  }
+}
+.manual-picker-row.selected .model-estimate {
+  color: var(--c-82efb5);
+}
+.manual-set-sum {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.mode-confirm-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  display: grid;
+  gap: 8px;
+  margin: 16px -4px 0;
+  /* No home-indicator inset: on the phone this bar sits in the scroll area, which already ends
+     above the tab bar that carries the inset (globals.css .app-bottom-nav). */
+  padding: 12px 16px;
+  border: 1px solid var(--c-2d3d44);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--c-121a22) 94%, transparent);
+  backdrop-filter: blur(8px);
+}
+.mode-confirm-bar > p[role='status'] {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--c-dce8e2);
+}
+/* A caution under the line (starting a Qwen model: it writes far more to the SSD). */
+.mode-confirm-bar > p.mode-confirm-note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--warn);
+}
+.mode-confirm-buttons {
+  display: flex;
+  gap: 8px;
+}
+.mode-confirm-buttons > * {
+  flex: 1;
+}
+/* The Manager's two choices (Andrew, Oct 29): Recommended or a model you pick. */
+.manager-run-options {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.manager-run-options button {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  text-align: left;
+  border: 1px solid var(--c-354350);
+  background: var(--c-121a22);
+  border-radius: 10px;
+  padding: 14px 16px;
+  color: var(--c-acb9c5);
+  min-width: 0;
+  font: inherit;
+  cursor: pointer;
+}
+.manager-run-options button > span:last-child {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.manager-run-options strong {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--c-eaf0f4);
+}
+.manager-run-options small {
+  font-size: 12px;
+  line-height: 1.45;
+}
+.manager-run-dot {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border-radius: 50%;
+  border: 2px solid var(--c-9eb4ac);
+}
+.manager-run-options button[aria-checked='true'] {
+  background: var(--c-172d25);
+  border-color: var(--c-69d4a2);
+  color: var(--c-a6e9c9);
+  box-shadow: inset 0 0 0 1px var(--c-69d4a233);
+}
+.manager-run-options button[aria-checked='true'] .manager-run-dot {
+  border-color: var(--c-69d4a2);
+  box-shadow: inset 0 0 0 3px var(--c-172d25), inset 0 0 0 8px var(--c-69d4a2);
+}
+.manager-run-options button:disabled:not([aria-checked='true']) {
+  opacity: 0.55;
+  cursor: default;
+}
+.manager-run-options button:focus-visible {
+  outline: 2px solid var(--c-a995ff);
+  outline-offset: 3px;
+}
+@media (max-width: 680px) {
+  .manager-run-options {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+}

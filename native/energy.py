@@ -71,7 +71,12 @@ class Energy:
     def observe(self, account, device, hardware, now):
         at, watts = hardware.get('at'), hardware.get('systemWatts')
         source = hardware.get('powerSource')
+        # Which SMC key the reading came from (PSTR on laptops; PDTR/PD0R fallback on desktops
+        # since beta 53): the report's source label says the real one.
+        key = hardware.get('systemPowerKey')
         with self.lock:
+            if isinstance(key, str) and key in ('PSTR', 'PDTR', 'PD0R'):
+                self.power_key = key
             if (
                 not account
                 or not device
@@ -249,6 +254,6 @@ class Energy:
             'bucketSeconds': step,
             'totals': totals,
             'comparison': comparison,
-            'source': 'Apple SMC PSTR · uncalibrated internal system power',
+            'source': 'Apple SMC %s · uncalibrated internal system power' % getattr(self, 'power_key', 'PSTR'),
             'method': 'All Mac activity, not just Darkbloom. Trapezoidal integration of readings no more than five seconds apart. Costs apply only on AC; battery/UPS and missing readings have no cost estimate. Whole minutes inside this range only. No wall-power efficiency assumption.',
         }

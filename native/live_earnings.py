@@ -10,14 +10,121 @@ from email.utils import parsedate_to_datetime
 from history import epoch
 from forecast import hour_start, monitor_hour_start
 from optimizer_store import device_id
+from earnings_gaps import GapLumps
+import tiny_jobs
 from model_combinations import selection_key
 
 POLL_SECONDS = 20
 CACHE_SECONDS = 20
 # Until earlier sessions give a model set 30 minutes, the running session's settled
 # minutes build its first baseline once they are this old, so the live 5-minute
-# reading is never compared with itself.
+# reading is never compared with itself. (The steady 30-minute reading can share up to
+# 20 minutes with that first baseline, which only pulls its rating toward 1×.)
 CURRENT_SESSION_LAG = 600
+# Pace windows, in seconds of this session. Darkbloom pays a request when it finishes, so a
+# few long requests finishing close together spike a short window: JMe's 4-model M5 Ultra read
+# 3.2× its usual pace on the 5-minute window while its hour came in near normal (Oct 3). The
+# 30-minute window is the steady pace the meter, Overview and the menu bar show; 60 seconds
+# and 5 minutes stay as quick views, and the last hour reads like the hourly bars.
+PACE_WINDOWS = (60, 300, 1800, 3600)
+STEADY_PACE_WINDOW = '1800'
+# A time-of-day comparison needs this much: at least CONTEXT_MIN_DATES dates with at least
+# CONTEXT_DATE_SECONDS of warm time near the hour, CONTEXT_MIN_SECONDS in all, each date's
+# weight capped at CONTEXT_DATE_CAP_SECONDS (historical_baseline; beta 57's "× normal for 5 PM"
+# line under the Pulse meter, collector.mac_reference's hourNormals, uses the same rule).
+CONTEXT_HOUR_RADIUS = 1
+CONTEXT_MIN_DATES = 3
+CONTEXT_DATE_SECONDS = 1800
+CONTEXT_MIN_SECONDS = 7200
+CONTEXT_DATE_CAP_SECONDS = 3600
+
+
+def near_clock_hour(hour, target, radius=CONTEXT_HOUR_RADIUS):
+    """Local clock hours `radius` or fewer apart, around midnight too (23 is next to 0)."""
+    gap = abs(hour - target) % 24
+    return min(gap, 24 - gap) <= radius
+
+
+def dated_rate(dates):
+    """historical_baseline's time-of-day rule over {date: {'seconds', 'usd'}} (warm time and paid
+    credits near the hour on each local date): (rate $/h, seconds, dates) or None when fewer than
+    CONTEXT_MIN_DATES dates hold CONTEXT_DATE_SECONDS each, or they hold under
+    CONTEXT_MIN_SECONDS. Each date weighs at most CONTEXT_DATE_CAP_SECONDS, so one busy date
+    can't set the pattern; scattered short bursts on otherwise unobserved dates never qualify."""
+    days = [day for day in dates.values() if day['seconds'] >= CONTEXT_DATE_SECONDS]
+    seconds = sum(day['seconds'] for day in days)
+    if len(days) < CONTEXT_MIN_DATES or seconds < CONTEXT_MIN_SECONDS:
+        return None
+    weights = [min(day['seconds'], CONTEXT_DATE_CAP_SECONDS) for day in days]
+    rate = sum(
+        day['usd'] * 3600 / day['seconds'] * weight for day, weight in zip(days, weights)
+    ) / sum(weights)
+    return rate, seconds, len(days)
+
+
+class LocalClock:
+    """Local (day number, hour, weekday) of a timestamp, as datetime.fromtimestamp(at).astimezone()
+    gives them, without asking the system for the time zone on every one of tens of thousands of
+    minutes (that call re-reads TZ each time and was the cost of historical_baseline and
+    hour_normals). One offset is looked up per six-hour block; a block with a clock change inside
+    (offset differs between its ends) is answered the exact way. The day number is the local
+    date's identity (days since 1970-01-01), the weekday counts Monday as 0 like date.weekday()."""
+
+    BLOCK = 21600
+
+    def __init__(self):
+        self.offsets = {}
+
+    @staticmethod
+    def exact(at):
+        local = datetime.fromtimestamp(at).astimezone()
+        return local.utcoffset().total_seconds(), local
+
+    def parts(self, at):
+        block = int(at // self.BLOCK)
+        offset = self.offsets.get(block)
+        if offset is None:
+            start = block * self.BLOCK
+            first = self.exact(start)[0]
+            offset = first if first == self.exact(start + self.BLOCK - 1)[0] else False
+            self.offsets[block] = offset
+        if offset is False:
+            offset = self.exact(at)[0]
+        shifted = at + offset
+        day = int(shifted // 86400)
+        return day, int(shifted % 86400 // 3600), (day + 3) % 7
+
+
+def hour_normals(minutes):
+    """This Mac's normal $/h for each local clock hour, across all days (never one weekday):
+    {hour: {'ratePerHour', 'hours', 'days'}} for the hours dated_rate qualifies, each from the
+    minutes ({'at', 'usd', 'seconds'}) in that clock hour and one hour either side, dated in the
+    Mac's timezone at each minute (DST included), as historical_baseline's 'hour' scope."""
+    slots = {}  # (local day, local hour) -> [seconds, usd]
+    clock = LocalClock()
+    for m in minutes or []:
+        at, usd, seconds = m.get('at'), m.get('usd'), m.get('seconds')
+        if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in (at, usd, seconds)):
+            continue
+        if seconds <= 0:
+            continue
+        day, hour, _ = clock.parts(at)
+        slot = slots.setdefault((day, hour), [0.0, 0.0])
+        slot[0] += seconds
+        slot[1] += usd
+    out = {}
+    for target in range(24):
+        dates = {}
+        for (day, hour), (seconds, usd) in slots.items():
+            if near_clock_hour(hour, target):
+                d = dates.setdefault(day, {'seconds': 0.0, 'usd': 0.0})
+                d['seconds'] += seconds
+                d['usd'] += usd
+        found = dated_rate(dates)
+        if found:
+            rate, seconds, days = found
+            out[target] = {'ratePerHour': round(rate, 6), 'hours': round(seconds / 3600, 2), 'days': days}
+    return out
 
 
 def historical_baseline(rows, models, now):
@@ -31,9 +138,10 @@ def historical_baseline(rows, models, now):
     require at least three dates and two hours, and cap each date's weight.
     """
     local_now = datetime.fromtimestamp(now).astimezone()
-    dated = [(r, datetime.fromtimestamp(r['at']).astimezone()) for r in rows]
+    clock = LocalClock()
+    dated = [(r, clock.parts(r['at'])) for r in rows]  # (row, (day, hour, weekday))
     total_seconds = sum(r['seconds'] for r in rows)
-    total_days = len({local.date() for _, local in dated})
+    total_days = len({local[0] for _, local in dated})
     result = {
         'ratePerHour': sum(r['usd'] for r in rows) * 3600 / total_seconds
         if total_seconds >= 1800
@@ -62,15 +170,11 @@ def historical_baseline(rows, models, now):
         )
         return result
 
-    near_hour = [
-        (r, local)
-        for r, local in dated
-        if min(abs(local.hour - local_now.hour), 24 - abs(local.hour - local_now.hour)) <= 1
-    ]
+    near_hour = [(r, local) for r, local in dated if near_clock_hour(local[1], local_now.hour)]
     candidates = (
         (
             'weekday_hour',
-            [(r, local) for r, local in near_hour if local.weekday() == local_now.weekday()],
+            [(r, local) for r, local in near_hour if local[2] == local_now.weekday()],
             local_now.strftime('%A') + 's',
         ),
         (
@@ -78,7 +182,7 @@ def historical_baseline(rows, models, now):
             [
                 (r, local)
                 for r, local in near_hour
-                if (local.weekday() >= 5) == (local_now.weekday() >= 5)
+                if (local[2] >= 5) == (local_now.weekday() >= 5)
             ],
             'weekends' if local_now.weekday() >= 5 else 'weekdays',
         ),
@@ -87,27 +191,23 @@ def historical_baseline(rows, models, now):
     for scope, items, day_label in candidates:
         dates = {}
         for row, local in items:
-            day = dates.setdefault(local.date(), {'seconds': 0, 'usd': 0})
+            day = dates.setdefault(local[0], {'seconds': 0, 'usd': 0})
             day['seconds'] += row['seconds']
             day['usd'] += row['usd']
         # Scattered short bursts on otherwise unobserved dates cannot qualify.
-        days = [day for day in dates.values() if day['seconds'] >= 1800]
-        seconds = sum(day['seconds'] for day in days)
-        if len(days) < 3 or seconds < 7200:
+        found = dated_rate(dates)
+        if not found:
             continue
-        weights = [min(day['seconds'], 3600) for day in days]
-        rate = sum(
-            day['usd'] * 3600 / day['seconds'] * weight for day, weight in zip(days, weights)
-        ) / sum(weights)
+        rate, seconds, days = found
         result.update(
             ratePerHour=rate,
             hours=seconds / 3600,
-            days=len(days),
+            days=days,
             scope=scope,
             dayWeightCapHours=1,
             detail=(
                 f'Comparable {day_label} around this local hour (the current clock hour and one hour '
-                f'either side), across {len(days)} earlier dates in the last 30 days. '
+                f'either side), across {days} earlier dates in the last 30 days. '
                 'Each date contributes at most one warm hour of weight; verified warm idle time '
                 'is included. Other models and the current session are excluded.'
             ),
@@ -264,6 +364,73 @@ def shared_view(overlay):
     return view
 
 
+LEDGER_ROWS = """SELECT CAST(at/60 AS INT)*60 at,model,SUM(micro_usd) usd,COUNT(*) jobs
+    FROM credits WHERE account=? AND at>=? AND at<=? GROUP BY 1,model ORDER BY 1"""
+# Re-read every credit at least this often, whatever the change log says.
+LEDGER_FULL_SECONDS = 3600
+
+
+def add_ledger_rows(hours, rows):
+    """Add per-minute, per-model credit totals (LEDGER_ROWS) to local-hour buckets."""
+    for row in rows:
+        at = hour_start(row['at'])
+        model = row['model']
+        h = hours.setdefault(
+            at, {'at': at, 'usd': 0, 'jobs': 0, 'categories': {}, 'categoryJobs': {}}
+        )
+        h['usd'] = (round(h['usd'] * 1e6) + row['usd']) / 1e6
+        h['jobs'] += row['jobs'] if model != 'base_reward' else 0
+        h['categories'][model] = (round(h['categories'].get(model, 0) * 1e6) + row['usd']) / 1e6
+        h['categoryJobs'][model] = h['categoryJobs'].get(model, 0) + row['jobs']
+
+
+class LedgerHours:
+    """Hourly totals of the whole saved credit ledger, for api_hourly_snapshot.
+
+    Re-totalling every credit on each earnings poll (every 20 s) was about half of the
+    engine's CPU with a long history, almost all of it for hours that never change. Here only
+    the hours from the earliest credit saved since the last read (History.credit_changes),
+    and from the hour of the last read (credits whose time has now come), are read again;
+    older hours are kept. Every credit is read again when the log can't tell, when the clock
+    or the time zone moved, and at least once an hour. Kept hour dicts are shared with
+    earlier views and never changed; changed hours get new dicts.
+    """
+
+    def __init__(self, history):
+        self.h = history
+        self.account = self.seq = self.read_at = self.zone = None
+        self.full_at = 0
+        self.hours, self.first = {}, None
+
+    def read(self, account, now):
+        """({hour start: totals} in time order, earliest credit minute or None). Call with
+        the history lock held, so the change log and the rows agree."""
+        seq, changed, whole = self.h.credit_changes(
+            account, self.seq if account == self.account else None
+        )
+        zone = (time.localtime(now).tm_gmtoff, time.localtime(now).tm_zone)
+        if (
+            whole
+            or self.read_at is None
+            or now < self.read_at
+            or now - self.full_at >= LEDGER_FULL_SECONDS
+            or zone != self.zone
+        ):
+            hours, first, low = {}, None, float('-inf')
+            self.full_at = now
+        else:
+            low = hour_start(self.read_at if changed is None else min(self.read_at, changed))
+            hours = {at: h for at, h in self.hours.items() if at < low}
+            first = self.first
+        rows = self.h.db.execute(LEDGER_ROWS, (account, low, now)).fetchall()
+        add_ledger_rows(hours, rows)
+        if rows and (first is None or rows[0]['at'] < first):
+            first = rows[0]['at']
+        self.account, self.seq, self.read_at, self.zone = account, seq, now, zone
+        self.hours, self.first = hours, first
+        return hours, first
+
+
 class EarningsPulse:
     def __init__(self, history, projection):
         self.h, self.projection = history, projection
@@ -273,6 +440,8 @@ class EarningsPulse:
         self.baseline_key, self.baseline_at, self.baseline = None, 0, None
         self.total_key, self.session_total = None, None
         self.overlay_key, self.overlay = None, None
+        self.ledger_hours = LedgerHours(history)
+        self.windows_key, self.windows = None, {}
         with self.h.lock:
             self.h.db.execute("""CREATE TABLE IF NOT EXISTS pulse_connections(
                 account TEXT,session INTEGER,device TEXT,provider TEXT,
@@ -417,13 +586,8 @@ class EarningsPulse:
         """
         key = ('api-ledger', account, earnings.get('updatedAt'), earnings.get('status'))
         if key != self.overlay_key:
-            hours = {}
             with self.h.lock:
-                rows = self.h.db.execute(
-                    """SELECT CAST(at/60 AS INT)*60 at,model,SUM(micro_usd) usd,COUNT(*) jobs
-                    FROM credits WHERE account=? AND at<=? GROUP BY 1,model ORDER BY 1""",
-                    (account, now),
-                ).fetchall()
+                hours, first = self.ledger_hours.read(account, now)
                 try:
                     coverage = [
                         tuple(r)
@@ -434,19 +598,9 @@ class EarningsPulse:
                     ]
                 except Exception:
                     coverage = []
-            for row in rows:
-                at = hour_start(row['at'])
-                model = row['model']
-                h = hours.setdefault(
-                    at, {'at': at, 'usd': 0, 'jobs': 0, 'categories': {}, 'categoryJobs': {}}
-                )
-                h['usd'] = (round(h['usd'] * 1e6) + row['usd']) / 1e6
-                h['jobs'] += row['jobs'] if model != 'base_reward' else 0
-                h['categories'][model] = (
-                    round(h['categories'].get(model, 0) * 1e6) + row['usd']
-                ) / 1e6
-                h['categoryJobs'][model] = h['categoryJobs'].get(model, 0) + row['jobs']
-            first = min([r['at'] for r in rows] + [r[0] for r in coverage], default=None)
+            first = min(
+                ([first] if first is not None else []) + [r[0] for r in coverage], default=None
+            )
             end = min(now, max((r[1] for r in coverage), default=first or now))
             cursor = first
             gaps = []
@@ -458,13 +612,15 @@ class EarningsPulse:
                 gaps.append({'start': cursor, 'end': end})
             if not coverage and first is not None:
                 gaps = [{'start': first, 'end': now}]
+            # Where the lifetime total says what a gap earned, the gap carries it (`usd`).
+            GapLumps(self.h).annotate(account, gaps)
             self.overlay = {
                 'status': 'stale'
                 if earnings.get('status') == 'stale'
                 else 'ok'
                 if earnings.get('status') == 'ok' and coverage
                 else 'partial'
-                if rows
+                if hours
                 else 'missing',
                 'updatedAt': earnings.get('updatedAt'),
                 'coverageStartedAt': first,
@@ -624,7 +780,8 @@ class EarningsPulse:
             and account == self.account
         )
         performance = (session or {}).get('performance') or {}
-        ready = bool(matched and performance.get('status') == 'counting')
+        # 'partial': a pair with one model loaded still earns (59).
+        ready = bool(matched and performance.get('status') in ('counting', 'partial'))
         start = (session or {}).get('startedAt', now)
         coverage = self.h.cache('credit-coverage:' + account) if account else None
         low = max(start, (coverage or {}).get('start', now))
@@ -632,7 +789,6 @@ class EarningsPulse:
         end = min(
             now, (coverage or {}).get('end', start), earnings.get('sourceAsOf', start), session_end
         )
-        eligible = []
         connections = []
         total_key = None
         if account and session and device and models:
@@ -652,15 +808,6 @@ class EarningsPulse:
                         (account, session['id'], device),
                     )
                 ]
-                eligible = [
-                    dict(r)
-                    for r in self.h.db.execute(
-                        f"""SELECT c.id,c.at,c.model,c.micro_usd FROM opt_credits c
-                    JOIN pulse_connections p ON p.account=c.account AND p.provider=c.provider AND p.session=? AND p.device=?
-                    WHERE c.account=? AND c.at>=? AND c.at<=? AND c.model IN ({marks}) ORDER BY c.at,c.id""",
-                        (session['id'], device, account, max(start, end - 300), end, *models),
-                    )
-                ]
                 total_key = (key, connection_id, self.fetched_at, session.get('endedAt'))
                 if total_key != self.total_key:
                     self.session_total = self.h.db.execute(
@@ -677,7 +824,6 @@ class EarningsPulse:
                         ),
                     ).fetchone()[0]
                     self.total_key = total_key
-        windows = {}
         intervals = []
         if session and connections:
             with self.h.lock:
@@ -685,23 +831,67 @@ class EarningsPulse:
                     tuple(r)
                     for r in self.h.db.execute(
                         'SELECT start,end FROM session_ready_intervals WHERE session=? AND start<? AND end>? ORDER BY start',
-                        (session['id'], end, max(low, end - 300)),
+                        (session['id'], end, max(low, end - max(PACE_WINDOWS))),
                     )
                 ]
-        for seconds in (60, 300):
-            begin = max(low, end - seconds)
-            covered = [(max(begin, a), min(end, b)) for a, b in intervals if b > begin and a < end]
-            duration = sum(max(0, b - a) for a, b in covered)
-            micro = sum(
-                r['micro_usd'] for r in eligible if any(a < r['at'] <= b for a, b in covered)
-            )
-            windows[str(seconds)] = {
-                'ratePerHour': micro / 1e6 * 3600 / duration if ready and duration >= 20 else None,
-                'microUsd': micro,
-                'seconds': duration,
-                'start': begin,
-                'end': end,
-            }
+        # The hour window reads up to an hour of credits (thousands on a busy hour), so the
+        # windows are recomputed only when a poll, the warm time or the matching changes.
+        windows_key = (
+            key,
+            tuple(connections),
+            self.fetched_at,
+            earnings.get('updatedAt'),
+            start,
+            low,
+            end,
+            ready,
+            tuple(intervals),
+        )
+        if windows_key != self.windows_key:
+            eligible = []
+            if connections:
+                with self.h.lock:
+                    eligible = self.h.db.execute(
+                        f"""SELECT c.at,c.micro_usd FROM opt_credits c
+                        JOIN pulse_connections p ON p.account=c.account AND p.provider=c.provider AND p.session=? AND p.device=?
+                        WHERE c.account=? AND c.at>=? AND c.at<=? AND c.model IN ({','.join('?' for _ in models)})""",
+                        (
+                            session['id'],
+                            device,
+                            account,
+                            max(start, end - max(PACE_WINDOWS)),
+                            end,
+                            *models,
+                        ),
+                    ).fetchall()
+            self.windows = {}
+            for seconds in PACE_WINDOWS:
+                begin = max(low, end - seconds)
+                covered = [
+                    (max(begin, a), min(end, b)) for a, b in intervals if b > begin and a < end
+                ]
+                duration = sum(max(0, b - a) for a, b in covered)
+                inside = [(at, m) for at, m in eligible if any(a < at <= b for a, b in covered)]
+                micro = sum(m for at, m in inside)
+                self.windows[str(seconds)] = {
+                    'ratePerHour': micro / 1e6 * 3600 / duration
+                    if ready and duration >= 20
+                    else None,
+                    'microUsd': micro,
+                    # Paid jobs in the window and the newest one's time: the Overview's "Last
+                    # hour" line (the pulse's events only keep the last two minutes).
+                    'jobs': len(inside),
+                    # Of those jobs, the ones that paid next to nothing (tiny_jobs.py) and what
+                    # they paid, so the Overview can split a 1-token wave from real work.
+                    'tiny': sum(1 for _, m in inside if tiny_jobs.is_tiny(m)),
+                    'tinyMicroUsd': sum(m for _, m in inside if tiny_jobs.is_tiny(m)),
+                    'lastAt': max((at for at, _ in inside), default=None),
+                    'seconds': duration,
+                    'start': begin,
+                    'end': end,
+                }
+            self.windows_key = windows_key
+        windows = {k: dict(v) for k, v in self.windows.items()}
         events = [
             {k: v for k, v in r.items() if not k.startswith('_')}
             for r in self.arrivals

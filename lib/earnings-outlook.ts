@@ -25,7 +25,11 @@ export type EarningsForecast = {
   assumption: string;
   usd: number | null;
   usdPerHour: number | null;
-  basis: 'recent_paid_persistence' | 'completed_hour_history' | 'unavailable';
+  basis:
+    | 'recent_paid_blend'
+    | 'recent_paid_persistence'
+    | 'completed_hour_history'
+    | 'unavailable';
   reason: string;
   reasonCodes: string[];
   demandAsOf: number | null;
@@ -40,9 +44,10 @@ export type EarningsForecast = {
     lastOutcomeAt: number | null;
     lastPaidMinuteEnd: number | null;
     demandAdjusted: boolean;
+    warmHours?: number | null;
   };
   uncertainty: {
-    kind: 'unavailable' | 'descriptive_historical_spread';
+    kind: 'unavailable' | 'descriptive_historical_spread' | 'backtest_range';
     lower: number | null;
     upper: number | null;
     nominalCoverage: null;
@@ -74,6 +79,24 @@ export type EarningsOutlookModel = {
   current: ConditionalBaseline;
   bands: EarningsBand[];
   forecast?: EarningsForecast;
+  /** Network demand for this model (native/earnings_outlook.network_demand); display only.
+   * Read with readNetworkDemand: an older backend has none, a malformed one is ignored. */
+  networkDemand?: unknown;
+  /** This Mac's starting curve for the model (native/earnings_outlook.starting_curve); display
+   * only. Read with lib/network-estimate readStartingCurve. */
+  startingCurve?: unknown;
+};
+/** The model's network demand: the latest five-minute reading and the usual level around this
+ * time ('daytype_hour': the same local hour over the last 7 days; 'all_hours'). */
+export type NetworkDemand = {
+  observedAt: number | null;
+  active: number | null;
+  queued: number | null;
+  warm: number | null;
+  pressure: number | null;
+  usualPressure: number | null;
+  usualScope: 'daytype_hour' | 'all_hours' | null;
+  usualDays: number;
 };
 export type ForecastScore = {
   model: string;
@@ -183,6 +206,28 @@ export function validEarningsOutlook(v: unknown): v is EarningsOutlook {
     new Set(v.models.map((m) => m.model)).size === v.models.length
   );
 }
+/** How old the current-demand match may be. The collector matches only demand under 90 s old
+ * (demand_baselines.conditional) and caches the report for HISTORY_CACHE_SECONDS (120); the page
+ * polls every 30 s. Requiring 90 s here hid "Each model's current demand" for every model most
+ * of the time (Andrew, Oct 3: "Same thing for the historical data"). */
+export const CURRENT_DEMAND_MAX_AGE = 90 + 120 + 60;
+/** The report itself is stale once older than its cache plus a poll and a minute of slack. */
+export const reportStale = (
+  report: Pick<EarningsOutlook, 'at'> & { historyCacheSeconds?: unknown },
+  now: number,
+) =>
+  now - report.at >
+  (finite(report.historyCacheSeconds) ? report.historyCacheSeconds : 120) + 90;
+export const currentDemandFresh = (
+  model: EarningsOutlookModel,
+  now: number,
+  stale = false,
+) =>
+  !stale &&
+  model.signalAt != null &&
+  now - model.signalAt > -60 &&
+  now - model.signalAt < CURRENT_DEMAND_MAX_AGE &&
+  model.current.current != null;
 export function outlookReading(
   model: EarningsOutlookModel,
   condition: string,
@@ -191,12 +236,7 @@ export function outlookReading(
 ) {
   if (condition === 'current') {
     const value = model.current;
-    const fresh =
-      !stale &&
-      model.signalAt != null &&
-      now - model.signalAt >= 0 &&
-      now - model.signalAt < 90 &&
-      value.current != null;
+    const fresh = currentDemandFresh(model, now, stale);
     return {
       value,
       rate: fresh ? value.usdPerHour : null,
@@ -232,6 +272,27 @@ export function outlookReading(
 }
 
 const nullableFinite = (v: unknown) => v === null || finite(v);
+/** networkDemand, read defensively: null when missing or malformed (nothing new shows). */
+export function readNetworkDemand(v: unknown): NetworkDemand | null {
+  if (!record(v)) return null;
+  const n = (k: string) =>
+    finite(v[k]) && Number(v[k]) >= 0 ? Number(v[k]) : null;
+  const scope =
+    v.usualScope === 'daytype_hour' || v.usualScope === 'all_hours'
+      ? v.usualScope
+      : null;
+  const usual = scope ? n('usualPressure') : null;
+  return {
+    observedAt: n('observedAt'),
+    active: n('active'),
+    queued: n('queued'),
+    warm: n('warm'),
+    pressure: n('pressure'),
+    usualPressure: usual,
+    usualScope: usual == null ? null : scope,
+    usualDays: usual == null ? 0 : Math.max(0, Math.floor(n('usualDays') ?? 0)),
+  };
+}
 const strings = (v: unknown) =>
   Array.isArray(v) && v.length <= 32 && v.every((x) => typeof x === 'string');
 const nonnegative = (v: unknown) => finite(v) && v >= 0;
@@ -277,6 +338,7 @@ export function validEarningsForecast(v: unknown): v is EarningsForecast {
       Number(v.paidEvidenceThrough) <= Number(v.origin) - 120) &&
     (v.demandAsOf === null || Number(v.demandAsOf) <= Number(v.issuedAt)) &&
     [
+      'recent_paid_blend',
       'recent_paid_persistence',
       'completed_hour_history',
       'unavailable',
@@ -294,7 +356,10 @@ export function validEarningsForecast(v: unknown): v is EarningsForecast {
     ].every((k) => nonnegative(s[k]) && Number.isInteger(s[k])) &&
     ['lastOutcomeAt', 'lastPaidMinuteEnd'].every((k) => nullableFinite(s[k])) &&
     typeof s.demandAdjusted === 'boolean' &&
-    ['unavailable', 'descriptive_historical_spread'].includes(String(u.kind)) &&
+    (s.warmHours === undefined || nullableFinite(s.warmHours)) &&
+    ['unavailable', 'descriptive_historical_spread', 'backtest_range'].includes(
+      String(u.kind),
+    ) &&
     ['lower', 'upper'].every((k) => nullableFinite(u[k])) &&
     u.nominalCoverage === null &&
     u.empiricalCoverage === null &&
@@ -334,9 +399,13 @@ export function forecastReading(
     f && !expired && !future && (f.state === 'estimate' || f.state === 'held')
       ? f.usdPerHour
       : null;
-  const limited = f?.reasonCodes.some((c) =>
-    /insufficient|limited|no_.*history/.test(c),
+  const codes = f?.reasonCodes ?? [];
+  const limited = codes.some((c) =>
+    /insufficient|limited|no_.*history|no_complete_warm_hours/.test(c),
   );
+  // Enough complete hours and dates, but the latest is over 7 days old (gpt-oss-20b on Andrew's
+  // Mac, Oct 3: 7 hours on 3 dates, last Sep 18). That was 'Forecast unavailable'.
+  const old = !limited && codes.includes('old_paid_history');
   const label = !f
     ? 'Forecast not available'
     : expired
@@ -346,12 +415,15 @@ export function forecastReading(
         : rate != null
           ? saved
             ? 'Saved forecast'
-            : f.basis === 'recent_paid_persistence'
-              ? 'Recent paid pace'
+            : f.basis === 'recent_paid_blend' ||
+                f.basis === 'recent_paid_persistence'
+              ? 'Recent pay per hour'
               : 'Historical hourly baseline'
           : limited
             ? 'More local evidence needed'
-            : 'Forecast unavailable';
+            : old
+              ? 'No complete hour on this Mac in the last 7 days'
+              : 'Forecast unavailable';
   return {
     rate,
     label,
@@ -361,8 +433,10 @@ export function forecastReading(
     end,
     forecast: f,
     reason:
-      f?.reason ||
-      'A next-hour forecast needs complete, recent observations for this model.',
+      rate == null && !expired && !future && old
+        ? 'This Mac has complete paid hours on this model, but none in the last 7 days. A next-hour baseline needs at least 4 complete hours on 3 dates, the latest within 7 days.'
+        : f?.reason ||
+          'A next-hour forecast needs complete, recent observations for this model.',
   };
 }
 

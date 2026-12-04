@@ -1,7 +1,7 @@
 """Review of the network features (net-all, Sep 28): each finding's reproduction as a test.
 
-1-3, 5  manager: the network home during an excursion, with no serving model (and the
-        watchdog's restore target), the pick's $/request error, and the notice's flapping.
+1       manager: an excursion returns to the model it ran (the network home, its $/request
+        error and its notice, findings 1-3 and 5, went with the home model in 1.66).
 4, 6, 7 network_health: silence counted from an outage's end (plus per-install jitter), a model
         incident whose model left the list, and a model outage on another offered model.
 8, 9    model_catalog_watch: the "pays well" push bar, and 'left' only with a fresh catalog and
@@ -10,11 +10,8 @@
         tested in lib/network-health.test.mjs).
 """
 
-import copy
-import math
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import manager
 import model_catalog_watch as mcw
@@ -28,53 +25,25 @@ import test_network_health as th
 from demand_optimizer import policy
 from demand_targets import GEMMA
 from history import History
-from network_evidence import uncalibrated_error
 from network_health import NetworkHealth, stall_wait
-from test_demand_optimizer import NOW, decision as legacy_upgrade
+from serving_health import label
+from test_fixtures_demand import NOW, decision as base_view
 
 GPT, QWEN, CELL = tnh.GPT, tnh.QWEN, tnh.CELL
-est, net, own = tnh.est, tnh.net, tnh.own
 ALLOWED = {GEMMA, GPT, QWEN}
 
 
-def home(m, current, network, earned=None, now=NOW):
-    return manager.choose_home(m, earned or {}, lambda: [], current, set(ALLOWED), now, 0, network)
-
-
-def remember(m, got, now):
-    """ManagerControl.remember's notice bookkeeping on a plain dict; returns what it announced."""
-    notice, old, last = got.get('notice'), m.get('homeNotice') or {}, manager.ended_notice(m, now)
-    if manager.notice_timing(notice) == manager.notice_timing(old):
-        return None
-    if notice:
-        m['homeNotice'] = {k: notice.get(k) for k in manager.NOTICE_KEYS}
-        m.pop('homeNoticeLast', None)
-        told = old or last
-        key = ('model', 'from', 'until')
-        return notice if tuple(told.get(k) for k in key) != tuple(notice[k] for k in key) else None
-    m.pop('homeNotice')
-    m['homeNoticeLast'] = {**{k: old.get(k) for k in manager.NOTICE_KEYS[:4]}, 'endedAt': now}
-    return None
+def home(m, current, now=NOW):
+    return manager.choose_home(m, current, set(ALLOWED), now)
 
 
 class ExcursionHomeTests(unittest.TestCase):
-    """1. An excursion onto the network pick must not make it home (review-net/excursion_home.py,
-    home_paths.py case 1)."""
+    """1. An excursion's home is the model it ran (review-net/excursion_home.py, home_paths.py
+    case 1)."""
 
     SAVED = {'model': GEMMA, 'source': 'current', 'at': NOW - 86400}
 
-    def test_an_excursion_target_that_is_the_network_pick_does_not_become_home(self):
-        network = net({GEMMA: est(0.048, 0.010), QWEN: est(0.12, 0.02, hours=10)})
-        m = {'home': dict(self.SAVED), 'excursion': {'target': QWEN, 'from': GEMMA}}
-        got = home(m, QWEN, network)
-        self.assertEqual(got, self.SAVED)  # before: qwen as a network home, no notice
-        self.assertEqual(manager.network_home(m, network, QWEN, ALLOWED, {}, NOW), (None, None))
-        # With 20+ hours of evidence the same: no network pick is judged during an excursion.
-        network = net({GEMMA: est(0.048, 0.010), QWEN: est(0.12, 0.05)})
-        self.assertEqual(home(m, QWEN, network, own(QWEN, 0.01)), self.SAVED)
-
-    def test_the_excursion_ends_by_returning_to_the_saved_home(self):
-        network = net({GEMMA: est(0.048, 0.010), QWEN: est(0.12, 0.02, hours=10)})
+    def test_the_excursion_ends_by_returning_to_the_model_it_ran(self):
         excursion = {'target': QWEN, 'from': GEMMA, 'startedAt': NOW - 5 * 3600, 'maxMinutes': 240}
         state = {
             'mode': 'demand',
@@ -83,19 +52,20 @@ class ExcursionHomeTests(unittest.TestCase):
         }
         context = {
             'current': QWEN,
-            'home': home(state['manager'], QWEN, network),
+            'home': home(state['manager'], QWEN),
             'rows': {m: tm.row(m) for m in ALLOWED},
             'rules': policy(),
             'blocked': {},
         }
-        legacy = {**legacy_upgrade(), 'currentModel': QWEN}
+        legacy = {**base_view(), 'currentModel': QWEN}
         d = manager.decide(legacy, state, context, NOW)
         self.assertEqual((d['target'], d['manager']['action']), (GEMMA, 'end-excursion'))
-        self.assertTrue(d['reason'].endswith('Returning to home model %s.' % GEMMA), d['reason'])
+        self.assertTrue(d['reason'].endswith('Returning to the model it ran %s.' % label(GEMMA)), d['reason'])
 
 
 class ExcursionFlow(tnh.Flow):
-    """1, end to end: the saved home survives a decision (and remember) during the excursion."""
+    """1, end to end: the saved home survives a decision (and remember) during the excursion, and
+    a trip of a kind removed with the home model ends back on the model it ran."""
 
     def test_remember_keeps_the_saved_home_during_an_excursion_to_the_pick(self):
         saved = {'model': 'a', 'source': 'current', 'at': self.now - 86400}
@@ -103,152 +73,16 @@ class ExcursionFlow(tnh.Flow):
             'home': dict(saved),
             'excursion': {'target': 'b', 'from': 'a', 'startedAt': self.now - 1800},
         }
-        legacy = {**legacy_upgrade(), 'currentModel': 'b'}
+        legacy = {**base_view(), 'currentModel': 'b'}
         self.o.demand_auto.evaluate.return_value = legacy
-        # 'b' is the network pick here (tnh.Flow): before the fix it became a network home.
+        # 'b' pays best on Macs like yours here (tnh.Flow): before the fix it became a network home.
         self.assertEqual(self.o.manager.network_evidence({'a', 'b'}, self.now)['cell'], CELL)
         d = self.decide()
         self.assertEqual(d['manager']['home']['model'], 'a')
         self.assertEqual(self.o.state['manager']['home'], saved)
-        self.assertIsNone(d['manager']['homeNotice'])
+        self.assertEqual(d['target'], 'a')
+        self.assertTrue(d['reason'].endswith('Returning to the model it ran a.'), d['reason'])
         self.assertEqual(self.events('manager'), [])
-
-
-class NoServingModelTests(unittest.TestCase):
-    """2. No serving model reported (drained, dark): the saved home, never an unannounced pick
-    (home_paths.py case 2)."""
-
-    def test_the_saved_home_stands_while_nothing_serving_is_reported(self):
-        network = net({GEMMA: est(0.048, 0.010), GPT: est(0.03, 0.004)})
-        saved = {'model': GPT, 'source': 'current', 'at': NOW - 86400}
-        self.assertEqual(home({'home': saved}, None, network), saved)  # before: gemma, unannounced
-        self.assertEqual(manager.network_home({}, network, None, ALLOWED, {}, NOW), (None, None))
-        # A new user with nothing saved and nothing serving has no home (the watchdog falls back
-        # to the last good model), rather than the pick.
-        self.assertIsNone(home({}, None, network))
-        # A saved network home stays what it is.
-        saved = {'model': GEMMA, 'source': 'network', 'at': NOW - 600}
-        self.assertEqual(home({'home': saved}, None, network), saved)
-
-
-class WatchdogFlow(tnh.Flow):
-    """2. The watchdog restores the saved home, not the network pick, when no model is reported."""
-
-    def test_watchdog_restore_target_is_the_saved_home(self):
-        saved = {'model': 'a', 'source': 'current', 'at': self.now - 86400}
-        self.o.state['manager'] = {'home': dict(saved)}
-        settings, live, raw = copy.deepcopy(self.o.state), self.o.live, self.o.raw
-        control = self.o.manager
-        self.assertEqual(control.home(settings, live, None, self.now), saved)
-        control.dark_since = self.now
-        with patch('manager.time.time', return_value=self.now):
-            self.assertTrue(
-                control.watch(self.now, settings, live, raw, None, settings['manager'])
-            )
-        self.assertIn('BloomGauge restores a.', self.o.detail)
-        # While 'a' serves, 'b' is announced first as before.
-        self.assertEqual(control.home(settings, live, 'a', self.now)['notice']['model'], 'b')
-
-
-class PriceErrorTests(unittest.TestCase):
-    """3. The pick must beat the serving model at the low end of its $/request error, not only
-    at 2x on means (review-net/niche.py)."""
-
-    def test_a_niche_pick_at_2x_on_means_is_not_announced(self):
-        g, q = 0.048, 0.11  # qwen3.6 at 2.3x gemma; its list x mix is off by up to 4x
-        low = q * math.exp(-uncalibrated_error(QWEN))
-        network = net({GEMMA: est(g, g * 0.5), QWEN: est(q, low)})
-        got = home({'home': {'model': GEMMA, 'source': 'current', 'at': NOW - 86400}}, GEMMA,
-                   network, own(GEMMA, g, 20))  # fmt: skip
-        self.assertEqual((got['model'], got.get('notice')), (GEMMA, None))
-        # At 4.5x (qwen $0.216/h at its low end: $0.054 > $0.048) it is.
-        network['models'][QWEN] = est(0.216, 0.05)
-        got = home({}, GEMMA, network, own(GEMMA, g, 20))
-        self.assertEqual(got['notice']['model'], QWEN)
-
-    def test_gemma_over_gpt_oss_still_changes_and_a_calibrated_error_is_used(self):
-        # Sep 27-28, M5 Pro 48: gemma $0.048/h (ln 2: $0.024 at the low end) vs gpt-oss $0.011.
-        got = home({}, GPT, net(tnh.MODELS), own(GPT, 0.011))
-        self.assertEqual(got['notice']['model'], GEMMA)
-        # This Mac's own jobs on the pick narrow its error: then a 2.3x niche pick qualifies.
-        network = net({GEMMA: est(0.048, 0.02), QWEN: {**est(0.11, 0.05), 'usd_error': 0.3}})
-        got = home({}, GEMMA, network, own(GEMMA, 0.048))
-        self.assertEqual(got['notice']['model'], QWEN)
-        # ... and a wide calibrated error blocks even a gemma pick.
-        network = net({GEMMA: {**est(0.048, 0.02), 'usd_error': 1.6}, GPT: est(0.011, 0.001)})
-        self.assertNotIn('notice', home({}, GPT, network, own(GPT, 0.011)))
-
-
-class NoticeFlapTests(unittest.TestCase):
-    """5. Own pay hovering at half the pick: one announcement, one deadline (home_paths.py
-    case 3: three announcements in 70 minutes and a deadline that kept sliding)."""
-
-    def network(self, now):
-        return net({GEMMA: est(0.048, 0.03), GPT: est(0.011, 0.001)}, updated=now - 120)
-
-    def simulate(self, rates, gap=None):
-        m = {'home': {'model': GPT, 'source': 'current', 'at': NOW - 86400}}
-        told, until = [], []
-        for step, rate in enumerate(rates):
-            now = NOW + step * 600
-            network = None if step == gap else self.network(now)
-            got = home(m, GPT, network, own(GPT, rate, 20, now), now)
-            said = remember(m, got, now)
-            if said:
-                told.append(said['until'])
-            until.append(got['notice']['until'] if 'notice' in got else None)
-        return told, until
-
-    def test_hysteresis_keeps_the_notice_and_its_deadline(self):
-        told, until = self.simulate([0.0235, 0.0235, 0.0241, 0.0235, 0.0235, 0.0241, 0.0235])
-        self.assertEqual(told, [NOW + 7200])
-        self.assertEqual(until, [NOW + 7200] * 7)
-        # Only below 1.6x (0.048 / 0.031) is it cancelled.
-        told, until = self.simulate([0.0235, 0.029, 0.031])
-        self.assertEqual(until, [NOW + 7200, NOW + 7200, None])
-        # A first announcement still needs 2x.
-        self.assertEqual(self.simulate([0.0241, 0.029]), ([], [None, None]))
-
-    def test_a_notice_that_drops_out_comes_back_with_its_deadline_unannounced(self):
-        told, until = self.simulate([0.0235] * 5, gap=2)  # network evidence missing for a tick
-        self.assertEqual(told, [NOW + 7200])
-        self.assertEqual(until, [NOW + 7200, NOW + 7200, None, NOW + 7200, NOW + 7200])
-        # Back after its deadline passed: at least 15 more minutes, announced again.
-        m = {'home': {'model': GPT, 'source': 'current', 'at': NOW - 86400}}
-        m['homeNoticeLast'] = {'model': GEMMA, 'from': GPT, 'at': NOW - 7000, 'until': NOW + 200,
-                               'endedAt': NOW - 3600}  # fmt: skip
-        got = home(m, GPT, self.network(NOW), own(GPT, 0.0235, 20))
-        self.assertEqual((got['notice']['at'], got['notice']['until']), (NOW - 7000, NOW + 900))
-        self.assertIsNotNone(remember(m, got, NOW))
-        # Over two hours after it dropped out: a new notice.
-        m['homeNoticeLast'] = {**m.pop('homeNotice'), 'endedAt': NOW - 7201}
-        got = home(m, GPT, self.network(NOW), own(GPT, 0.0235, 20))
-        self.assertEqual(got['notice']['until'], NOW + 7200)
-
-
-class NoticeFlow(tnh.Flow):
-    """5, end to end through remember(): the event log gets one announcement."""
-
-    def test_a_dropped_tick_neither_moves_the_deadline_nor_announces_again(self):
-        self.decide()
-        notice = self.o.state['manager']['homeNotice']
-        self.ne.last_window = {'at': self.now + 600 - 3700}  # evidence stale for a tick
-        self.decide(600)
-        self.assertNotIn('homeNotice', self.o.state['manager'])
-        self.assertEqual(self.o.state['manager']['homeNoticeLast']['until'], notice['until'])
-        self.ne.last_window = {'at': self.now + 1200 - 60}
-        self.decide(1200)
-        self.assertEqual(self.o.state['manager']['homeNotice']['until'], notice['until'])
-        self.assertNotIn('homeNoticeLast', self.o.state['manager'])
-        said = [e for e in self.events('manager') if 'BloomGauge will switch to b' in e]
-        self.assertEqual(len(said), 1)
-        # Keep current and unpinning forget a dropped notice too.
-        self.o.state['manager']['homeNoticeLast'] = {'model': 'b', 'from': 'a', 'endedAt': self.now}
-        manager.keep_current(self.o.state, 'a', self.now + 1200)
-        self.assertNotIn('homeNoticeLast', self.o.state['manager'])
-        self.o.state['manager']['homeNoticeLast'] = {'model': 'b', 'from': 'a', 'endedAt': self.now}
-        manager.unpin(self.o.state, self.now + 1300)
-        self.assertNotIn('homeNoticeLast', self.o.state['manager'])
 
 
 M = 'gemma-4-26b-qat-4bit'

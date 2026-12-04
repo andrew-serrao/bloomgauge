@@ -1,10 +1,17 @@
 'use client';
-import { memo, useEffect, useState } from 'react';
-import { AppScreen, useAppNavigation } from './app-navigation';
+// Analysis › Network: Demand and Network in one tab, laid out like Darkbloom's console
+// (Andrew, Oct 19: "'demand' and 'network' should be the same tab ... very similar to how
+// darkbloom's console works"). Redesign pass 2 (spec §4): the network only, about half as long.
+// The network now, where the work is, demand over time (activity by model folded under it), a
+// typical day, the busiest hours, what each model pays, Network news, then Top accounts and the
+// fleet folded. This Mac's rows left: When it pays you for Models, Is demand reaching your Mac?
+// for Activity, Decision details for Diagnostics, Demand watch for Settings › Notifications.
+// Rendered by the Models tab (optimizer-tab.tsx), which owns Network news's model names.
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { AppScreen, useScreenActive } from './app-navigation';
 import { startChartPolling } from '@/lib/chart-polling';
 import { sanitizeNetworkResponse } from '@/lib/network-response';
 import { usePageVisible } from '@/lib/use-page-visibility';
-import { ArrowUpRight, Globe, Layers, Radio, Server } from 'lucide-react';
 import {
   Table,
   TableBody,
@@ -19,11 +26,29 @@ import {
   CollapsibleTrigger,
 } from '@/components/ui/collapsible';
 import { age, money, num, shortModel } from './shared';
-import { type Capacity } from './model-demand';
-import { ModelResearchPanel } from './model-research';
-import { DemandAlertsPanel } from './demand-alerts';
-import { WeeklyTraffic } from './network-weekly';
+import { ModelDemandPanel, type Capacity } from './model-demand';
+import { directoryRows } from '@/lib/provider-directory';
+import { TopAccounts } from './top-accounts';
 import { NetworkContributionsPanel } from './network-contributions';
+import { NetworkDemandPanel } from './network-demand';
+import { NetworkVolumePanel } from './network-volume';
+import { WeeklyTraffic } from './network-weekly';
+import {
+  DemandDay,
+  ModelPrices,
+  ModelsNow,
+  useNextHour,
+} from './analysis-demand';
+import {
+  networkLabels,
+  readNetworkBoard,
+  shortCount,
+  type ModelPrice,
+  type NetworkBoard,
+} from '@/lib/network-board';
+import { distinctLabels } from '@/lib/model-label';
+import { FoldCard, LazyFold } from './lazy-fold';
+import { LinkRow, StdCard, StdRows } from './std-rows';
 type Geo = {
   key: string;
   city?: string;
@@ -97,6 +122,8 @@ type NetworkState = {
   backfill?: Source<{ windows: string[] }>;
   series?: Source<unknown>;
 };
+/** Places shown in Request origins and Provider locations until "Show all". */
+const PLACES = 20;
 function location(g: Geo) {
   return (
     [g.city, g.region, g.country].filter(Boolean).join(', ') ||
@@ -104,19 +131,89 @@ function location(g: Geo) {
     'Unknown'
   );
 }
-export const NetworkTab = memo(function NetworkTab({
+/** The network's day and every model's price: one small read a minute. */
+function useNetworkBoard(enabled: boolean, paused: boolean) {
+  const [board, setBoard] = useState<NetworkBoard | null>(null),
+    [error, setError] = useState('');
+  useEffect(() => {
+    if (!enabled || (paused && board)) return;
+    return startChartPolling({
+      load: async (signal) => {
+        const res = await fetch('/api/network/board', {
+          signal,
+          cache: 'no-store',
+        });
+        if (!res.ok) throw Error('Prices could not be refreshed. Retrying.');
+        const value = readNetworkBoard(await res.json());
+        if (!value) throw Error('Prices returned incomplete data. Retrying.');
+        return value;
+      },
+      onValue: (value) => {
+        setBoard(value);
+        setError('');
+      },
+      onError: (e) => setError(e.message),
+      intervalMs: 60000,
+      repeat: !paused,
+    });
+  }, [enabled, paused]);
+  return { board, error };
+}
+
+const hoursText = (seconds: number) =>
+  seconds >= 23.5 * 3600
+    ? '24 h'
+    : `last ${Math.max(1, Math.round(seconds / 3600))} h`;
+
+export function NetworkView({
   paused,
+  model,
+  serving,
+  hosting,
+  news,
 }: {
   paused: boolean;
+  /** The Model menu's pick ('' for all models), for the last 24 hours chart. */
+  model: string;
+  /** The model this Mac serves. */
+  serving: string | null;
+  /** Every model this Mac hosts (null until read), for Demand over time's default lines. */
+  hosting: string[] | null;
+  /** Network news (network-news.tsx), with this Mac's model names. */
+  news: ReactNode;
 }) {
-  const { visible, tab, mobile } = useAppNavigation();
-  const screenActive = tab === 'network' && (!mobile || !visible('community'));
+  return (
+    <AppScreen name="network">
+      <NetworkScreen
+        paused={paused}
+        model={model}
+        serving={serving}
+        hosting={hosting}
+        news={news}
+      />
+    </AppScreen>
+  );
+}
+
+function NetworkScreen({
+  paused,
+  model,
+  serving,
+  hosting,
+  news,
+}: Parameters<typeof NetworkView>[0]) {
+  const screenActive = useScreenActive();
   const pageVisible = usePageVisible();
   const [data, setData] = useState<NetworkState | null>(null),
     [error, setError] = useState(''),
     [directory, setDirectory] = useState(false),
     // The fleet runs to hundreds of Macs; show the busiest 15 unless asked.
-    [allProviders, setAllProviders] = useState(false);
+    [allProviders, setAllProviders] = useState(false),
+    // Request origins and provider locations run to hundreds of places: the top 20 unless asked
+    // (Andrew, Oct 19).
+    [allOrigins, setAllOrigins] = useState(false),
+    [allLocations, setAllLocations] = useState(false),
+    [providerQuery, setProviderQuery] = useState('');
   useEffect(() => {
     if (!screenActive || !pageVisible || (paused && data)) return;
     return startChartPolling({
@@ -142,6 +239,16 @@ export const NetworkTab = memo(function NetworkTab({
       repeat: !paused,
     });
   }, [paused, screenActive, pageVisible]);
+  const { board, error: boardError } = useNetworkBoard(
+    screenActive && pageVisible,
+    paused,
+  );
+  const capacity = data?.capacity?.data?.models;
+  const next = useNextHour(paused, capacity);
+  const prices = new Map<string, ModelPrice>(
+    (board?.prices.models ?? []).map((m) => [m.model, m]),
+  );
+  const day = board?.day;
   const totals = data?.totals?.data,
     stats = data?.stats?.data,
     models = [...(data?.capacity?.data?.models ?? [])].sort(
@@ -149,6 +256,19 @@ export const NetworkTab = memo(function NetworkTab({
         b.active_requests - a.active_requests ||
         b.queued_requests - a.queued_requests,
     );
+  // One name per model across this screen: the model this Mac serves by the app's short name
+  // (as on Models and the home), another variant of it with its quantization (the price list
+  // has gemma-4-26b, -8bit and -qat-4bit).
+  const idList = [
+    ...new Set([...models.map((m) => m.id), ...prices.keys()]),
+  ].join('\n');
+  // Names read at each call: Darkbloom's catalog names can arrive after this list.
+  const modelName = useMemo(() => {
+    const ids = idList.split('\n').filter(Boolean);
+    return networkLabels(serving, shortModel, (id) =>
+      distinctLabels(ids, shortModel)(id),
+    );
+  }, [idList, serving]);
   const active = models.reduce((n, m) => n + m.active_requests, 0),
     queued = models.reduce((n, m) => n + m.queued_requests, 0);
   const demand = [
@@ -158,6 +278,11 @@ export const NetworkTab = memo(function NetworkTab({
       ...(stats?.provider_regions ?? stats?.provider_locations ?? []),
     ].sort((a, b) => (b.providers ?? 0) - (a.providers ?? 0));
   const unavailable = !stats;
+  const shownProviders = directoryRows(
+    stats?.providers ?? [],
+    providerQuery,
+    allProviders,
+  );
   const composition = Object.values(
     (stats?.providers ?? []).reduce<
       Record<
@@ -187,24 +312,13 @@ export const NetworkTab = memo(function NetworkTab({
       return rows;
     }, {}),
   ).sort((a, b) => b.count - a.count);
+  const covered = day?.coveredSeconds ?? 0;
+  const capacityFresh =
+    data?.capacity?.status === 'ok' &&
+    Date.now() / 1000 - (data.capacity.updatedAt ?? 0) < 90;
   return (
-    <div className="network-view">
-      <section className="page-heading desktop-page-heading">
-        <div>
-          <div className="eyebrow">DARKBLOOM / NETWORK</div>
-          <h1>Where the work is.</h1>
-          <p>Live demand, model capacity, and network traffic.</p>
-        </div>
-        <a
-          className="text-link"
-          href="https://console.darkbloom.dev/stats"
-          target="_blank"
-          rel="noreferrer"
-        >
-          Official Network page <ArrowUpRight size={16} />
-        </a>
-      </section>
-      {error && screenActive && (
+    <div className="network-view analysis-stack">
+      {error && (
         <p role="alert" className="notice">
           {error} {data ? 'Showing the last loaded network snapshot.' : ''}{' '}
           {paused
@@ -212,415 +326,511 @@ export const NetworkTab = memo(function NetworkTab({
             : 'Retrying automatically.'}
         </p>
       )}
-      <AppScreen name="fleet" continuation>
-        <div className="network-source-status">
-          {(['capacity', 'series', 'totals', 'stats'] as const).map((k) => (
-            <span
-              key={k}
-              className={data?.[k]?.status === 'ok' ? 'connected' : 'pending'}
-            >
-              <i />
-              {k === 'capacity'
-                ? 'Model capacity'
-                : k === 'series'
-                  ? 'Traffic'
-                  : k === 'totals'
-                    ? 'Totals'
-                    : 'Geography & fleet'}{' '}
-              ·{' '}
-              {data?.[k]?.status === 'ok'
-                ? age(data[k]?.updatedAt)
-                : (data?.[k]?.error ?? 'Connecting')}
-            </span>
-          ))}
-        </div>
-      </AppScreen>
-      <AppScreen name="demand">
-        <ModelResearchPanel capacity={data?.capacity} paused={paused} />
-        <details className="advanced-analysis">
-          <summary>Network totals & demand notifications</summary>
-          <section className="metrics-grid">
-            <article className="metric compute">
-              <div className="metric-label">
-                Network concurrency <Radio size={18} />
-              </div>
-              <div className="metric-value">
-                {models.length ? num(active) : '—'}
-              </div>
-              <p>
-                {models.length
-                  ? `Active requests · ${num(queued)} queued · ${models.length} models`
-                  : 'Waiting for capacity API'}
-              </p>
-              <p className="small muted">
-                {paused
-                  ? 'View paused'
-                  : data?.capacity?.status === 'ok' &&
-                      Date.now() / 1000 - (data.capacity.updatedAt ?? 0) < 90
-                    ? 'Updated'
-                    : 'Last saved reading'}{' '}
-                {age(data?.capacity?.updatedAt)} · network-wide, not this Mac
-              </p>
-            </article>
-            <article className="metric">
-              <div className="metric-label">
-                Active providers <Server size={18} />
-              </div>
-              <div className="metric-value">{num(stats?.active_providers)}</div>
-              <p>
-                {unavailable
-                  ? 'Detailed fleet API unavailable'
-                  : 'Current connected fleet'}
-              </p>
-            </article>
-            <article className="metric">
-              <div className="metric-label">
-                Network jobs <Globe size={18} />
-              </div>
-              <div className="metric-value">{num(totals?.jobs)}</div>
-              <p>
-                All-time jobs ·{' '}
-                {data?.totals?.status === 'ok' ? 'updated' : 'last reported'}{' '}
-                {age(data?.totals?.updatedAt)}
-              </p>
-            </article>
-            <article className="metric money">
-              <div className="metric-label">
-                Network earnings <Layers size={18} />
-              </div>
-              <div className="metric-value">
-                {money(totals ? totals.earnings_micro_usd / 1e6 : null)}
-              </div>
-              <p>
-                All providers · all time ·{' '}
-                {data?.totals?.status === 'ok' ? 'updated' : 'last reported'}{' '}
-                {age(data?.totals?.updatedAt)}
-              </p>
-            </article>
-          </section>
-          <DemandAlertsPanel />
-        </details>
-      </AppScreen>
-      <AppScreen name="traffic">
-        <NetworkContributionsPanel paused={paused} />
-        <WeeklyTraffic paused={paused} />
-        {data?.backfill?.error && (
-          <output className="notice">
-            Historical traffic: {data.backfill.error}.{' '}
-            {data.backfill.data?.windows.length
-              ? `Loaded ${data.backfill.data.windows.join(', ')} history; all saved samples remain available.`
-              : 'Retrying automatically.'}
-          </output>
-        )}
-      </AppScreen>
-      <AppScreen name="fleet">
-        {data?.stats?.status !== 'ok' && (
-          <output className="notice">
-            {data?.stats?.error ?? 'Connecting to detailed network statistics.'}{' '}
-            {stats
-              ? 'Showing the last saved geography and fleet snapshot.'
-              : 'Darkbloom’s detailed statistics endpoint is unavailable, so geography and fleet details cannot be shown yet.'}{' '}
-            The other network sources keep updating.
-          </output>
-        )}
-        <div className="bottom-grid">
-          <section className="panel">
-            <div className="panel-heading">
-              <div>
-                <div className="eyebrow">REQUEST ORIGINS</div>
-                <h2>Where demand comes from.</h2>
-              </div>
-            </div>
-            {demand.length ? (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Region</TableHead>
-                    <TableHead className="numeric">Requests</TableHead>
-                    <TableHead className="numeric">Output tokens</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {demand.map((g, i) => (
-                    <TableRow key={`${g.key}:${i}`}>
-                      <TableCell>{location(g)}</TableCell>
-                      <TableCell className="numeric">
-                        {num(g.requests)}
-                      </TableCell>
-                      <TableCell className="numeric">
-                        {num(g.completion_tokens)}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            ) : (
-              <div className="empty">
-                {unavailable
-                  ? 'Waiting for the geography endpoint.'
-                  : 'No regional demand data was published.'}
-              </div>
-            )}
-            <p className="footnote">
-              Source window:{' '}
-              {stats?.location_window_hours
-                ? `${stats.location_window_hours} hours`
-                : 'not reported'}
-              . Unknown-location requests:{' '}
-              {num(stats?.unknown_request_location_requests)}. Privacy
-              suppression can limit location detail.
-            </p>
-          </section>
-          <section className="panel">
-            <div className="panel-heading">
-              <div>
-                <div className="eyebrow">PROVIDER LOCATIONS</div>
-                <h2>Where capacity lives.</h2>
-              </div>
-            </div>
-            {supply.length ? (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Region</TableHead>
-                    <TableHead className="numeric">Providers</TableHead>
-                    <TableHead className="numeric">GPU cores</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {supply.map((g, i) => (
-                    <TableRow key={`${g.key}:${i}`}>
-                      <TableCell>{location(g)}</TableCell>
-                      <TableCell className="numeric">
-                        {num(g.providers)}
-                      </TableCell>
-                      <TableCell className="numeric">
-                        {num(g.gpu_cores)}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            ) : (
-              <div className="empty">
-                {unavailable
-                  ? 'Waiting for the provider-location endpoint.'
-                  : 'No provider locations were published.'}
-              </div>
-            )}
-            <p className="footnote">
-              Provider locations show supply. Request origins show demand.
-              Unlocated providers: {num(stats?.unknown_location_providers)}.
-            </p>
-          </section>
-        </div>
-        <section className="panel performance-panel">
-          <div className="panel-heading">
-            <div>
-              <div className="eyebrow">NETWORK RESOURCES</div>
-              <h2>The fleet behind the models.</h2>
-            </div>
+      {/* Paying work across Darkbloom vs. usual (Andrew, Oct 27): the tab's top view. */}
+      <NetworkVolumePanel paused={paused} />
+      {/* The network now: Darkbloom's console headline numbers, four stats in one card (spec
+          §3 Stat), Darkbloom's own page as its footer link. */}
+      <StdCard title="Network now" className="network-now">
+        <dl className="stat-row">
+          <div>
+            <dt>Macs online</dt>
+            <dd>{num(stats?.active_providers)}</dd>
+            <dd>
+              {unavailable ? 'Fleet figures unavailable' : 'On Darkbloom now'}
+            </dd>
           </div>
-          <div className="resource-grid">
-            {[
-              ['GPU cores', num(stats?.total_gpu_cores)],
-              [
-                'Reported utilization',
-                stats?.network_utilization?.utilization != null
-                  ? `${num(stats.network_utilization.utilization * 100, 1)}%`
-                  : '—',
-              ],
-              [
-                'Reported capacity',
-                `${num(stats?.network_capacity_tps)} tok/s`,
-              ],
-              ['Estimated power', `${num(stats?.active_power_watts)} W`],
-              ['CPU cores', num(stats?.total_cpu_cores)],
-              ['Unified memory', `${num(stats?.total_memory_gb)} GB`],
-              ['Memory bandwidth', `${num(stats?.total_bandwidth_gbs)} GB/s`],
-              ['Total tokens served', num(totals?.tokens)],
-              ['Active accounts', num(totals?.active_accounts)],
-              [
-                'Inference earnings',
-                money(totals ? totals.work_earnings_micro_usd / 1e6 : null),
-              ],
-              [
-                'Base rewards',
-                money(totals ? totals.reward_earnings_micro_usd / 1e6 : null),
-              ],
-            ].map(([label, value]) => (
-              <div key={label}>
-                <span>{label}</span>
-                <strong>{value}</strong>
-              </div>
-            ))}
+          <div>
+            <dt>Requests running</dt>
+            <dd>{models.length ? num(active) : '—'}</dd>
+            <dd>
+              {paused
+                ? 'View paused'
+                : !models.length
+                  ? 'Loading…'
+                  : capacityFresh
+                    ? `${num(queued)} waiting · ${models.length} models`
+                    : `Last reading ${age(data?.capacity?.updatedAt)}`}
+            </dd>
           </div>
-          {composition.length > 0 && (
-            <div className="network-composition">
-              <h3>Hardware composition</h3>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Chip</TableHead>
-                    <TableHead className="numeric">Machines</TableHead>
-                    <TableHead className="numeric">Serving</TableHead>
-                    <TableHead className="numeric">GPU cores</TableHead>
-                    <TableHead className="numeric">Memory</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {composition.map((c) => (
-                    <TableRow key={c.chip}>
-                      <TableCell>{c.chip}</TableCell>
-                      <TableCell className="numeric">{num(c.count)}</TableCell>
-                      <TableCell className="numeric">
-                        {num(c.serving)}
-                      </TableCell>
-                      <TableCell className="numeric">{num(c.gpu)}</TableCell>
-                      <TableCell className="numeric">
-                        {num(c.memory)} GB
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
+          <div>
+            <dt>Requests · {hoursText(covered)}</dt>
+            <dd>{shortCount(day?.requests)}</dd>
+            {totals?.jobs != null && (
+              <dd>{shortCount(totals.jobs)} all time</dd>
+            )}
+          </div>
+          <div>
+            <dt>Tokens · {hoursText(covered)}</dt>
+            <dd>
+              {day?.promptTokens == null || day.outputTokens == null
+                ? '—'
+                : shortCount(day.promptTokens + day.outputTokens)}
+            </dd>
+            <dd>
+              {day?.outputTokens == null
+                ? `${shortCount(totals?.tokens)} all time`
+                : `${shortCount(day.outputTokens)} written`}
+            </dd>
+          </div>
+        </dl>
+        <StdRows foot>
+          <LinkRow
+            label="Darkbloom’s network page"
+            href="https://console.darkbloom.dev/stats"
+          />
+        </StdRows>
+      </StdCard>
+      <NetworkDemandPanel paused={paused} />
+      <ModelsNow
+        models={models}
+        next={next.rows}
+        prices={prices}
+        label={modelName}
+        error={next.error}
+      />
+      {/* Demand over time: Load per model; Activity by model (the same subject) is a fold at
+          its foot (#traffic, the old Traffic screen's place). */}
+      <ModelDemandPanel
+        capacity={data?.capacity}
+        paused={paused}
+        hosting={hosting}
+        more={(range) => (
+          <LazyFold
+            id="traffic"
+            label="Activity by model"
+            line="Requests by model, stacked over time"
+          >
+            <NetworkContributionsPanel paused={paused} bare range={range} />
+            {data?.backfill?.error && (
+              <p className="footnote">
+                Historical traffic: {data.backfill.error}.{' '}
+                {data.backfill.data?.windows.length
+                  ? `Loaded ${data.backfill.data.windows.join(', ')} history; all saved samples remain available.`
+                  : 'Retrying automatically.'}
+              </p>
+            )}
+          </LazyFold>
+        )}
+      />
+      {/* When demand comes: the purple day, then the busiest hours. */}
+      <DemandDay model={model} paused={paused} />
+      <WeeklyTraffic paused={paused} />
+      {news}
+      <FoldCard label="More about the network">
+        {/* #price: every model's price, folded (pass 3: an owner's pay per hour is on Models;
+            was one model's chart, Jason Gavris, Oct 6). */}
+        <LazyFold
+          id="price"
+          label="What each model pays"
+          line="Prices per word, and per hour on this Mac"
+        >
+          <ModelPrices
+            board={board}
+            next={next.rows}
+            ready={next.loaded || !!next.error}
+            serving={serving}
+            label={modelName}
+            paused={paused}
+            error={boardError}
+            bare
+          />
+        </LazyFold>
+        <LazyFold
+          id="top-accounts"
+          label="Top accounts"
+          line="Who earned the most in the last 24 hours"
+        >
+          <TopAccounts enabled={screenActive} paused={paused} bare />
+        </LazyFold>
+        <LazyFold
+          id="fleet"
+          label="The fleet"
+          line="Where requests come from and where Macs are"
+        >
+          <div className="network-fleet">
+            <div className="network-source-status">
+              {(['capacity', 'series', 'totals', 'stats'] as const).map((k) => (
+                <span
+                  key={k}
+                  className={
+                    data?.[k]?.status === 'ok' ? 'connected' : 'pending'
+                  }
+                >
+                  <i />
+                  {k === 'capacity'
+                    ? 'Model capacity'
+                    : k === 'series'
+                      ? 'Traffic'
+                      : k === 'totals'
+                        ? 'Totals'
+                        : 'Geography & fleet'}{' '}
+                  ·{' '}
+                  {data?.[k]?.status === 'ok'
+                    ? age(data[k]?.updatedAt)
+                    : (data?.[k]?.error ?? 'Connecting')}
+                </span>
+              ))}
             </div>
-          )}
-          {!!stats?.request_flows?.length && (
-            <div className="network-composition">
-              <h3>Request routes</h3>
-              <div className="process-scroll">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Origin</TableHead>
-                      <TableHead>Provider region</TableHead>
-                      <TableHead className="numeric">Requests</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {[...stats.request_flows]
-                      .sort((a, b) => b.requests - a.requests)
-                      .map((f, i) => (
-                        <TableRow key={`${f.key}:${i}`}>
-                          <TableCell>{location(f.from)}</TableCell>
-                          <TableCell>{location(f.to)}</TableCell>
+            {data?.stats?.status !== 'ok' && (
+              <output className="notice">
+                {data?.stats?.error
+                  ? `${data.stats.error}.`
+                  : 'Connecting to detailed network statistics.'}{' '}
+                {stats
+                  ? 'Showing the last saved geography and fleet snapshot.'
+                  : 'Darkbloom’s detailed statistics endpoint is unavailable, so geography and fleet details cannot be shown yet.'}{' '}
+                The other network sources keep updating.
+              </output>
+            )}
+            <div className="bottom-grid">
+              <section className="panel">
+                <div className="panel-heading">
+                  <div>
+                    <h2>Where requests come from</h2>
+                  </div>
+                </div>
+                {demand.length ? (
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Region</TableHead>
+                        <TableHead className="numeric">Requests</TableHead>
+                        <TableHead className="numeric">Output tokens</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {(allOrigins ? demand : demand.slice(0, PLACES)).map(
+                        (g, i) => (
+                          <TableRow key={`${g.key}:${i}`}>
+                            <TableCell>{location(g)}</TableCell>
+                            <TableCell className="numeric">
+                              {num(g.requests)}
+                            </TableCell>
+                            <TableCell className="numeric">
+                              {num(g.completion_tokens)}
+                            </TableCell>
+                          </TableRow>
+                        ),
+                      )}
+                    </TableBody>
+                  </Table>
+                ) : (
+                  <div className="empty">
+                    {unavailable
+                      ? 'Waiting for the geography endpoint.'
+                      : 'No regional demand data was published.'}
+                  </div>
+                )}
+                {demand.length > PLACES && (
+                  <button
+                    type="button"
+                    className="text-link"
+                    onClick={() => setAllOrigins((v) => !v)}
+                  >
+                    {allOrigins
+                      ? `Show the top ${PLACES}`
+                      : `Show all ${demand.length} places`}
+                  </button>
+                )}
+                <p className="footnote">
+                  Source window:{' '}
+                  {stats?.location_window_hours
+                    ? `${stats.location_window_hours} hours`
+                    : 'not reported'}
+                  . Unknown-location requests:{' '}
+                  {num(stats?.unknown_request_location_requests)}. Privacy
+                  suppression can limit location detail.
+                </p>
+              </section>
+              <section className="panel">
+                <div className="panel-heading">
+                  <div>
+                    <h2>Where Macs are</h2>
+                  </div>
+                </div>
+                {supply.length ? (
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Region</TableHead>
+                        <TableHead className="numeric">Providers</TableHead>
+                        <TableHead className="numeric">GPU cores</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {(allLocations ? supply : supply.slice(0, PLACES)).map(
+                        (g, i) => (
+                          <TableRow key={`${g.key}:${i}`}>
+                            <TableCell>{location(g)}</TableCell>
+                            <TableCell className="numeric">
+                              {num(g.providers)}
+                            </TableCell>
+                            <TableCell className="numeric">
+                              {num(g.gpu_cores)}
+                            </TableCell>
+                          </TableRow>
+                        ),
+                      )}
+                    </TableBody>
+                  </Table>
+                ) : (
+                  <div className="empty">
+                    {unavailable
+                      ? 'Waiting for the provider-location endpoint.'
+                      : 'No provider locations were published.'}
+                  </div>
+                )}
+                {supply.length > PLACES && (
+                  <button
+                    type="button"
+                    className="text-link"
+                    onClick={() => setAllLocations((v) => !v)}
+                  >
+                    {allLocations
+                      ? `Show the top ${PLACES}`
+                      : `Show all ${supply.length} places`}
+                  </button>
+                )}
+                <p className="footnote">
+                  Provider locations show supply. Request origins show demand.
+                  Unlocated providers: {num(stats?.unknown_location_providers)}.
+                </p>
+              </section>
+            </div>
+            <section className="panel performance-panel">
+              <div className="panel-heading">
+                <div>
+                  <h2>Network resources</h2>
+                </div>
+              </div>
+              <div className="resource-grid">
+                {[
+                  ['GPU cores', num(stats?.total_gpu_cores)],
+                  [
+                    'Reported utilization',
+                    stats?.network_utilization?.utilization != null
+                      ? `${num(stats.network_utilization.utilization * 100, 1)}%`
+                      : '—',
+                  ],
+                  // Network-wide, never this Mac's Tokens/hour (glossary, Oct 6).
+                  [
+                    'Network tokens/s (capacity)',
+                    num(stats?.network_capacity_tps),
+                  ],
+                  ['Estimated power', `${num(stats?.active_power_watts)} W`],
+                  ['CPU cores', num(stats?.total_cpu_cores)],
+                  ['Unified memory', `${num(stats?.total_memory_gb)} GB`],
+                  [
+                    'Memory bandwidth',
+                    `${num(stats?.total_bandwidth_gbs)} GB/s`,
+                  ],
+                  ['Total tokens served', num(totals?.tokens)],
+                  ['Active accounts', num(totals?.active_accounts)],
+                  [
+                    'Network earnings, all time',
+                    money(totals ? totals.earnings_micro_usd / 1e6 : null),
+                  ],
+                  [
+                    'Inference earnings',
+                    money(totals ? totals.work_earnings_micro_usd / 1e6 : null),
+                  ],
+                  [
+                    'Base rewards',
+                    money(
+                      totals ? totals.reward_earnings_micro_usd / 1e6 : null,
+                    ),
+                  ],
+                ].map(([label, value]) => (
+                  <div key={label}>
+                    <span>{label}</span>
+                    <strong>{value}</strong>
+                  </div>
+                ))}
+              </div>
+              {composition.length > 0 && (
+                <div className="network-composition">
+                  <h3>Hardware composition</h3>
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Chip</TableHead>
+                        <TableHead className="numeric">Machines</TableHead>
+                        <TableHead className="numeric">Serving</TableHead>
+                        <TableHead className="numeric">GPU cores</TableHead>
+                        <TableHead className="numeric">Memory</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {composition.map((c) => (
+                        <TableRow key={c.chip}>
+                          <TableCell>{c.chip}</TableCell>
                           <TableCell className="numeric">
-                            {num(f.requests)}
+                            {num(c.count)}
+                          </TableCell>
+                          <TableCell className="numeric">
+                            {num(c.serving)}
+                          </TableCell>
+                          <TableCell className="numeric">
+                            {num(c.gpu)}
+                          </TableCell>
+                          <TableCell className="numeric">
+                            {num(c.memory)} GB
                           </TableCell>
                         </TableRow>
                       ))}
-                  </TableBody>
-                </Table>
-              </div>
-            </div>
-          )}
-          <Collapsible open={directory} onOpenChange={setDirectory}>
-            <CollapsibleTrigger className="expand-button">
-              Explore provider directory · {num(stats?.providers?.length)}
-            </CollapsibleTrigger>
-            <CollapsibleContent>
-              {directory &&
-                (stats?.providers?.length ? (
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+              {!!stats?.request_flows?.length && (
+                <div className="network-composition">
+                  <h3>Request routes</h3>
                   <div className="process-scroll">
                     <Table>
                       <TableHeader>
                         <TableRow>
-                          <TableHead>Provider</TableHead>
-                          <TableHead>Chip</TableHead>
-                          <TableHead className="numeric">Memory</TableHead>
-                          <TableHead>Trust</TableHead>
-                          <TableHead>Routing</TableHead>
-                          <TableHead className="numeric">GPU cores</TableHead>
-                          <TableHead className="numeric">
-                            Decode tok/s
-                          </TableHead>
-                          <TableHead className="numeric">
-                            Requests served
-                          </TableHead>
-                          <TableHead className="numeric">
-                            Output tokens
-                          </TableHead>
-                          <TableHead>Current model</TableHead>
+                          <TableHead>Origin</TableHead>
+                          <TableHead>Provider region</TableHead>
+                          <TableHead className="numeric">Requests</TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {(allProviders
-                          ? stats.providers
-                          : [...stats.providers]
-                              .sort(
-                                (a, b) =>
-                                  (b.tokens_generated ?? 0) -
-                                  (a.tokens_generated ?? 0),
-                              )
-                              .slice(0, 15)
-                        ).map((p, i) => (
-                          <TableRow key={`${p.id}:${i}`}>
-                            <TableCell title={p.id}>
-                              {p.id?.slice(0, 12)}
-                            </TableCell>
-                            <TableCell>
-                              {p.chip ?? p.hardware_chip ?? '—'}
-                            </TableCell>
-                            <TableCell className="numeric">
-                              {num(p.memory_gb)} GB
-                            </TableCell>
-                            <TableCell>{p.trust_level ?? '—'}</TableCell>
-                            <TableCell>
-                              {p.routable == null
-                                ? '—'
-                                : p.routable
-                                  ? 'Ready'
-                                  : 'Unavailable'}
-                            </TableCell>
-                            <TableCell className="numeric">
-                              {num(p.gpu_cores)}
-                            </TableCell>
-                            <TableCell className="numeric">
-                              {num(p.decode_tps, 1)}
-                            </TableCell>
-                            <TableCell className="numeric">
-                              {num(p.requests_served)}
-                            </TableCell>
-                            <TableCell className="numeric">
-                              {num(p.tokens_generated)}
-                            </TableCell>
-                            <TableCell>
-                              {p.current_model
-                                ? shortModel(p.current_model)
-                                : '—'}
-                            </TableCell>
-                          </TableRow>
-                        ))}
+                        {[...stats.request_flows]
+                          .sort((a, b) => b.requests - a.requests)
+                          .map((f, i) => (
+                            <TableRow key={`${f.key}:${i}`}>
+                              <TableCell>{location(f.from)}</TableCell>
+                              <TableCell>{location(f.to)}</TableCell>
+                              <TableCell className="numeric">
+                                {num(f.requests)}
+                              </TableCell>
+                            </TableRow>
+                          ))}
                       </TableBody>
                     </Table>
-                    {stats.providers.length > 15 && (
-                      <button
-                        type="button"
-                        className="text-link"
-                        onClick={() => setAllProviders((v) => !v)}
-                      >
-                        {allProviders
-                          ? 'Show the busiest 15'
-                          : `Show all ${stats.providers.length} Macs`}
-                      </button>
-                    )}
                   </div>
-                ) : (
-                  <p className="footnote">
-                    Provider details will appear when the statistics endpoint
-                    responds.
-                  </p>
-                ))}
-            </CollapsibleContent>
-          </Collapsible>
-        </section>
-        <p className="footnote network-footer">
-          Public Darkbloom APIs · capacity refreshes every 30 seconds; totals,
-          geography, and traffic every 60 seconds. Stale values are labeled
-          above.
-        </p>
-      </AppScreen>
+                </div>
+              )}
+              <Collapsible open={directory} onOpenChange={setDirectory}>
+                <CollapsibleTrigger className="expand-button">
+                  Explore provider directory · {num(stats?.providers?.length)}
+                </CollapsibleTrigger>
+                <CollapsibleContent>
+                  {directory &&
+                    (stats?.providers?.length ? (
+                      <>
+                        <input
+                          type="search"
+                          className="provider-search"
+                          aria-label="Find a Mac by chip, model or id"
+                          placeholder="Find a Mac by chip, model or id"
+                          value={providerQuery}
+                          autoComplete="off"
+                          spellCheck={false}
+                          maxLength={80}
+                          onChange={(e) => setProviderQuery(e.target.value)}
+                        />
+                        <div className="process-scroll">
+                          <Table>
+                            <TableHeader>
+                              <TableRow>
+                                <TableHead>Provider</TableHead>
+                                <TableHead>Chip</TableHead>
+                                <TableHead className="numeric">
+                                  Memory
+                                </TableHead>
+                                <TableHead>Trust</TableHead>
+                                <TableHead>Routing</TableHead>
+                                <TableHead className="numeric">
+                                  GPU cores
+                                </TableHead>
+                                <TableHead className="numeric">
+                                  Decode tok/s
+                                </TableHead>
+                                <TableHead className="numeric">
+                                  Requests served
+                                </TableHead>
+                                <TableHead className="numeric">
+                                  Output tokens
+                                </TableHead>
+                                <TableHead>Current model</TableHead>
+                              </TableRow>
+                            </TableHeader>
+                            <TableBody>
+                              {shownProviders.rows.map((p, i) => (
+                                <TableRow key={`${p.id}:${i}`}>
+                                  <TableCell title={p.id}>
+                                    {p.id?.slice(0, 12)}
+                                  </TableCell>
+                                  <TableCell>
+                                    {p.chip ?? p.hardware_chip ?? '—'}
+                                  </TableCell>
+                                  <TableCell className="numeric">
+                                    {num(p.memory_gb)} GB
+                                  </TableCell>
+                                  <TableCell>{p.trust_level ?? '—'}</TableCell>
+                                  <TableCell>
+                                    {p.routable == null
+                                      ? '—'
+                                      : p.routable
+                                        ? 'Ready'
+                                        : 'Unavailable'}
+                                  </TableCell>
+                                  <TableCell className="numeric">
+                                    {num(p.gpu_cores)}
+                                  </TableCell>
+                                  <TableCell className="numeric">
+                                    {num(p.decode_tps, 1)}
+                                  </TableCell>
+                                  <TableCell className="numeric">
+                                    {num(p.requests_served)}
+                                  </TableCell>
+                                  <TableCell className="numeric">
+                                    {num(p.tokens_generated)}
+                                  </TableCell>
+                                  <TableCell>
+                                    {p.current_model
+                                      ? shortModel(p.current_model)
+                                      : '—'}
+                                  </TableCell>
+                                </TableRow>
+                              ))}
+                            </TableBody>
+                          </Table>
+                          {shownProviders.searching &&
+                            !shownProviders.rows.length && (
+                              <p className="footnote">No Mac matches.</p>
+                            )}
+                          {!shownProviders.searching &&
+                            stats.providers.length > 15 && (
+                              <button
+                                type="button"
+                                className="text-link"
+                                onClick={() => setAllProviders((v) => !v)}
+                              >
+                                {allProviders
+                                  ? 'Show the busiest 15'
+                                  : `Show all ${stats.providers.length} Macs`}
+                              </button>
+                            )}
+                        </div>
+                      </>
+                    ) : (
+                      <p className="footnote">
+                        Provider details will appear when the statistics
+                        endpoint responds.
+                      </p>
+                    ))}
+                </CollapsibleContent>
+              </Collapsible>
+            </section>
+          </div>
+        </LazyFold>
+      </FoldCard>
+      <p className="footnote network-footer">
+        Prices and network totals are Darkbloom’s public figures. Load, next
+        hour and busy hours are this app’s samples.
+      </p>
     </div>
   );
-});
+}

@@ -36,8 +36,19 @@ and the gap-2 /v1/stats poll Sep 26 21:41 - Sep 28 08:34, 10-minute spacing):
 - The Sep 25 09:48-09:55 App Attest drop is not visible network-wide (warm -2%, requests
   up): it hit some Macs' trust (this one's until 11:13), which item 1 (peer stalls) and
   the trust reason cover.
-Provider ids are never kept: stats are reduced to counts on arrival. Incidents
+Provider ids are never kept: stats are reduced to counts on arrival. To tell a coordinator
+restart (below), the last snapshot's ids are held in memory only as Python's per-process salted
+hashes, replaced by the next snapshot's and never written anywhere. Incidents
 (aggregates only) are written to network_incidents and kept 90 days (retention.py).
+
+Coordinator restarts (B30, BK Guardian Oct 2; WILT-CROSSCHECK.md sections 1 and 4): Darkbloom
+gives a Mac a new id in /v1/stats on every reconnect (all 1,176 ids were new 90 s after the Sep
+28 restart), so fewer than RESTART_CARRY of one snapshot's ids in the next (or an empty
+snapshot) means its coordinator restarted. An update wave churns ids over ~35 minutes, never in
+one step. Only the moments are kept, in memory (restart_spans), and B30's fleet_drop leaves the
+readings from the snapshot before the restart to RESTART_SETTLE_SECONDS after it out of its
+half-hour-before-the-update baseline. Before this, 0.9.3 and 0.9.11 counted as update waves
+because of restarts 19 and 42 minutes after them.
 """
 
 import logging, random, sqlite3, statistics, threading, time
@@ -92,6 +103,16 @@ API_SECONDS = 25
 API_CORROBORATE_SECONDS = 180
 API_OTHER = ('stats', 'totals', 'series', 'pricing')
 SCOPES = ('network', 'cell', 'model')
+# Coordinator restarts: fewer than this share of the previous /v1/stats snapshot's provider ids
+# in the next (or an empty one), between snapshots at most RESTART_GAP_SECONDS apart (a sleep's
+# gap churns ids too) and from at least RESTART_MIN_IDS providers. The readings until
+# RESTART_SETTLE_SECONDS after it stay out of B30's baseline: restarts since Sep 23 recovered to
+# 90% in 0.5-14 minutes. Moments are kept RESTART_KEEP_SECONDS (B30's 2 h and its half hour).
+RESTART_CARRY = 0.5
+RESTART_GAP_SECONDS = 180
+RESTART_MIN_IDS = 100
+RESTART_SETTLE_SECONDS = 15 * 60
+RESTART_KEEP_SECONDS = 3 * 3600
 # After a problem ends, the stall ladder counts this Mac's silence from its end: the silence
 # during it was the network's. Otherwise every Mac that went quiet in it has minutes of
 # silence the moment it clears and the whole fleet probes and restarts at once (a restart
@@ -101,6 +122,67 @@ SCOPES = ('network', 'cell', 'model')
 AFTER_JITTER_SECONDS = 300
 ENDED_SECONDS = 3600
 ENDED_KEEP = 32
+# "Similar Macs lost work too" after a Darkbloom self-update: the public capacity feed's
+# routable Macs (opt_network) fell by FLEET_DROP. One value for B30 (the stall ladder holds its
+# restart, fleet_drop below) and G9's othersAffected (guardian_report). Measured on Andrew's
+# opt_network, Sep 9-30 (work/b30-2026-09-30/THRESHOLD.md): the sustained 15-minute drop
+# against the same hour on the 3 days before has a 95th percentile of 5.7% (all models) and
+# 6.3-9.2% (gemma, gpt-oss, qwen3.6, qwen3.5-35b, Qwen3.5-9B) on normal days; G9's before/after
+# comparison 1.3-5.5%. 10% is the lowest round value above both. The Sep 30 0.9.12 wave: gpt-oss
+# 15-35% (500 -> ~380), all models 8-12%, gemma only 6-10% (inside its own noise).
+FLEET_DROP = 0.10
+# Sudden drop (58; BK Strategy Lab, Oct 8, strategylab/drop_rule.py): per minute, each model's
+# mean active requests and warm Macs over that minute's capacity readings, summed over models,
+# against the medians of the 30 minutes before (at least 15 minutes with a reading). A minute
+# is low when active is at most 1 - DROP_ACTIVE of its median and warm at most 1 - DROP_WARM of
+# its; two low minutes at least DROP_SEP_SECONDS apart within DROP_WINDOW_SECONDS open the
+# network problem. It ends when active and warm are both above DROP_CLEAR of the medians frozen
+# at the first low minute. Replayed on Andrew's opt_network (29.7 days, Sep 9 - Oct 8): 5
+# episodes (~1.2/week), 4 of them within ~70 min of a Darkbloom release (0.9.1, 0.9.7, 0.9.11,
+# 0.9.18) with this Mac's paid jobs dipping too; the warm rules above caught only Oct 6. At
+# -50%/-20% it found Oct 6 alone.
+DROP_ACTIVE = 0.40
+DROP_WARM = 0.15
+DROP_SEP_SECONDS = 120
+DROP_WINDOW_SECONDS = 600
+DROP_CLEAR = 0.8
+DROP_PRIOR_SECONDS = 30 * 60
+DROP_PRIOR_MINUTES = 15
+# Right after a Darkbloom version change (work/b30-2026-09-30/PROPOSAL-B30-SIGNAL.md, BK Main
+# Oct 1, BK Strategy Lab's check of 14 real updates Sep 6 - Oct 1): for FLEET_SINCE_SECONDS
+# after it, the baseline is the median routable in the FLEET_BEFORE_SECONDS before the change
+# instead of the same hour on the days before (their day-to-day drift hid Sep 30's wave on
+# gemma), and the drop is the larger of this model's and all models' (the wave showed in all
+# models when gemma barely moved). Past 2 h that baseline drifts with the time of day (~30% of
+# ordinary moments would hold at 6 h), so after it, and without enough readings before the
+# change, fleet_drop judges as before. FLEET_READING is how the 15 minutes are read then:
+# 'median' (a majority of the minutes with a reading at or past FLEET_DROP: 8 of 15, 7 of 12),
+# 'any', 'every', or a number of minutes. On the 14 updates: median held after 4 of them
+# (Sep 30's 0.9.12 at ~01:33, 80 min after it was promoted at 00:13) and in 13% of ordinary
+# moments; any minute after 9 (62%); every minute after 3 (3%), missing Sep 30.
+FLEET_SINCE_SECONDS = 2 * 3600
+FLEET_BEFORE_SECONDS = 30 * 60
+FLEET_BEFORE_READINGS = 30  # readings needed in that half hour (one every 30 s)
+FLEET_READING = 'median'
+FLEET_SUSTAIN_SECONDS = 15 * 60  # every minute of the last 15 at or past FLEET_DROP
+FLEET_DAYS = 3  # the baseline: the same hour on each of the 3 days before ...
+FLEET_HALF_SECONDS = 30 * 60  # ... +-30 min, pooled
+FLEET_DAY_READINGS = 30  # a baseline day needs this many readings (one every 30 s)
+FLEET_MIN_DAYS = 2
+FLEET_MIN_MINUTES = 12  # of the last 15 with a reading
+FLEET_FRESH_SECONDS = 180  # the newest reading this old at most, else the feed is stale
+# A model with fewer routable Macs than this in its baseline is judged by all models together:
+# nemotron (~100) and Qwen3.8 (~66) swing 14-21% at the 95th percentile.
+FLEET_MIN_MACS = 150
+# The Overview banner (view(), lib/network-health.ts), 1.60. The stall ladder and reports use
+# outage() as before; only what is shown changes. A problem shows once it has lasted
+# BANNER_MIN_SECONDS (a coordinator restart's 30 s - 3 min collapse alone stays in the log),
+# never once it is older than BANNER_MAX_SECONDS (every signal expires at MAX_SECONDS, so an
+# older one is a bookkeeping fault, as in 1.58's stuck banner: hidden and logged), and once over
+# it shows as recovered for RECOVERED_SECONDS.
+BANNER_MIN_SECONDS = 5 * 60
+BANNER_MAX_SECONDS = MAX_SECONDS + 15 * 60
+RECOVERED_SECONDS = 15 * 60
 
 
 def http_code(error):
@@ -218,6 +300,88 @@ class Watch:
         self.active, self.run, self.ended = None, [], how
         return 'end'
 
+    def pending(self, at):
+        """A low run still building at `at`: one older than GAP_SECONDS is broken already."""
+        return bool(self.run) and at - self.run[-1][0] <= GAP_SECONDS
+
+
+class DropWatch:
+    """The sudden-drop rule (DROP_*) on per-minute network totals. Exposes `active` ({'since',
+    'before', 'worst', ...} while a drop is open) and `run` (low minutes waiting for a second)
+    like Watch, for NetworkHealth._settle."""
+
+    def __init__(self):
+        self.minute = None  # the minute being collected: its start
+        self.sums = {}  # model -> [active sum, warm sum, readings] in that minute
+        self.minutes = deque()  # (minute start, active total, warm total), the prior half hour
+        self.run = []  # low minutes not yet paired: (minute start, active median, warm median)
+        self.active = None
+        self.ended = None
+
+    def add(self, at, models, allow=True):
+        """One capacity reading ({model: (active, warm)}); returns 'start', 'end' or None
+        when the previous minute closes."""
+        minute = int(at // 60) * 60
+        event = None
+        if self.minute is not None and minute < self.minute:
+            return None
+        if self.minute is not None and minute > self.minute and self.sums:
+            event = self._close(self.minute, allow)
+        if minute != self.minute:
+            self.minute, self.sums = minute, {}
+        for model, (active, warm) in models.items():
+            row = self.sums.setdefault(model, [0.0, 0.0, 0])
+            row[0] += active
+            row[1] += warm
+            row[2] += 1
+        return event
+
+    def _close(self, t, allow):
+        a = sum(r[0] / r[2] for r in self.sums.values())
+        w = sum(r[1] / r[2] for r in self.sums.values())
+        prior = [(x[1], x[2]) for x in self.minutes if t - DROP_PRIOR_SECONDS <= x[0] < t]
+        self.minutes.append((t, a, w))
+        while self.minutes and self.minutes[0][0] < t - DROP_PRIOR_SECONDS:
+            self.minutes.popleft()
+        if self.active:
+            a0 = self.active
+            a0['worst'], a0['value'], a0['at'] = min(a0['worst'], w), w, t
+            if a > DROP_CLEAR * a0['activeBefore'] and w > DROP_CLEAR * a0['before']:
+                self.active, self.run, self.ended = None, [], 'recovered'
+                return 'end'
+            if t - a0['since'] > MAX_SECONDS:
+                self.active, self.run, self.ended = None, [], 'expired'
+                return 'end'
+            return None
+        if len(prior) < DROP_PRIOR_MINUTES:
+            self.run = []
+            return None
+        # Every minute, low or not: a low minute that found no partner within the window is
+        # forgotten (kept, it held the network problem open for good: 1.59, stuck banner).
+        self.run = [r for r in self.run if t - r[0] <= DROP_WINDOW_SECONDS]
+        ma = statistics.median(p[0] for p in prior)
+        mw = statistics.median(p[1] for p in prior)
+        if not (a <= (1 - DROP_ACTIVE) * ma and w <= (1 - DROP_WARM) * mw):
+            return None
+        if allow and any(t - r[0] >= DROP_SEP_SECONDS for r in self.run):
+            first = self.run[0]
+            self.active = {
+                'since': first[0],
+                'before': first[2],  # warm Macs: the incident's before
+                'activeBefore': first[1],
+                'worst': w,
+                'value': w,
+                'at': t,
+            }
+            self.run = []
+            return 'start'
+        self.run.append((t, ma, mw))
+        return None
+
+    def pending(self, at):
+        """A low minute at `at` that a second one could still pair with (DROP_WINDOW_SECONDS)."""
+        return any(at - r[0] <= DROP_WINDOW_SECONDS + 60 for r in self.run)
+
 
 class NetworkHealth:
     def __init__(self, history, context=None, clock=time.time, jitter=None):
@@ -230,10 +394,13 @@ class NetworkHealth:
         self.lock = threading.RLock()
         self.warm = Watch(WARM_RULES, MIN_NETWORK_WARM)
         self.live = Watch(LIVE_RULES, MIN_NETWORK_LIVE)
+        self.drop = DropWatch()
         self.models, self.demand, self.cells = {}, {}, {}
         self.requests = deque()  # (at, requests a minute)
         self.counter = None  # (snapshot time, total_requests)
         self.stats_t = None
+        self.stats_ids = None  # the last /v1/stats snapshot's ids as salted hashes: memory only
+        self.restarts = deque()  # (snapshot before, snapshot after) of each coordinator restart
         self.failures = {}  # endpoint -> {'first', 'last', 'count', 'code'} of HTTP 5xx
         self.api = None
         self.incidents = {}  # (scope, key) -> incident
@@ -271,7 +438,7 @@ class NetworkHealth:
         with self.lock:
             for at in sorted(grouped):
                 self._capacity(grouped[at], at, allow=False)
-            for watch in (self.warm, *self.models.values()):
+            for watch in (self.warm, *self.models.values(), self.drop):
                 watch.run = []
 
     def on_network(self, key, data, at):
@@ -300,7 +467,7 @@ class NetworkHealth:
             self._persist(self._settle(at), at)
 
     def _capacity(self, models, at, allow=True):
-        total, seen = 0, 0
+        total, seen, minute = 0, 0, {}
         blocked = not allow or ('network', None) in self.incidents
         for m in models:
             if not isinstance(m, dict) or not isinstance(m.get('id'), str):
@@ -310,6 +477,7 @@ class NetworkHealth:
                 continue
             total += warm
             seen += 1
+            minute[m['id']] = (active if active is not None and active >= 0 else 0.0, warm)
             demand = self.demand.setdefault(m['id'], deque())
             if active is not None and active >= 0:
                 demand.append((at, active))
@@ -320,6 +488,7 @@ class NetworkHealth:
             self._change(('model', m['id']), watch, watch.add(at, warm, wanted), at)
         if seen:
             self._change(('network', None), self.warm, self.warm.add(at, total, allow), at)
+            self.drop.add(at, minute, allow)
         old = [n for n, w in self.models.items() if w.readings[-1][0] < at - BASELINE_SECONDS]
         for name in old:
             if not self.models[name].active:
@@ -341,6 +510,7 @@ class NetworkHealth:
             t = at
         if self.stats_t is not None and t <= self.stats_t:
             return  # the server's cached snapshot
+        self._restart(providers, self.stats_t, t)
         self.stats_t = t
         live, cells = 0, {}
         for p in providers:
@@ -365,6 +535,36 @@ class NetworkHealth:
         for cell in [c for c, w in self.cells.items() if not w.active and not cells.get(c)]:
             if all(v == 0 for _, v, _ in self.cells[cell].readings):
                 del self.cells[cell]
+
+    def _restart(self, providers, before, t):
+        """A coordinator restart between the snapshot at `before` and this one at `t`: fewer
+        than RESTART_CARRY of the previous snapshot's ids carried over, or none listed now. Only
+        their salted hashes (hash(), random per process) live in self.stats_ids, until the next
+        snapshot replaces them."""
+        ids = {
+            hash(p['id']) for p in providers if isinstance(p, dict) and isinstance(p.get('id'), str)
+        }
+        last, self.stats_ids = self.stats_ids, ids
+        if not last or len(last) < RESTART_MIN_IDS or before is None:
+            return
+        if not 0 < t - before <= RESTART_GAP_SECONDS:
+            return
+        if not ids or len(ids & last) < RESTART_CARRY * len(last):
+            self.restarts.append((before, t))
+        while self.restarts and self.restarts[0][1] < t - RESTART_KEEP_SECONDS:
+            self.restarts.popleft()
+
+    def restart_spans(self, now=None):
+        """[(from, to)]: the readings each coordinator restart of the last
+        RESTART_KEEP_SECONDS touched, from the snapshot before it to RESTART_SETTLE_SECONDS after
+        it (B30's fleet_drop leaves them out of its baseline). Times only."""
+        now = self.clock() if now is None else now
+        with self.lock:
+            return [
+                (before, t + RESTART_SETTLE_SECONDS)
+                for before, t in self.restarts
+                if now - RESTART_KEEP_SECONDS <= t <= now + 60
+            ]
 
     def _api_state(self, at):
         cap = self.failures.get('capacity')
@@ -423,7 +623,12 @@ class NetworkHealth:
         """Open, update or close incidents; returns those whose row needs writing."""
         changes = []
         net = self.incidents.get(('network', None))
-        sources = {'warm': self.warm.active, 'live': self.live.active, 'api': self.api}
+        sources = {
+            'warm': self.warm.active,
+            'live': self.live.active,
+            'api': self.api,
+            'drop': self.drop.active,
+        }
         signals = {name for name, on in sources.items() if on}
         if signals:
             since = min(sources[name]['since'] for name in signals)
@@ -437,9 +642,10 @@ class NetworkHealth:
             if self.api:
                 net['bad'] = max(net['bad'], self.api['at'])
                 net['code'] = self.api['code']
-        elif net is not None and not (self.warm.run or self.live.run):
-            # Every signal has recovered and no new drop is building up.
-            watches = {'warm': self.warm, 'live': self.live}
+        elif net is not None and not any(w.pending(at) for w in (self.warm, self.live, self.drop)):
+            # Every signal has recovered and no new drop is building up (a run that can no
+            # longer complete doesn't count: the readings may have stopped coming).
+            watches = {'warm': self.warm, 'live': self.live, 'drop': self.drop}
             expired = any(watches[s].ended == 'expired' for s in net['signals'] if s in watches)
             self._end(net, 'expired' if expired else 'recovered')
             del self.incidents[('network', None)]
@@ -673,10 +879,65 @@ class NetworkHealth:
             signals = incident['signals'] if incident else set()
         return next((s for s in ('api', 'warm', 'live') if s in signals), 'warm')
 
-    def view(self, now=None):
-        """For the snapshot (`networkHealth`): the outage, if any, and the latest counts."""
+    def _banner(self, outage, now, mac_working):
+        """outage() for the banner, with the measured count now, or None when it is too young
+        (a blip) or too old to be believed (BANNER_*)."""
+        age = now - outage['since']
+        if age < BANNER_MIN_SECONDS:
+            return None
+        with self.lock:
+            incident = self.incidents.get((outage['scope'], outage['key']))
+            if incident is None:
+                return None
+            if age > BANNER_MAX_SECONDS:
+                if not incident.get('overdue'):
+                    incident['overdue'] = True
+                    log.warning(
+                        'Network problem open %d h, past every signal limit: not shown (%s)',
+                        age // 3600,
+                        sorted(incident['signals']),
+                    )
+                return None
+            watch = incident['watch']
+            last = watch.readings[-1] if watch.readings else None
+            fresh = last is not None and 0 <= now - last[0] <= GAP_SECONDS
+            before = incident['before']
+            measure = (
+                outage['scope']
+                if outage['scope'] != 'network'
+                else 'live' if watch is self.live else 'warm'
+            )
+        return {
+            **outage,
+            'signal': self._signal(outage),
+            'measure': measure,
+            'before': before,
+            'lowest': incident['lowest'],
+            'current': last[1] if fresh and before else None,
+            'macWorking': mac_working,
+        }
+
+    def _recovered(self, now):
+        """The problem concerning this Mac that recovered in the last RECOVERED_SECONDS after
+        lasting long enough to be shown, or None: {'scope', 'key', 'since', 'end'}."""
+        ended = self.ended_outage(now)
+        if (
+            not ended
+            or ended['how'] != 'recovered'
+            or now - ended['end'] > RECOVERED_SECONDS
+            or ended['end'] - ended['since'] < BANNER_MIN_SECONDS
+        ):
+            return None
+        return {k: ended[k] for k in ('scope', 'key', 'since', 'end')}
+
+    def view(self, now=None, mac_working=None):
+        """For the snapshot (`networkHealth`): the outage, if any, and the latest counts.
+        `outage` is what the banner shows (_banner); `recovered` a problem that just ended.
+        mac_working: this Mac completed requests in the last 5 minutes (traffic_pulse), or None."""
         now = self.clock() if now is None else now
-        outage = self.outage(now)
+        found = self.outage(now)
+        outage = self._banner(found, now, mac_working) if found else None
+        recovered = None if found else self._recovered(now)
         with self.lock:
             warm, live = self.warm, self.live
             rates = [r for _, r in self.requests]
@@ -693,8 +954,9 @@ class NetworkHealth:
             }
         learning = numbers['warmBaseline'] is None and numbers['liveBaseline'] is None
         return {
-            'status': 'outage' if outage else 'learning' if learning else 'ok',
-            'outage': {**outage, 'signal': self._signal(outage)} if outage else None,
+            'status': 'outage' if found else 'learning' if learning else 'ok',
+            'outage': outage,
+            'recovered': recovered,
             'network': numbers,
         }
 
@@ -734,6 +996,9 @@ def after_wait(result, ended):
             required = stall_recovery.SILENCE_SECONDS
     elif result.get('trigger') == 'peers':
         required = stall_recovery.PEER_RESTART_SILENCE_SECONDS
+    elif result.get('trigger') == 'base':
+        # B23 counts epochs without base reward: those during the problem say nothing.
+        required = stall_recovery.BASE_OUTAGE_SECONDS
     else:
         required = stall_recovery.RESTART_SILENCE_SECONDS
     return required
@@ -787,3 +1052,185 @@ def stall_wait(result, health, now):
         'waiting until %s to see whether work comes back by itself.'
         % (clock_time(ended['since']), clock_time(ended['end']), action, clock_time(due)),
     }
+
+
+def fleet_drop(rows, models, now, since=None, reading=None, skip=None):
+    """How far the public capacity feed's routable Macs are below their usual level now (B30),
+    or None when it can't tell (a stale or missing feed, too few readings on the days before).
+
+    rows: opt_network (at, model, routable), covering the last FLEET_SUSTAIN_SECONDS, the
+    FLEET_BEFORE_SECONDS before `since` and FLEET_HALF_SECONDS around this time on each of the
+    FLEET_DAYS days before. models: this Mac's model(s); under FLEET_MIN_MACS routable (or not in
+    the feed) all models together are judged. since: when Darkbloom's version changed, or None.
+    Within FLEET_SINCE_SECONDS of it, with FLEET_BEFORE_READINGS before it, the usual level is the
+    median of the FLEET_BEFORE_SECONDS before it, this model and all models are both judged and
+    the worse one is returned, and the 15 minutes are read as `reading` (FLEET_READING). Else (no
+    change, an older one, no readings before it) the same hour on the days before, every minute.
+    Returns {'scope': 'model' or 'all', 'models', 'basis': 'update' (with 'since') or 'days',
+    'baseline', 'now': the latest minute's median, 'drop': its share below the baseline,
+    'sustained': the smallest drop over the last 15 minutes (every minute was down at least this
+    much), 'peak': the largest, 'level': the 15 minutes as read ('reading'), 'minutes': minutes
+    with a reading, 'state'}. state, against FLEET_DROP: 'down' (level), 'dipping' (the latest
+    minute, not the level yet), 'easing' (an earlier minute, not the latest) or 'usual' (none).
+    skip: [(from, to)] spans of coordinator restarts (NetworkHealth.restart_spans): their
+    readings stay out of the half-hour-before baseline; with fewer than FLEET_BEFORE_READINGS
+    left, the same hour on the days before is the baseline, as without readings before."""
+    wanted = set(models or ())
+    spans = [(a, b) for a, b in skip or () if number(a) is not None and number(b) is not None]
+    per_at = {}  # at -> [all models, this Mac's models, this Mac's model listed]
+    for at, model, routable in rows or ():
+        if number(at) is None or number(routable) is None or at > now:
+            continue
+        slot = per_at.setdefault(at, [0.0, 0.0, False])
+        slot[0] += routable
+        if model in wanted:
+            slot[1] += routable
+            slot[2] = True
+    after = since if number(since) is not None and 0 <= now - since <= FLEET_SINCE_SECONDS else None
+
+    def usual(points):
+        pooled, days = [], 0
+        for middle in baseline_middles(now):
+            day = [v for at, v in points if abs(at - middle) <= FLEET_HALF_SECONDS]
+            if len(day) >= FLEET_DAY_READINGS:
+                days += 1
+                pooled += day
+        return statistics.median(pooled) if days >= FLEET_MIN_DAYS else None
+
+    def before(points):
+        found = [
+            v
+            for at, v in points
+            if after - FLEET_BEFORE_SECONDS <= at < after
+            and not any(a <= at <= b for a, b in spans)
+        ]
+        return statistics.median(found) if len(found) >= FLEET_BEFORE_READINGS else None
+
+    def judge(points, baseline, how):
+        recent = [(at, v) for at, v in points if now - FLEET_SUSTAIN_SECONDS < at <= now]
+        if not baseline or baseline <= 0 or not recent or now - recent[-1][0] > FLEET_FRESH_SECONDS:
+            return None
+        minutes = {}
+        for at, v in recent:
+            minutes.setdefault(int(at // 60), []).append(v)
+        if len(minutes) < FLEET_MIN_MINUTES:
+            return None
+        values = [statistics.median(v) for _, v in sorted(minutes.items())]
+        drops = [round(1 - v / baseline, 6) for v in values]  # 1 - 900/1000 is 10%, not 9.99..%
+        level = fleet_level(drops, how)
+        down = [d >= FLEET_DROP for d in drops]
+        return {
+            'state': 'down'
+            if level >= FLEET_DROP
+            else 'dipping'
+            if down[-1]
+            else 'easing'
+            if any(down)
+            else 'usual',
+            'baseline': round(baseline, 1),
+            'now': round(values[-1], 1),
+            'drop': round(drops[-1], 3),
+            'sustained': round(min(drops), 3),
+            'peak': round(max(drops), 3),
+            'level': round(level, 3),
+            'reading': how,
+            'minutes': len(drops),
+        }
+
+    ordered = sorted(per_at.items())
+    mine_points = [(at, s[1]) for at, s in ordered if s[2]]
+    every_points = [(at, s[0]) for at, s in ordered]
+    if after is not None and before(every_points) is not None:
+        how = FLEET_READING if reading is None else reading
+        judged = []
+        if wanted:
+            base = before(mine_points)
+            mine = judge(mine_points, base, how) if base and base >= FLEET_MIN_MACS else None
+            if mine:
+                judged.append({'scope': 'model', **mine})
+        every = judge(every_points, before(every_points), how)
+        if every:
+            judged.append({'scope': 'all', **every})
+        if judged:
+            worst = max(judged, key=lambda j: (FLEET_RANK[j['state']], j['level'], j['drop']))
+            return {**worst, 'models': sorted(wanted), 'basis': 'update', 'since': after}
+    if wanted:
+        mine = judge(mine_points, usual(mine_points), 'every')
+        if mine and mine['baseline'] >= FLEET_MIN_MACS:
+            return {'scope': 'model', 'models': sorted(wanted), 'basis': 'days', **mine}
+    every = judge(every_points, usual(every_points), 'every')
+    return {'scope': 'all', 'models': sorted(wanted), 'basis': 'days', **every} if every else None
+
+
+FLEET_RANK = {'usual': 0, 'easing': 1, 'dipping': 2, 'down': 3}
+
+
+def fleet_level(drops, how=None):
+    """The 15 minutes' drops read as `how` (FLEET_READING): the largest drop that this many of
+    them reach at least: 'median' a majority of them (the lower median: 8 of 15, 7 of 12), 'any'
+    one, 'every' all, a number that many (at most all)."""
+    how = FLEET_READING if how is None else how
+    ranked = sorted(drops, reverse=True)
+    if how == 'any':
+        need = 1
+    elif how == 'every':
+        need = len(ranked)
+    elif how == 'median':
+        need = len(ranked) // 2 + 1
+    else:
+        need = max(1, min(int(how), len(ranked)))
+    return ranked[need - 1]
+
+
+def baseline_middles(now):
+    """The moments fleet_drop's baseline is taken around: this local clock time on each of the
+    FLEET_DAYS days before (across a daylight-saving change that is 23 or 25 hours back)."""
+    lt = time.localtime(now)
+    return [
+        time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday - k, lt.tm_hour, lt.tm_min, lt.tm_sec,
+                     0, 0, -1)) + (now - int(now))  # fmt: skip
+        for k in range(1, FLEET_DAYS + 1)
+    ]
+
+
+def fleet_now(query, models, now, since=None, skip=None):
+    """fleet_drop() for `models` now, read from opt_network through query(sql, args) (rows, or
+    None without the table): the last FLEET_SUSTAIN_SECONDS, the FLEET_BEFORE_SECONDS before
+    Darkbloom's version change at `since` (within FLEET_SINCE_SECONDS of it) and
+    FLEET_HALF_SECONDS around this time on the days before. B30 (StallControl.fleet) and Why not
+    earning? (guardian_report) read it the same way. skip: coordinator-restart spans
+    (NetworkHealth.restart_spans), left out of the baseline before the change."""
+    spans = [(now - FLEET_SUSTAIN_SECONDS, now)] + [
+        (m - FLEET_HALF_SECONDS, m + FLEET_HALF_SECONDS) for m in baseline_middles(now)
+    ]
+    if number(since) is not None and 0 <= now - since <= FLEET_SINCE_SECONDS:
+        spans.append((since - FLEET_BEFORE_SECONDS, since))
+    rows = query(
+        'SELECT at,model,routable FROM opt_network WHERE '
+        + ' OR '.join('(at>=? AND at<=?)' for _ in spans),
+        [v for span in spans for v in span],
+    )
+    return fleet_drop([tuple(r) for r in rows or ()], models, now, since, skip=skip)
+
+
+def restart_spans(health, now):
+    """health.restart_spans(now) (a NetworkHealth, or None: no spans), never raising: B30,
+    Why not earning? and G11 pass the same spans to fleet_now."""
+    try:
+        spans = health.restart_spans(now) if health is not None else None
+    except Exception:
+        log.exception('Coordinator restarts unavailable')
+        return []
+    return spans if isinstance(spans, list) else []
+
+
+def others_affected(fleet, holding=False):
+    """Did other Macs lose work too, now? One answer for B30's hold (stall_recovery) and Why not
+    earning? (guardian_report's othersAffected). True: the routable Macs in `fleet` (fleet_drop,
+    fleet_now) have been down FLEET_DROP for 15 minutes; while B30's notice holds (`holding`),
+    also until 15 clear minutes have passed (dipping, easing). False: they haven't. None: the
+    feed can't tell."""
+    state = fleet.get('state') if isinstance(fleet, dict) else None
+    if state not in ('down', 'dipping', 'easing', 'usual'):
+        return None
+    return state == 'down' or (bool(holding) and state in ('dipping', 'easing'))

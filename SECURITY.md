@@ -1,6 +1,6 @@
 # Security
 
-BloomGauge reads your Darkbloom login token, can change which model your provider serves, and can optionally be granted permission to run `purge`. Please report security problems privately.
+BloomGauge reads your Darkbloom login token, can change which model your provider serves, and can optionally be granted permission to run `purge`. Please report security problems privately. [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) lists everything BloomGauge reads, runs and sends beside Darkbloom.
 
 ## Reporting a vulnerability
 

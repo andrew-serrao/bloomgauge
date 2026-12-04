@@ -13,16 +13,18 @@ import unittest
 from unittest.mock import Mock, patch
 
 import manager
+import switch_rules
 import test_manager as tm
 import test_manual_timeout as timeout_fixtures
 import test_prewarm as warm_fixtures
 from demand_optimizer import policy
 from demand_targets import GEMMA
 from optimizer import DemandDeferred, Optimizer, launch_signature, memory_budget, session_key
-from prewarm import WarmupDeferred
-from test_demand_optimizer import decision as legacy_upgrade
+from prewarm import WarmupDeferred, WarmupError
+from test_fixtures_demand import decision as base_view
 
 NEMOTRON = 'nvidia-nemotron-3.5-lightning'
+UPDATING = 'Darkbloom is updating itself; BloomGauge waits until it’s done.'
 
 
 def served(test, model, minutes=10):
@@ -92,7 +94,9 @@ class IdleUnloadTests(tm.Harness):
         self.assertEqual(self.events('manager-notice') + self.events('recovered'), [])
         self.assertNotIn('lastSwitchResult', self.o.state)
         self.assertEqual(self.o.state['lastSwitchAt'], switched_at)
-        self.assertEqual(self.o.state['manager']['idleReload'], {'model': 'a', 'at': self.now})
+        self.assertEqual(
+            self.o.state['manager']['idleReload'], {'model': 'a', 'at': self.now, 'ok': True}
+        )
         self.assertNotIn('pending', self.o.state)
         # Unloaded again within the hour (not Darkbloom's 60-minute default): no loop.
         self.ticks(60, 3540)
@@ -101,6 +105,66 @@ class IdleUnloadTests(tm.Harness):
         self.at(3600)
         self.assertEqual(self.loads(), ['a', 'a'])
         self.assertEqual(self.o.state['mode'], 'demand')
+
+    def test_a_failed_idle_reload_escalates_to_the_watchdog(self):
+        """Review A3: the idle reload timed out (a wedged engine, a transport timeout). Before,
+        the Mac then "rested" for an hour, and so on for hours, one reload an hour. Now it is
+        dark: the watchdog's window, its reload, then (that failing too) one restart."""
+        self.o.perform_prewarm = Mock(side_effect=WarmupError('timed out', code='warmup-transport'))
+        self.rest()
+        self.at(0)
+        self.assertEqual((self.restores(), self.loads()), ([], ['a']))
+        self.assertEqual(self.o.state['manager']['idleReload']['ok'], False)
+        self.assertIn('The readiness watchdog takes over', self.events('manager')[-1])
+        self.at(60)
+        self.assertIsNotNone(self.o.manager.dark_since)  # dark, not resting
+        self.ticks(120, 600)
+        self.assertEqual((self.restores(), self.loads()), ([], ['a']))  # its window first
+        self.ticks(660, 900)
+        self.assertEqual(self.loads(), ['a', 'a'])  # the watchdog's own reload, once
+        self.assertEqual(self.restores(), ['a'])  # then one restart, 3 min later
+
+    def test_a_session_that_never_served_is_reloaded_at_once_after_an_idle_unload(self):
+        """Sep 29 08:03: gemma, loaded by the start's preload, got no request in 60 minutes and
+        was idle-unloaded. With nothing served the manager read it as dark and waited the
+        watchdog's 14 minutes; it was ready in this session, so it is resting: reload now."""
+        self.o.raw.update(stats={'requests_served': 0, 'tokens_generated': 0})
+        self.at(0)  # ready in this session (warm, trusted)
+        self.rest()
+        self.o.raw['stats'] = {'requests_served': 0, 'tokens_generated': 0}
+        self.at(15)
+        self.assertEqual((self.restores(), self.loads()), ([], ['a']))
+        self.assertIsNone(self.o.manager.dark_since)
+        # A new session that never loaded its model is still dark (the watchdog's).
+        self.dark(session=30)
+        self.ticks(60, 540)
+        self.assertEqual(self.loads(), ['a'])
+
+    def test_nothing_is_loaded_while_darkbloom_updates_itself(self):
+        """B19: a local reload is a model command too. While Darkbloom updates itself (the
+        restart budget's update hold, Optimizer.darkbloom_updating) the idle reload waits and
+        says so; once it's done the reload goes."""
+        self.o.darkbloom_updating = Mock(return_value=UPDATING)
+        self.rest()
+        self.ticks(0, 120)
+        self.assertEqual((self.restores(), self.loads()), ([], []))
+        self.assertEqual(self.o.status, 'waiting')
+        self.assertEqual(
+            self.o.detail, 'Darkbloom unloaded a after it sat idle. ' + UPDATING
+        )
+        self.assertNotIn('idleReload', self.o.state['manager'])
+        self.o.darkbloom_updating.return_value = None
+        self.at(180)
+        self.assertEqual(self.loads(), ['a'])
+
+    def test_a_chosen_idle_timeout_rests_even_when_nothing_was_served(self):
+        idle_policy(self, '[backend]\nidle_timeout_mins = 30\n')
+        self.o.raw.update(stats={'requests_served': 0, 'tokens_generated': 0})
+        self.at(0)
+        self.rest()
+        self.o.raw['stats'] = {'requests_served': 0, 'tokens_generated': 0}
+        self.ticks(15, 1800)
+        self.assertEqual((self.restores(), self.loads()), ([], []))  # no watchdog restore
 
     def test_an_idle_timeout_the_user_chose_is_left_alone(self):
         home, options = self.o.home, ['--local-endpoint']
@@ -155,6 +219,12 @@ class IdleUnloadTests(tm.Harness):
         self.assertEqual(self.o.state['manager']['idleReload']['at'], self.now + 60)
 
 
+def custom_rules(state):
+    """Custom switch rules saved, with a rule for b."""
+    rule = {'allowed': True, 'switchAt': 1.0, 'backBelow': 0.5, 'holdMinutes': 10}
+    state[switch_rules.STATE_KEY] = {'version': 1, 'revision': 1, 'mode': 'custom', 'rules': {'b': rule}}
+
+
 class RestingExcursionTests(tm.Harness):
     """An excursion target that Darkbloom unloaded while idle: max duration, early exit and
     the return home are no longer suppressed by the readiness gate."""
@@ -167,7 +237,7 @@ class RestingExcursionTests(tm.Harness):
         self.o.verify_local_target = Mock()
 
     def legacy(self, account, device, rows, current, raw, rules, now, *args, **kwargs):
-        d = legacy_upgrade()
+        d = base_view()
         d.update(at=now, currentModel=current, policy=rules, target=None, kind=None)
         return d
 
@@ -184,7 +254,9 @@ class RestingExcursionTests(tm.Harness):
             'predictedUsdPerHour': 0.2,
             'reason': 'fixture',
             'maxMinutes': 240,
+            'kind': switch_rules.KIND,  # your switch rule's trip, the one kind that leaves now
         }
+        custom_rules(self.o.state)
         self.o.raw.update(
             advertised_models=['b'],
             current_model='b',
@@ -226,7 +298,8 @@ class RestingExcursionTests(tm.Harness):
         idle_policy(self, '[backend]\nidle_timeout_mins = 30\n')
         self.o.raw.update(warm_models=[], stats={'requests_served': 5, 'tokens_generated': 50})
         proposal = {'target': 'b', 'reason': 'fixture.', 'predictedUsdPerHour': 0.3}
-        with patch('manager.manager_excursion', Mock(return_value=proposal)):
+        custom_rules(self.o.state)
+        with patch('switch_rules.propose', Mock(return_value=proposal)):
             for offset in range(0, 601, 60):
                 self.at(offset)
         self.o.command.assert_not_called()
@@ -514,6 +587,19 @@ class ReturnHomeGateTests(tm.Harness):
         self.at(300)
         self.o.switch.assert_called_once()
 
+    def test_a_return_home_waits_while_darkbloom_updates_itself(self):
+        """B19: the restart budget's 'updating' gate holds the way home (a voluntary move that
+        is still a `darkbloom start`) with one plain status line; then it goes."""
+        refused = {'allowed': False, 'code': 'updating', 'reason': UPDATING}
+        self.o.guardian_budget = Mock(check=Mock(return_value=refused))
+        self.assertFalse(self.dispatched('home'))
+        self.assertEqual(self.o.detail, 'Returning to home model b. ' + UPDATING)
+        self.assertEqual(self.o.status, 'waiting')
+        kwargs = self.o.guardian_budget.check.call_args.kwargs
+        self.assertEqual((kwargs['target'], kwargs['returning']), ('b', True))
+        self.o.guardian_budget = None
+        self.assertTrue(self.dispatched('home'))
+
     def test_unknown_power_source_is_not_battery(self):
         o = Optimizer(self.h, self.net, self.tmp.name, self.o.stop, Mock())
         for result, expected in (
@@ -550,7 +636,7 @@ class DailyLimitTests(tm.Harness):
             'The daily switch limit does not allow another excursion.',
         )
         d = {
-            **legacy_upgrade(),
+            **base_view(),
             'at': self.now,
             'currentModel': 'a',
             'target': 'b',
@@ -561,6 +647,23 @@ class DailyLimitTests(tm.Harness):
         self.assertTrue(
             auto.begin_manager('acct', self.live['device'], {**d, 'kind': 'home'}, self.now)
         )
+
+    def test_a_move_to_the_recommended_model_starts_and_counts_toward_the_limit(self):
+        # It was refused as "expired" before begin_manager knew the kind (the keeps-earning gate
+        # with following on, Oct 27).
+        rules = policy({'maxSwitchesPerDay': 2})
+        auto = self.o.demand_auto
+        d = {**base_view(), 'at': self.now, 'currentModel': 'a', 'target': 'b', 'policy': rules}
+        self.assertTrue(
+            auto.begin_manager('acct', self.live['device'], {**d, 'kind': 'recommend'}, self.now)
+        )
+        run(self, 'excursion', 'b', self.now - 600)  # with the move above: 2 of 2 today
+        self.assertEqual(
+            auto.excursion_limit('acct', self.live['device'], rules, self.now, 'recommend'),
+            'The daily switch limit does not allow another move.',
+        )
+        with self.assertRaisesRegex(ValueError, 'daily switch limit'):
+            auto.begin_manager('acct', self.live['device'], {**d, 'kind': 'recommend'}, self.now)
 
     def test_a_refused_excursion_defers_before_cleanup_listing_or_catalog(self):
         self.o.state['demandPolicy'] = policy({'maxSwitchesPerDay': 1})
@@ -603,11 +706,46 @@ class RestoreGateTests(tm.Harness):
 
     def test_a_restart_restore_goes_ahead_on_battery(self):
         self.o.on_ac_power.return_value = False
-        self.o.state['manager']['home']['model'] = 'b'
+        self.target('b')
         self.dark()
         self.ticks(0, 600)
         self.assertEqual(self.restores(), ['b'])
         self.assertEqual(self.o.verify_started.call_args.kwargs['move'], 'restore')
+
+    def test_the_watchdog_waits_while_darkbloom_updates_itself(self):
+        """B19: the readiness watchdog's first try is a local reload, which no restart-budget
+        gate sees: it waits while Darkbloom updates itself, and says so."""
+        self.o.darkbloom_updating = Mock(return_value=UPDATING)
+        self.dark()
+        self.ticks(0, 720)
+        self.assertEqual((self.restores(), self.loads()), ([], []))
+        self.assertIn('Restoring a: ' + UPDATING, self.o.detail)
+        self.o.darkbloom_updating.return_value = None
+        self.at(780)
+        self.assertEqual((self.restores(), self.loads()), ([], ['a']))
+
+    def test_a_reload_is_not_sent_when_an_update_began_after_its_dispatch(self):
+        """The restore worker asks again just before the local request: nothing is sent, and
+        it is retried like any restore that had to wait (RESTORE_RETRY_SECONDS)."""
+        answers = iter([None, UPDATING])
+        self.o.darkbloom_updating = Mock(side_effect=lambda *a: next(answers, None))
+        self.dark()
+        self.ticks(0, 600)
+        self.assertEqual(self.o.darkbloom_updating.call_count, 2)  # dispatch, then the worker
+        self.assertEqual((self.restores(), self.loads()), ([], []))
+        self.assertEqual(self.o.state['manager']['restoreBlocker'], UPDATING)
+        self.assertNotIn('pending', self.o.state)
+        self.ticks(660, 720)
+        self.assertEqual((self.restores(), self.loads()), ([], ['a']))
+
+    def test_the_update_check_needs_the_restart_budget_and_never_raises(self):
+        o = Optimizer(self.h, self.net, self.tmp.name, self.o.stop, Mock())
+        self.assertIsNone(o.darkbloom_updating(self.now))  # the public build: as before
+        o.guardian_budget = Mock(updating=Mock(return_value=UPDATING))
+        self.assertEqual(o.darkbloom_updating(self.now), UPDATING)
+        self.assertEqual(o.guardian_budget.updating.call_args.args, (self.now,))
+        o.guardian_budget.updating.side_effect = RuntimeError('broken')
+        self.assertIsNone(o.darkbloom_updating(self.now))  # never blocks a repair
 
     def test_thermal_state_still_holds_a_restore(self):
         self.o.live['hardware']['thermal'] = 'Critical'

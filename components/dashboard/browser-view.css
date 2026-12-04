@@ -1,0 +1,32 @@
+/* More › Settings › View from any browser (browser-view.tsx): the switch, then the link under it.
+   Its row stacks (the link goes full width), so it overrides .settings-row's centring. */
+.settings-row.browser-view-setting {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.browser-view-setting .support-auto-setting {
+  margin: 0;
+}
+.browser-view-setting .support-auto-setting input {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  margin-top: 2px;
+  accent-color: var(--c-82efb5);
+}
+.browser-view-setting .support-auto-setting input:disabled + span {
+  opacity: 0.75;
+}
+.browser-view-link {
+  margin: 4px 0 12px;
+}
+.browser-view-link > div {
+  flex-wrap: wrap;
+}
+.browser-view-link input {
+  flex: 1 1 260px;
+}
+.browser-view-link .footnote {
+  margin: 8px 0 0;
+}

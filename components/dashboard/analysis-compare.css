@@ -1,0 +1,531 @@
+/* Analysis > Best model, the best-model-at-each-load block (Compare by load, 1.61). Theme tokens only: --foreground, --muted-foreground,
+   --card, --muted, --border and the palette's own green (--c-82efb5 and its alpha steps). */
+
+.analysis-compare {
+  --best-fill: var(--c-82efb530);
+  --best-edge: var(--c-82efb580);
+}
+/* The block under the paid-$/hour graph: a title with a hairline above it. */
+.analysis-compare-title {
+  margin: 24px 0 8px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.2px;
+}
+.analysis-compare-explain {
+  max-width: 62ch;
+  margin: 0 0 12px;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--muted-foreground);
+}
+
+/* Macs like yours / Your Mac */
+.analysis-compare-source {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.app-result-toggle.analysis-compare-basis {
+  max-width: 380px;
+  margin-bottom: 12px;
+}
+
+/* Models shown (only when more than four are known) */
+.analysis-compare-pick {
+  margin: 0 0 8px;
+}
+.analysis-compare-pick > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  list-style: none;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+.analysis-compare-pick > summary::-webkit-details-marker {
+  display: none;
+}
+.analysis-compare-pick > summary::before {
+  content: '';
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin: 0 4px 0 2px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+}
+.analysis-compare-pick[open] > summary::before {
+  transform: rotate(45deg);
+}
+.analysis-compare-pick > summary:focus-visible {
+  outline: 2px solid var(--c-a995ff);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.analysis-compare-pick > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 2px 0 8px;
+}
+.analysis-compare-pick button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 14px;
+}
+.analysis-compare-pick button[aria-pressed='true'] {
+  background: var(--best-fill);
+  border-color: var(--best-edge);
+  font-weight: 600;
+}
+.analysis-compare-pick button:disabled {
+  color: var(--muted-foreground);
+  cursor: default;
+}
+
+/* The table */
+.analysis-compare-swatch {
+  display: inline-block;
+  flex: none;
+  width: 18px;
+  height: 4px;
+  overflow: visible;
+}
+.analysis-compare-table {
+  width: 100%;
+  /* As wide as its columns need (set by the component: --cols), up to four. */
+  max-width: calc(130px + var(--cols, 4) * 158px);
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0 3px;
+  margin-top: 4px;
+}
+.analysis-compare-table col.load {
+  width: 130px;
+}
+.analysis-compare-table thead th {
+  padding: 2px 2px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-align: center;
+  vertical-align: bottom;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+/* The model another screen linked here for. */
+.analysis-compare-table thead th[aria-current='true'] {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
+.analysis-compare-table thead th.corner {
+  padding-left: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  color: var(--muted-foreground);
+}
+.analysis-compare-table thead .analysis-compare-swatch {
+  display: block;
+  margin: 0 auto 4px;
+}
+/* The model(s) this Mac serves. */
+.analysis-compare-serving {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  margin: 0 auto 4px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 15px;
+  color: var(--muted-foreground);
+}
+.analysis-compare-table tbody th[scope='row'] {
+  padding: 0 2px 0 8px;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+}
+/* "Usual demand" is wider than its column on a phone: it may take two lines. */
+.analysis-compare-table tr.usual th[scope='row'] {
+  white-space: normal;
+}
+.analysis-compare-table tr.now th[scope='row'] {
+  font-weight: 600;
+  color: var(--foreground);
+}
+/* A hairline above the first load band and above Usual load. */
+.analysis-compare-table tr.sep > th,
+.analysis-compare-table tr.sep > td {
+  border-top: 1px solid var(--border);
+}
+.analysis-compare-table tr.sep > th[scope='row'] {
+  padding-top: 4px;
+}
+.analysis-compare-table tr.sep > td.cell {
+  padding-top: 4px;
+}
+.analysis-compare-table td.cell {
+  padding: 0 1.5px;
+  text-align: center;
+}
+.analysis-compare-table td.cell button {
+  display: block;
+  width: 100%;
+  max-width: 124px;
+  margin: 0 auto;
+  min-height: 42px;
+  padding: 8px 1px;
+  border: 1.5px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 14px;
+  line-height: 1.25;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.analysis-compare-table td.cell button:focus-visible {
+  outline: 2px solid var(--c-a995ff);
+  outline-offset: 1px;
+}
+.analysis-compare-table td.cell button[aria-pressed='true'] {
+  box-shadow: 0 0 0 2px var(--foreground);
+}
+.analysis-compare-table td.cell.best button {
+  background: var(--best-fill);
+  border-color: var(--best-edge);
+  font-weight: 600;
+}
+/* Rough and borrowed numbers: gray, italic (two cues, not colour alone). A dash is gray too. */
+.analysis-compare-table td.cell.rough button,
+.analysis-compare-table td.cell.dash button {
+  color: var(--muted-foreground);
+}
+.analysis-compare-table td.cell.rough button {
+  font-style: italic;
+}
+/* A filled Your Mac number (fillOf): rough, with a ≈ in front and a light hatch, so it never
+   reads as measured. */
+.analysis-compare-table td.cell.filled button {
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0 6px,
+    color-mix(in srgb, var(--muted-foreground) 10%, transparent) 6px 12px
+  );
+}
+/* An estimate (lib/pay-estimate): gray and italic, with a ~ in front (Andrew, Oct 20). */
+.analysis-compare-table td.cell.estimate button {
+  color: var(--muted-foreground);
+  font-style: italic;
+}
+.analysis-compare-table td.cell.usual button,
+.analysis-compare-table td.cell.busy button {
+  min-height: 40px;
+  padding: 4px 1px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.analysis-compare-table tr.now td.cell button {
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+.analysis-compare-table td.cell small {
+  display: block;
+  font-size: 11px;
+  font-weight: 400;
+  font-style: normal;
+  line-height: 1.2;
+  color: var(--muted-foreground);
+}
+.analysis-compare-table td.cell.best small {
+  color: inherit;
+}
+.analysis-compare-table tr.detail td {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--muted);
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+/* Legend and footnotes */
+.analysis-compare-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  margin: 8px 2px 4px;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.analysis-compare-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.analysis-compare-legend em {
+  font-style: italic;
+}
+.analysis-compare-legend .legend-best {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 6px;
+  background: var(--best-fill);
+  box-shadow: inset 0 0 0 1.5px var(--best-edge);
+}
+.analysis-compare-note {
+  display: block;
+  max-width: 62ch;
+  margin: 8px 2px 4px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted-foreground);
+}
+
+/* The step chart, open under the paid-$/hour graph. */
+.analysis-compare-chart {
+  max-width: 760px;
+  padding: 4px 0 2px;
+}
+.analysis-compare-chart:empty {
+  display: none;
+}
+.analysis-compare-chart figure {
+  margin: 0;
+}
+.analysis-compare-chart figure > svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.analysis-compare-key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0 0 8px 2px;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+.analysis-compare-key li {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.analysis-compare-chart .grid {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+.analysis-compare-chart .grid.base {
+  stroke: var(--muted-foreground);
+}
+.analysis-compare-chart .tick {
+  fill: var(--muted-foreground);
+  font-size: 11px;
+}
+.analysis-compare-chart .join {
+  stroke-width: 1.5;
+  opacity: 0.55;
+}
+.analysis-compare-chart .step {
+  fill: none;
+  stroke-width: 3.5;
+  stroke-linecap: round;
+}
+.analysis-compare-chart .curve {
+  fill: none;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-dasharray: 0 6;
+  opacity: 0.75;
+}
+.analysis-compare-chart svg,
+.scores-chart figure svg {
+  touch-action: pan-y;
+  cursor: crosshair;
+}
+.analysis-compare-chart .cursor,
+.scores-chart .cursor {
+  stroke: var(--muted-foreground);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+.analysis-compare-readout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  min-height: 22px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.analysis-compare-readout strong {
+  color: var(--foreground);
+}
+.analysis-compare-readout span {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--foreground);
+}
+.analysis-compare-chart .ring {
+  fill: var(--card);
+  stroke-width: 2.5;
+}
+
+@media (max-width: 480px) {
+  /* 1.62 polish: the card keeps the standard padding (instrument.css .panel), so its title
+     lines up with the other cards' titles. */
+  /* The whole width, so the load column (a share of it) always holds its labels. */
+  .analysis-compare-table {
+    max-width: none;
+  }
+  .analysis-compare-table col.load {
+    width: 22%;
+  }
+  .analysis-compare-table thead th {
+    padding-left: 1px;
+    padding-right: 1px;
+    font-size: 12px;
+    letter-spacing: -0.01em;
+  }
+  .analysis-compare-table td.cell button {
+    padding-left: 0;
+    padding-right: 0;
+  }
+}
+@media (max-width: 380px) {
+  .analysis-compare-table thead th {
+    font-size: 11px;
+    letter-spacing: -0.02em;
+  }
+  .analysis-compare-table tbody th[scope='row'] {
+    font-size: 11px;
+    padding-left: 4px;
+  }
+  .analysis-compare-table td.cell button {
+    font-size: 14px;
+  }
+  .analysis-compare-table td.cell.usual button {
+    font-size: 11px;
+  }
+}
+
+/* 1.62 Best model: the block is a panel of its own there, so no hairline above its title. */
+.analysis-landing > .analysis-compare > .analysis-compare-title {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+/* The one period picker of Analysis, under the three views. */
+.analysis-range {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 0 0 12px;
+  font-size: 14px;
+  color: var(--muted-foreground);
+}
+
+/* Analysis (1.62) shows several panels in one view: space between them, as the phone layout
+   already does for panels in a row. */
+.optimizer-view .model-scores,
+.optimizer-view .analysis-landing,
+.optimizer-view .baseline-panel,
+.optimizer-view .analysis-over-time {
+  margin-bottom: 16px;
+}
+.mobile-app .optimizer-view .model-scores,
+.mobile-app .optimizer-view .analysis-landing,
+.mobile-app .optimizer-view .baseline-panel,
+.mobile-app .optimizer-view .analysis-over-time {
+  margin-bottom: 0;
+}
+/* 1.63: the page's closed rows (Is demand reaching your Mac?, a model's Evidence). */
+/* The same closed row as the others on Analysis (▶ and regular weight), with a 44 px target. */
+.demand-reach > summary,
+.analysis-evidence > summary {
+  min-height: 44px;
+  cursor: pointer;
+}
+
+/* A model's page (1.63, picked in the Model dropdown): the model and four numbers. */
+.analysis-model-head {
+  margin-bottom: 16px;
+}
+.mobile-app .analysis-model-head {
+  margin-bottom: 0;
+}
+.analysis-model-head h2 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 4px 0 12px;
+  font-size: 22px;
+}
+.analysis-model-tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+.analysis-model-tiles > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.analysis-model-tiles dt {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.analysis-model-tiles dd {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.analysis-model-tiles dd.rough {
+  color: var(--muted-foreground);
+}
+.analysis-model-tiles small {
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+@media (max-width: 560px) {
+  .analysis-model-tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

@@ -1,0 +1,74 @@
+/* "Worth running?" (More › This Mac, above Energy): one answer, a pay-vs-power bar, four rows. */
+.worth-verdict {
+  font-size: 20px;
+  line-height: 26px;
+  font-weight: 600;
+  margin: 0;
+}
+.worth-verdict[data-tone='good'] {
+  color: var(--c-82efb5);
+}
+.worth-verdict[data-tone='warn'] {
+  color: var(--c-edc478);
+}
+.worth-verdict[data-tone='bad'] {
+  color: var(--c-ff999f);
+}
+.worth-sub {
+  margin: 2px 0 var(--space-3);
+  font-size: 13px;
+  color: var(--text-2);
+}
+.worth-bar {
+  display: flex;
+  height: 10px;
+  border-radius: 5px;
+  overflow: hidden;
+  background: var(--c-1c2430);
+}
+.worth-bar i {
+  display: block;
+  height: 100%;
+}
+.worth-bar .job {
+  background: var(--c-82efb5);
+}
+.worth-bar .base {
+  background: var(--c-87b9ff);
+}
+.worth-bar .power {
+  background: var(--c-ff999f);
+}
+.worth-rows {
+  display: grid;
+  gap: 6px;
+  margin: var(--space-3) 0 0;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.worth-rows div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: baseline;
+}
+.worth-rows dt small {
+  display: block;
+  font-size: 11px;
+  color: var(--text-2);
+}
+.worth-rows dd {
+  margin: 0;
+}
+.worth-rows .total {
+  border-top: 1px solid var(--c-26303d);
+  padding-top: 6px;
+  font-weight: 600;
+}
+.worth-rows .swatch {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  margin-right: 6px;
+}

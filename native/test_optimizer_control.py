@@ -6,6 +6,7 @@ import time
 import unittest
 import uuid
 from unittest.mock import Mock, patch
+import optimizer_control as control_module
 from optimizer_control import OptimizerControl, PLAN_FIELDS
 from model_readiness import session_key
 from model_combinations import selection_key
@@ -190,6 +191,8 @@ class ControlTests(unittest.TestCase):
                 case = ControlTests()
                 case.setUp()
                 self.addCleanup(case.tearDown)
+                if kind == 'expired':
+                    case.legacy()  # the Manager's On over a running Darkbloom waits on (below)
                 case.enable()
                 if kind == 'expired':
                     case.control.operation['expiresAt'] = time.time() - 1
@@ -347,10 +350,42 @@ class ControlTests(unittest.TestCase):
         )
 
     def test_clock_change_cannot_extend_the_bounded_intent(self):
+        self.legacy()
         self.enable()
         with patch('optimizer_control.time.monotonic', return_value=self.control.deadline + 1):
             self.control.tick()
         self.assertEqual(self.control.snapshot()['automatic']['phase'], 'blocked')
+        self.assertEqual(self.o.state['mode'], 'observe')
+
+    def test_manager_on_over_a_running_darkbloom_outlives_the_intent_limit(self):
+        # Oct 24: the 600 s limit is a provider Start's; the Manager's On over a Darkbloom that
+        # runs is never blocked by it ('timeout' read as Manual on Andrew's Mac).
+        self.enable()
+        self.control.operation['expiresAt'] = time.time() - 1
+        with patch('optimizer_control.time.monotonic', return_value=self.control.deadline + 1):
+            self.control.tick()
+        self.assertEqual(self.o.state['mode'], 'demand', self.control.operation)
+
+    def test_manager_on_wait_that_never_clears_ends_in_a_plain_blocker(self):
+        # Review Oct 24: a wait refusal that repeats (a catalog that keeps failing) gets
+        # MANAGER_ON_ROUNDS more windows, then a blocker naming why, never 'waiting' for ever.
+        from provider_control import Refusal
+
+        def catalog(*args):
+            raise Refusal('The model catalog could not be read.', 'catalog', 'retry', wait=True)
+
+        self.enable()
+        self.o.demand_resume_context = catalog
+        self.control.tick()
+        self.assertEqual(self.control.operation['status'], 'waiting')
+        for _ in range(control_module.MANAGER_ON_ROUNDS + 1):
+            self.control.operation['expiresAt'] = time.time() - 1
+            with patch('optimizer_control.time.monotonic', return_value=self.control.deadline + 1):
+                self.control.tick()
+        self.assertEqual(self.control.operation['extended'], control_module.MANAGER_ON_ROUNDS)
+        self.assertEqual(self.control.snapshot()['automatic']['phase'], 'blocked')
+        self.assertIn('The model catalog could not be read.', self.control.operation['detail'])
+        self.assertNotIn('waiting: Waiting', self.control.operation['detail'])
         self.assertEqual(self.o.state['mode'], 'observe')
 
     def test_restart_receipt_blocks_pending_intent_and_replay(self):
@@ -362,6 +397,66 @@ class ControlTests(unittest.TestCase):
         self.control.tick()
         self.assertEqual(self.o.state['mode'], 'observe')
         self.o.runner.assert_not_called()
+
+    def run_out_the_clock(self):
+        # A Manager On over a running Darkbloom waits MANAGER_ON_ROUNDS more windows before it
+        # blocks, and only while something keeps it waiting (here a catalog that never reads).
+        from provider_control import Refusal
+
+        def catalog(*args):
+            raise Refusal('The model catalog could not be read.', 'catalog', 'retry', wait=True)
+
+        self.o.demand_resume_context = catalog
+        self.control.tick()
+        self.assertEqual(self.control.operation['status'], 'waiting')
+        for _ in range(control_module.MANAGER_ON_ROUNDS + 1):
+            self.control.operation['expiresAt'] = time.time() - 1
+            with patch('optimizer_control.time.monotonic', return_value=self.control.deadline + 1):
+                self.control.tick()
+        self.assertEqual(self.control.operation['status'], 'blocked')
+
+    def test_a_blocked_on_stops_showing_after_thirty_minutes(self):
+        self.enable()
+        self.run_out_the_clock()
+        blocked_at = self.control.operation['blockedAt']
+        self.assertAlmostEqual(blocked_at, time.time(), delta=60)
+        self.control.projection(blocked_at + 5)
+        shown = self.control.snapshot()['automatic']
+        self.assertEqual(shown['blocker']['code'], 'timeout')
+        self.assertIs(shown.get('failedOn'), True)
+        self.assertEqual(shown['intentId'], self.control.operation['id'])
+        # Later the failed On is gone; any blocker left is a live one (a stale catalog here).
+        self.control.projection(blocked_at + control_module.BLOCKED_SECONDS + 5)
+        shown = self.control.snapshot()['automatic']
+        self.assertNotEqual((shown.get('blocker') or {}).get('code'), 'timeout')
+        self.assertNotIn('timed out', shown['detail'])
+        self.assertNotIn('failedOn', shown)
+
+    def test_only_a_failed_on_is_flagged_not_a_live_blocker(self):
+        # The Control tab lands on a failed turn-on (failedOn). A live problem, a model catalog
+        # that won't read, reads phase 'blocked' as well and must not open that screen.
+        fresh = self.o.discovery_at
+        self.o.discovery_at = 0
+        live = self.control.projection(time.time())['automatic']
+        self.assertEqual((live['phase'], live['blocker']['code']), ('blocked', 'catalog'))
+        self.assertNotIn('failedOn', live)
+        self.assertNotIn('intentId', live)
+        self.o.discovery_at = fresh
+        self.control.projection(time.time())
+        self.enable()
+        self.run_out_the_clock()
+        failed = self.control.projection(time.time())['automatic']
+        self.assertEqual(failed['phase'], 'blocked')
+        self.assertIs(failed.get('failedOn'), True)
+
+    def test_a_blocked_on_saved_without_a_time_ages_from_its_request(self):
+        self.enable()
+        self.run_out_the_clock()
+        del self.control.operation['blockedAt']
+        at = self.control.operation['at']
+        self.control.projection(at + control_module.BLOCKED_SECONDS + 5)
+        shown = self.control.snapshot()['automatic']
+        self.assertNotEqual((shown.get('blocker') or {}).get('code'), 'timeout')
 
     def test_first_plan_is_reviewed_once_and_saved_plan_rejects_replacement(self):
         self.o.state.update(startedAt=None, models=[], originalModel=None)
@@ -404,8 +499,8 @@ class ControlTests(unittest.TestCase):
         self.assertFalse(worker.is_alive())
         self.assertEqual(self.o.state['mode'], 'observe')
 
-    def test_unavailable_on_always_explains_identity_scope_or_completed_plan(self):
-        cases = ('identity', 'model-scope', 'completed-plan', 'catalog', 'saved-pool')
+    def test_unavailable_on_always_explains_identity_scope_or_catalog(self):
+        cases = ('identity', 'model-scope', 'catalog', 'saved-pool')
         for code in cases:
             with self.subTest(code=code):
                 case = ControlTests()
@@ -414,14 +509,19 @@ class ControlTests(unittest.TestCase):
                 if code == 'identity':
                     case.o.live['account'] = ''
                 elif code == 'model-scope':
-                    # The manager holds a pair without gemma; gemma is served alone.
+                    # The manager holds a pair without gemma; gemma is served alone. With no
+                    # takeover target (test_manager_takeover: On takes over when there is one).
+                    patcher = patch('manager.takeover_target', return_value=None)
+                    patcher.start()
+                    self.addCleanup(patcher.stop)
                     case.o.read_options.return_value = (
                         selection_key([GEMMA, 'b']),
                         ['--local-endpoint'],
                         {},
                     )
-                elif code == 'completed-plan':
-                    case.o.state['endsAt'] = case.now - 1
+                    # Darkbloom serves what the launch agent names (the control view reads
+                    # what Darkbloom advertises first).
+                    case.o.raw['advertised_models'] = [GEMMA, 'b']
                 elif code == 'catalog':
                     case.o.discovery_at = 0
                 else:
@@ -429,26 +529,19 @@ class ControlTests(unittest.TestCase):
                 view = case.control.projection(time.time())
                 self.assertFalse(view['automatic']['canEnable'])
                 self.assertEqual(view['automatic']['blocker']['code'], code)
+                self.assertNotIn('failedOn', view['automatic'])  # live, not a failed On
                 self.assertNotEqual(
                     view['automatic']['detail'], 'Manual mode. The current model keeps serving.'
                 )
-                if code == 'completed-plan':
-                    self.assertFalse(view['firstPlan'])
 
-    def test_manager_turns_on_with_one_model_and_legacy_still_needs_two(self):
+    def test_manager_turns_on_with_one_model(self):
         self.o.state.update(startedAt=None, models=[], originalModel=None)
         self.control.projection(time.time())
         self.enable(models=['a'])
         self.control.tick()
         self.assertEqual(self.o.state['mode'], 'demand')
         self.assertEqual(self.o.state['models'], ['a'])
-        legacy = ControlTests()
-        legacy.setUp()
-        self.addCleanup(legacy.tearDown)
-        legacy.o.state.update(startedAt=None, models=[], originalModel=None)
-        legacy.control.projection(time.time())
-        with self.assertRaisesRegex(ValueError, 'Review two'):
-            legacy.enable(models=['a'], demandPolicy={'managerStrategy': 0})
+        self.assertNotIn('failedOn', self.control.projection(time.time())['automatic'])
 
     def test_manager_turns_on_and_holds_a_pair_without_gemma(self):
         pair = selection_key(['a', 'b'])
@@ -464,10 +557,9 @@ class ControlTests(unittest.TestCase):
         decision = self.o.demand_decision(time.time())
         self.assertIsNone(decision['controlError'])
         self.assertIsNone(decision['target'])
-        self.assertEqual(decision['reason'], 'Holding home model a + b.')
-        # Legacy demand following still compares solo models.
-        self.o.state['demandPolicy'] = {**self.o.state['demandPolicy'], 'managerStrategy': 0}
-        self.assertIn('solo models', self.o.demand_decision(time.time())['controlError'])
+        # Following starts from what serves (1.66: no home model), the pair included.
+        self.assertTrue(decision['reason'].startswith('Running '), decision['reason'])
+        self.assertIn('a + b', decision['reason'])
 
     def test_knobs_bloomkeeper_cannot_model_stop_automatic_moves_not_on(self):
         options = ['--local-endpoint', '--port', '8000']
@@ -492,11 +584,14 @@ class ControlTests(unittest.TestCase):
             {'DARKBLOOM_ACTIVATION_RESERVE_GB': '8'},
         )
         self.control.projection(time.time())
-        self.enable()
-        self.control.tick()
+        # Oct 24: On's own admission refuses it for good, so the card blocks On before it starts.
+        automatic = self.control.snapshot()['automatic']
+        self.assertFalse(automatic['canEnable'])
+        self.assertEqual(automatic['blocker']['code'], 'provider-config')
+        with self.assertRaisesRegex(ValueError, 'DARKBLOOM_ACTIVATION_RESERVE_GB'):
+            self.enable()
         self.assertEqual(self.o.state['mode'], 'observe')
-        self.assertEqual(self.control.operation['status'], 'blocked')
-        self.assertIn('DARKBLOOM_ACTIVATION_RESERVE_GB', self.control.operation['detail'])
+        self.assertIsNone(self.control.operation)
 
     def test_failed_intent_persistence_dispatches_nothing(self):
         with patch.object(self.control, 'save', side_effect=OSError('fixture failure')):
@@ -578,6 +673,156 @@ class ControlTests(unittest.TestCase):
             release.set()
             worker.join(2)
         self.assertFalse(worker.is_alive())
+
+
+class OutsideRestartWarmupTests(unittest.TestCase):
+    """B57 report (Oct 8): Darkbloom 0.9.18 restarted itself, BloomGauge's warm-up result stayed
+    on the old session, and Models read "Waiting to check the serving model's warm-up" and "Not
+    earning since 10:51 PM" all night on a Mac that was serving. The page now reads Darkbloom's
+    own daemon-state for such a session; optimizer.warmup (Guardian, the ladder) is untouched."""
+
+    setUp_fixture = fixtures.ControllerTests.setUp
+    tearDown = fixtures.ControllerTests.tearDown
+    setUp = ControlTests.setUp
+    provider = ControlTests.provider
+
+    def restart(self, **changes):
+        # A new provider session BloomGauge didn't make: new pid and start time.
+        self.o.raw.update(pid=2, started_at=time.time() - 60, written_at=time.time(), **changes)
+        self.o.read_state.return_value = copy.deepcopy(self.o.raw)
+
+    def views(self):
+        self.control.projection(time.time())
+        return self.control.snapshot()['warmup'], self.o.warmup_snapshot()
+
+    def test_restart_with_the_model_warm_reads_ready_from_darkbloom(self):
+        before = copy.deepcopy(self.o.warmup)
+        self.restart()
+        view, snap = self.views()
+        self.assertEqual(
+            view,
+            {'status': 'ready', 'detail': control_module.PASSIVE_WARM, 'passive': True},
+        )
+        self.assertEqual(snap['status'], 'ready')
+        self.assertTrue(snap['passive'])
+        self.assertEqual(snap['model'], 'a')
+        # What Guardian, the stall ladder and statistics read is unchanged: no new 'ready'.
+        self.assertEqual(self.o.warmup, before)
+        self.assertNotEqual(self.o.warmup['session'], session_key(self.o.raw))
+
+    def test_restart_with_the_model_not_loaded_waits_in_true_words(self):
+        self.restart(warm_models=[])
+        for value in self.views():
+            self.assertEqual(value['status'], 'waiting')
+            self.assertEqual(value['detail'], 'Waiting for Darkbloom to load the model.')
+        self.restart(warm_models=['a'], trust={'status': 'offline'})
+        for value in self.views():
+            self.assertEqual(value['detail'], 'Waiting for Darkbloom to come online.')
+        self.restart(
+            trust={
+                'status': 'online',
+                'trust_level': 'self_signed',
+                'authorization': {'path': 'none', 'reason': 'app_attest_qualification_required'},
+            }
+        )
+        for value in self.views():
+            self.assertEqual(value['status'], 'waiting')
+            self.assertIn('still clearing this Mac', value['detail'])
+
+    def test_a_stale_reading_or_bloomgauges_own_change_keeps_the_old_wait(self):
+        unchecked = 'Waiting to check the serving model’s warm-up.'
+        self.restart()
+        stale = {**self.o.raw, 'written_at': time.time() - 60}
+        provider = {'status': 'running', 'raw': stale}
+        self.assertEqual(
+            control_module.warmup_view(self.o.warmup, provider, stale, 'a')['detail'], unchecked
+        )
+        # BloomGauge's own switch, start or warm-up: its own check follows, so no passive word.
+        fresh = {'status': 'running', 'raw': copy.deepcopy(self.o.raw)}
+        self.assertEqual(
+            control_module.warmup_view(self.o.warmup, fresh, self.o.raw, 'a', own=True),
+            {'status': 'waiting', 'detail': unchecked},
+        )
+        self.o.state['pending'] = {'model': 'a', 'previous': 'a', 'at': time.time()}
+        snap = self.o.warmup_snapshot()
+        self.assertEqual((snap['status'], snap['detail']), ('waiting', unchecked))
+
+    def test_never_warming_from_the_passive_reading(self):
+        for changes in (
+            {},
+            {'warm_models': []},
+            {'trust': {'status': 'offline'}},
+            {'inference_active': True, 'warm_models': []},
+        ):
+            with self.subTest(changes=changes):
+                self.restart(**changes)
+                for value in self.views():
+                    self.assertNotEqual(value.get('status'), 'warming')
+
+    def test_the_record_matches_what_darkbloom_serves_not_the_launch_agent(self):
+        # BloomGauge's ready result for this session and the advertised model stays shown when
+        # the launch agent names another model, or 3+ (provider 'model' None).
+        provider = {'status': 'running', 'raw': copy.deepcopy(self.o.raw)}
+        for named in ('b', None):
+            with self.subTest(named=named):
+                view = control_module.warmup_view(self.o.warmup, provider, self.o.raw, named)
+                self.assertEqual(view['status'], 'ready')
+                self.assertNotIn('passive', view)
+        # BloomGauge's own switch with the launch agent already naming its target: still waits.
+        view = control_module.warmup_view(self.o.warmup, provider, self.o.raw, 'b', own=True)
+        self.assertEqual(view['status'], 'waiting')
+
+    def test_same_session_results_are_unchanged(self):
+        # BloomGauge's own ready check for this session: ready, without the passive mark.
+        view, snap = self.views()
+        self.assertEqual(view['status'], 'ready')
+        self.assertNotIn('passive', view)
+        self.assertNotIn('passive', snap)
+        # Its own wait for this session keeps its own words, even with the model warm.
+        self.o.warmup = {
+            'session': session_key(self.o.raw),
+            'model': 'a',
+            'status': 'waiting',
+            'detail': 'Waiting for an idle period before pre-warming.',
+        }
+        view, snap = self.views()
+        self.assertEqual(view, {'status': 'waiting', 'detail': self.o.warmup['detail']})
+        self.assertEqual(snap['detail'], 'Waiting for an idle period before pre-warming.')
+        # Its ready check, then an idle unload: cold, as before.
+        self.o.warmup = {**self.o.warmup, 'status': 'ready', 'detail': 'Loaded.'}
+        self.o.raw['warm_models'] = []
+        view, snap = self.views()
+        self.assertEqual(view['status'], 'cold')
+        self.assertEqual(snap['status'], 'cold')
+
+
+class ServedModelTests(unittest.TestCase):
+    """Oct 21: the launch agent's --model stayed on Qwen3.5-9B while Darkbloom served Gemma from
+    provider.toml, so the control view's currentModel said Qwen and the Manager card read
+    "Waiting to return to Gemma 4 26B" with Gemma serving."""
+
+    setUp_fixture = fixtures.ControllerTests.setUp
+    tearDown = fixtures.ControllerTests.tearDown
+    setUp = ControlTests.setUp
+    provider = ControlTests.provider
+
+    def view(self, launch, advertised):
+        options = self.o.read_options()[1:]
+        self.o.read_options = Mock(return_value=(launch, *options))
+        self.o.raw['advertised_models'] = advertised
+        self.control.projection(time.time())
+        return self.control.snapshot()
+
+    def test_the_model_darkbloom_serves_wins_over_a_stale_launch_agent(self):
+        self.assertEqual(self.view('stale-launch', ['served'])['currentModel'], 'served')
+
+    def test_the_launch_agent_names_it_only_while_none_is_advertised(self):
+        for advertised in ([], None):
+            with self.subTest(advertised=advertised):
+                self.assertEqual(self.view('launch', advertised)['currentModel'], 'launch')
+
+    def test_three_models_advertised_leave_the_launch_agents_model(self):
+        self.assertEqual(self.view('launch', ['a', 'b', 'c'])['currentModel'], 'launch')
 
 
 if __name__ == '__main__':

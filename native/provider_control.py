@@ -9,6 +9,7 @@ like a manual pick, automatic control continues once the command is done (the
 pending marker keeps the manager out while it runs).
 """
 
+import contextlib
 import copy
 import hashlib
 import json
@@ -18,9 +19,12 @@ import subprocess
 import threading
 import time
 import uuid
+import autopilot
+import bloom_events
 import manager
 from model_combinations import (
     members,
+    same_selection,
     selection_key,
     pair_budget,
     combination_config_error,
@@ -28,31 +32,76 @@ from model_combinations import (
 )
 from model_readiness import session_key
 from provider_sessions import matching_process, process_identity
-from provider_reporting import state_fresh
+from provider_reporting import admission_closed, observed_models, state_fresh
 from prewarm import local_request, WarmupError
 
 # `darkbloom stop` returns in seconds on older providers. From 0.9.9 it drains first
 # (600 s default deadline; a timeout leaves the service draining), like `start`.
 STOP_SECONDS = 60
-ENDPOINT_SETUP = 'Open Optimizer → Overview on the Mac. In the manual model controls, select a model and use Prepare, Start or Switch to set up pre-warming.'
+ENDPOINT_SETUP = 'Open Control → Now on the Mac, choose a model and Confirm to set up pre-warming.'
+# The same notice's words up to 1.61 (Prepare, Start and Switch are gone): an On operation
+# saved then still carries them (endpoint_setup_blocked).
+LEGACY_ENDPOINT_SETUP = 'Open Control → Now on the Mac. In the manual model controls, select a model and use Prepare, Start or Switch to set up pre-warming.'
 # After this many setups in a row failed for the same reason, the notice gives that reason and
-# the Terminal command instead of asking for the same setup again.
+# what to do in the app (never a Terminal command: Andrew, Oct 1) instead of asking for the same
+# setup again.
 ENDPOINT_FAILURES = 2
-ENDPOINT_FIX = '`darkbloom start --local-endpoint --model '
+ENDPOINT_HELP = (
+    'Restart Darkbloom (Stop, then Start, in the model controls) and try again. If it still '
+    'fails, send a problem report from More → Help.'
+)
+# An On blocked because the local endpoint needs setting up carries this blocker code, so the On
+# card knows it by its code, never by its words (optimizer_control.projection).
+ENDPOINT_CODE = 'endpoint-setup'
+# Recognised only in an On saved by beta 48 or earlier (blocked before the code existed).
+LEGACY_ENDPOINT_FIX = '`darkbloom start --local-endpoint --model '
+
+
+class EndpointNotice(str):
+    """Optimizer.endpoint_notice's words when the local endpoint needs setting up (ENDPOINT_SETUP,
+    or after repeated failures the cause and ENDPOINT_HELP): a plain str to every caller, that
+    also says what it is."""
+
+
+class EndpointSetup(ValueError):
+    """A refusal because the local endpoint needs setting up (raised with an EndpointNotice):
+    the On operation blocks with ENDPOINT_CODE."""
+
+    code = ENDPOINT_CODE
+
+
+class Refusal(ValueError):
+    """A refusal of On (Optimizer.demand_resume_context, takeover_context) by its code, never by
+    its words (Oct 24): `code` and `action` are the On card's blocker; `wait` True when the On
+    waits it out (OptimizerControl.advance) and False when it blocks there."""
+
+    def __init__(self, text, code, action='retry', wait=False):
+        super().__init__(text)
+        self.code, self.action, self.wait = code, action, wait
+
+
+def endpoint_refusal(reason):
+    """The exception for a refusal `reason`: EndpointSetup for an EndpointNotice."""
+    return (EndpointSetup if isinstance(reason, EndpointNotice) else ValueError)(reason)
 # A drain disables launchd recovery until the start that follows it; with none, Darkbloom runs
 # drained (refusing work) with its launch agent disabled.
 DRAINED = (
     'Darkbloom finished draining but was not started again, so it serves nothing. Pick a model '
-    'in the model controls or turn the manager on to start it again, or run `darkbloom start` '
-    'in Terminal.'
+    'in the model controls or turn the manager on to start it again.'
 )
 
 
 def fenced_drain(status, disabled, raw):
-    """Running, drained and serving nothing, with launchd recovery still disabled (DRAINED)."""
+    """Running, drained and serving nothing, with launchd recovery still disabled (DRAINED): a
+    drain nothing restarted, or a drain or switch that timed out with admission left closed
+    (provider_reporting.admission_closed). A `darkbloom start` ends either."""
     from optimizer import drained_idle
 
-    return status == 'running' and disabled is True and drained_idle(raw)
+    return (
+        status == 'running'
+        and disabled is True
+        and (drained_idle(raw) or admission_closed(raw))
+    )
 
 
 def endpoint_issue(options):
@@ -67,8 +116,8 @@ def endpoint_issue(options):
 
 
 def endpoint_fix(failure):
-    """The manual fix once ENDPOINT_FAILURES setups in a row failed for the same reason, else
-    None. `failure`: the optimizer's endpointSetupFailure record."""
+    """What to do in the app once ENDPOINT_FAILURES setups in a row failed for the same reason,
+    else None. `failure`: the optimizer's endpointSetupFailure record."""
     failure = failure if isinstance(failure, dict) else {}
     count, model = failure.get('count'), failure.get('model')
     if (
@@ -78,16 +127,23 @@ def endpoint_fix(failure):
         or not isinstance(failure.get('cause'), str)
     ):
         return None
-    return (
-        'Setting up pre-warming failed %s this way. To set it up yourself, run %s%s` in '
-        'Terminal, then refresh BloomGauge.'
-        % ('twice' if count == 2 else '%d times' % count, ENDPOINT_FIX, model)
+    return 'Setting up pre-warming failed %s this way. %s' % (
+        'twice' if count == 2 else '%d times' % count,
+        ENDPOINT_HELP,
     )
 
 
-def endpoint_setup_notice(detail):
-    """A status that asks for the endpoint setup, or gives its manual fix."""
-    return isinstance(detail, str) and (detail == ENDPOINT_SETUP or ENDPOINT_FIX in detail)
+def endpoint_setup_blocked(op):
+    """An On operation blocked because the local endpoint needs setting up: its blocker code
+    (ENDPOINT_CODE). One saved by beta 48 or earlier has no such code; its own words say so."""
+    if not isinstance(op, dict):
+        return False
+    if (op.get('blocker') or {}).get('code') == ENDPOINT_CODE:
+        return True
+    detail = op.get('detail')
+    return isinstance(detail, str) and (
+        detail in (ENDPOINT_SETUP, LEGACY_ENDPOINT_SETUP) or LEGACY_ENDPOINT_FIX in detail
+    )
 
 
 def multi_model_notice(home, options):
@@ -101,8 +157,26 @@ def multi_model_notice(home, options):
     if count < 3:
         return None
     return (
-        'Darkbloom is set to serve %d models. Run `darkbloom start` in Terminal and pick one '
-        'model, or use BloomGauge’s model controls.' % count
+        'Darkbloom is set to serve %d models. Pick one model in BloomGauge’s model controls.'
+        % count
+    )
+
+
+def wider_list_notice(model, raw):
+    """Darkbloom offers three or more models while the launch agent names fewer: after Darkbloom
+    Autopilot's Turn off it keeps offering the whole set until its next start (autopilot_view.py),
+    while the launch agent, and what the Manager reviews, is one model. The Manager holds one
+    model or a pair, so On waits for the pick that replaces such a list (manual_selection.
+    serving_list: three or more), in the words multi_model_notice uses for three configured
+    models. None when Darkbloom offers what the launch agent names, or two models: the picker has
+    no restart for those and would refuse every row, so no instruction is given that can't be
+    followed."""
+    offered = observed_models((raw or {}).get('advertised_models'))
+    if not model or len(offered) < 3 or len(offered) <= len(members(model)):
+        return None
+    return (
+        'Darkbloom is still offering %d models. Pick one model in BloomGauge’s model controls.'
+        % len(offered)
     )
 
 
@@ -120,13 +194,90 @@ def dropped_environment_note(dropped, now):
     return (
         ' When Darkbloom last started, it kept only its own launch settings and dropped '
         + ', '.join(keys)
-        + '. A start from Terminal does the same; set them again only if Darkbloom supports them.'
+        + '. Any Darkbloom start does the same; set them again only if Darkbloom supports them.'
     )
+
+
+def autopilot_view(st, refused):
+    """Darkbloom Autopilot for the model controls: enrolled, phase, owner, its sentence, how
+    Start runs ('restart' while enrolled: same launch agent, config and enrollment) and the
+    refusal ({code, ...}) a model change gets now, else None."""
+    st = st if isinstance(st, dict) else {}
+    return {
+        'enrolled': bool(st.get('enrolled')),
+        'phase': st.get('phase'),
+        'owner': st.get('owner'),
+        'words': autopilot.words(st),
+        'start': 'restart' if autopilot.blocks_models(st) else 'start',
+        'refusal': autopilot.payload(refused),
+    }
+
+
+_monotonic = time.monotonic  # the Stop's stopwatch; a test that fakes time leaves it alone
+# The event log's kind and reason (bloom_events.COMMAND_KINDS, WHY) for each command the model
+# controls take.
+COMMAND_LOG = {
+    'provider-start': ('start', 'user-start'),
+    'provider-stop': ('stop', 'user-stop'),
+    'provider-endpoint': ('start', 'setup'),
+}
+
+
+def command_result(error):
+    """The event log's result for a command that raised `error`."""
+    if isinstance(error, autopilot.AutopilotOwns):
+        return 'refused-autopilot'
+    if isinstance(error, autopilot.DarkbloomBusy):
+        return 'refused-busy'
+    if isinstance(error, autopilot.DarkbloomCantTakeCommands):
+        return 'refused-version'
+    if isinstance(error, (autopilot.NothingSent, ValueError)):
+        return 'refused'  # nothing was sent, or Darkbloom's own validation turned it away
+    return 'timeout' if isinstance(error, subprocess.TimeoutExpired) else 'failed'
+
+
+def note_refused(action, error, automatic_id=None):
+    """darkbloom.cmd for a model-controls command turned away before anything was sent."""
+    kind, why = COMMAND_LOG.get(action, (None, None))
+    bloom_events.emit(
+        'darkbloom.cmd', kind=kind, why='user-on' if automatic_id is not None else why,
+        result=command_result(error), seconds=0,
+    )  # fmt: skip
+
+
+@contextlib.contextmanager
+def logged_stop(selection):
+    """darkbloom.cmd for the Stop this module sends itself (Start goes through the optimizer's own
+    logged commands): one event when it ends, with how long it took and how. The block runs and
+    raises exactly as before."""
+    names = members(selection)
+    started, result = _monotonic(), 'ok'
+    try:
+        yield
+    except BaseException as error:
+        result = command_result(error)
+        raise
+    finally:
+        bloom_events.emit(
+            'darkbloom.cmd', kind='stop', model=names[0] if len(names) == 1 else None,
+            why='user-stop', result=result, seconds=_monotonic() - started,
+        )  # fmt: skip
 
 
 class ProviderControl:
     def __init__(self, optimizer):
         self.o = optimizer
+
+    def autopilot(self, v):
+        """autopilot.state() for this inspection (its daemon-state and launch options); None
+        when it can't be read (then Darkbloom's own refusal still reaches command())."""
+        reader = getattr(self.o, 'autopilot_state', None)
+        if not callable(reader):
+            return None
+        try:
+            return reader(v.get('raw') or {}, v.get('options') or [])
+        except Exception:
+            return None
 
     def setup_reason(self, raw):
         o = self.o
@@ -168,6 +319,14 @@ class ProviderControl:
         status = (
             'running' if process is True and fresh else 'stopped' if process is False else 'unknown'
         )
+        # Darkbloom 0.9.10 follows provider.toml's enabled_models, and `darkbloom switch` changes
+        # that list but leaves the launch agent's --model alone. The running daemon agreeing with
+        # the list makes it the model (as Optimizer.read_options does), not the stale launch agent.
+        # Three or more --model flags (model None) stay "no selection".
+        if status == 'running' and model:
+            pinned = manager.toml_selection(o.home, options)
+            if pinned and pinned != model and same_selection(raw, pinned):
+                model = pinned
         control_version = o.control_version()
         with o.lock:
             source_identity = [(o.live or {}).get('account'), (o.live or {}).get('device')]
@@ -201,7 +360,7 @@ class ProviderControl:
         except (OSError, ValueError, KeyError, TypeError, plistlib.InvalidFileException):
             return {
                 'status': 'unavailable',
-                'detail': 'Set up and start Darkbloom once on this Mac, then refresh the model controls in Optimizer → Overview. Your existing configuration is kept.',
+                'detail': 'Set up and start Darkbloom once on this Mac, then refresh the model controls in Control → Now. Your existing configuration is kept.',
                 'canStart': False,
                 'canStop': False,
                 'canEnableEndpoint': False,
@@ -216,6 +375,10 @@ class ProviderControl:
                 and o.warmup_worker.is_alive()
                 or o.update_guard.active()
             )
+        st = self.autopilot(v)
+        refused_change = autopilot.refusal(st) if st else None  # endpoint setup, picks
+        refused_any = autopilot.refusal(st, model_change=False) if st else None  # Start, Stop
+        restart = bool(st and autopilot.blocks_models(st) and refused_any is None)
         issue = o.endpoint_notice(v['options'])
         endpoint = 'ready'
         if issue:
@@ -243,24 +406,35 @@ class ProviderControl:
             'configurationIssue': combination_config_error(
                 o.home, v['options'], v['environment'], require_pair=False
             ),
-            'canStart': not blocked and v['status'] == 'stopped' and bool(v['model']),
-            'canStop': not blocked and v['status'] == 'running',
+            # Enrolled in Darkbloom Autopilot, Start is `darkbloom restart` (no model needed).
+            'canStart': not blocked
+            and v['status'] == 'stopped'
+            and (bool(v['model']) or restart)
+            and refused_any is None,
+            'canStop': not blocked and v['status'] == 'running' and refused_any is None,
             'canEnableEndpoint': not blocked
             and v['status'] in ('running', 'stopped')
             and bool(v['model'])
-            and can_enable,
+            and can_enable
+            and refused_change is None,
             'endpoint': endpoint,
             'endpointDetail': issue,
+            'autopilot': autopilot_view(st, refused_change),
             'detail': 'Controls are temporarily unavailable while a switch, warm-up or update finishes.'
             if blocked
+            else str(refused_any)
+            if refused_any is not None
+            else 'Stopped. Start brings Darkbloom back as it was set up, with Darkbloom '
+            'Autopilot still on.'
+            if restart and v['status'] == 'stopped'
             else DRAINED
             if fenced_drain(v['status'], v['disabled'], v['raw'])
             else 'Running in the background. Closing this window does not stop Darkbloom.'
             + dropped_environment_note(o.state.get('environmentDropped'), time.time())
             if v['status'] == 'running'
-            else 'Stopped. Start it in Optimizer → Overview; automatic control stays on.'
+            else 'Stopped. Start it in Control → Now; automatic control stays on.'
             if v['status'] == 'stopped' and manager.active(o.state)
-            else 'Stopped. Choose a model and start that selection in Optimizer → Overview; automatic switching stays paused.'
+            else 'Stopped. Choose a model and start that selection in Control → Now; automatic switching stays paused.'
             if v['status'] == 'stopped'
             else 'Waiting for a fresh provider status. Refresh before sending a command.',
             'lastResult': copy.deepcopy(o.state.get('providerResult')),
@@ -283,11 +457,24 @@ class ProviderControl:
             raise ValueError('A valid request ID is required.') from None
         if kind == 'provider-endpoint' and source != 'mac':
             raise ValueError(
-                'Set up pre-warming in Optimizer → Overview on the Mac using the manual model controls. Phone access cannot change endpoint configuration.'
+                'Set up pre-warming in Control → Now on the Mac using the manual model controls. Phone access cannot change endpoint configuration.'
             )
         # Service inspection can call launchctl. Keep it outside the shared
         # optimizer lock; the worker independently rechecks before dispatch.
         v = self.inspect()
+        # Darkbloom Autopilot or 0.9.15, refused up front with its code (autopilot.payload):
+        # endpoint setup is a `start --model` (refused while enrolled); Start and Stop keep the
+        # enrollment (Start runs `darkbloom restart`); On would hand the models to the Manager.
+        st = self.autopilot(v)
+        enrolled = bool(st and autopilot.blocks_models(st))
+        refused = (
+            autopilot.refusal(st, model_change=kind == 'provider-endpoint') if st else None
+        )
+        if refused is None and automatic_id is not None and enrolled:
+            refused = autopilot.AutopilotOwns(phase=st.get('phase'))
+        if refused is not None:
+            note_refused(kind, refused, automatic_id)
+            raise refused
         endpoint_ready = (
             self.snapshot()['canEnableEndpoint'] if kind == 'provider-endpoint' else False
         )
@@ -311,19 +498,11 @@ class ProviderControl:
             if any(old['id'] == request_id for old in o.state.get('selectionRequests', [])):
                 raise ValueError('This request ID was already used for a different command.')
             o.update_guard.require_available()
-            if (
-                o.state.get('pending')
-                or o.state.get('requestedModel')
-                or o.worker
-                and o.worker.is_alive()
-                or o.warmup_worker
-                and o.warmup_worker.is_alive()
-                or o.command_lock.locked()
-                or o.stop.is_set()
-            ):
-                raise ValueError(
-                    'Wait for the current operation to finish, or cancel the queued switch first.'
-                )
+            # Another change is running: say which (the model controls' own words), as a busy
+            # refusal the page doesn't report as a problem.
+            busy = o.manual_selection.busy_state(o.state)[1]
+            if busy:
+                raise manager.Busy(busy)
             if (
                 v['version'] != data['expectedProvider']
                 or v['controlVersion'] != o.control_version()
@@ -340,7 +519,11 @@ class ProviderControl:
             )
             if v['status'] not in required:
                 raise ValueError('The provider state changed. Refresh the model controls.')
-            if kind != 'provider-stop' and not members(v['model']):
+            if (
+                kind != 'provider-stop'
+                and not members(v['model'])
+                and not (kind == 'provider-start' and enrolled)
+            ):
                 raise ValueError('Choose a model in Darkbloom on the Mac first.')
             if kind == 'provider-endpoint':
                 if not endpoint_ready:
@@ -354,7 +537,7 @@ class ProviderControl:
                     or time.time() - o.idle_since < 12
                 ):
                     raise ValueError(
-                        'Pre-warming setup needs 12 seconds idle. No busy restart was sent. Open Optimizer → Overview on the Mac to review the manual model controls.'
+                        'Pre-warming setup needs 12 seconds idle. No busy restart was sent. Open Control → Now on the Mac to review the manual model controls.'
                     )
             # Persist admission before dispatch; no command follows a failed save.
             before = copy.deepcopy(o.state)
@@ -392,6 +575,7 @@ class ProviderControl:
 
     def run(self, kind, request_id, expected, automatic_id=None):
         o = self.o
+        refusal = None
         outcome = 'failed'
         detail = 'Could not verify this command. Check Darkbloom on the Mac before retrying.'
         try:
@@ -416,21 +600,70 @@ class ProviderControl:
                     raise ValueError(
                         'The provider changed before the command. Refresh the model controls; no command was sent.'
                     )
-                if kind == 'provider-stop':
+                st = self.autopilot(current)
+                enrolled = bool(st and autopilot.blocks_models(st))
+                refused = (
+                    autopilot.refusal(st, model_change=kind == 'provider-endpoint') if st else None
+                )
+                if refused is None and automatic_id is not None and enrolled:
+                    refused = autopilot.AutopilotOwns(phase=st.get('phase'))
+                if refused is not None:
+                    note_refused(kind, refused, automatic_id)
+                    raise refused
+                if kind == 'provider-start' and enrolled and current['status'] == 'stopped':
+                    # Enrolled in Darkbloom Autopilot: `darkbloom restart` starts the same launch
+                    # agent and config, enrollment untouched (never `start --model`).
+                    with o.lock:
+                        o.warmup = {}
+                    o.guardian_check(
+                        kind.replace('-', '.'), 'manual', 'The model controls.',
+                        target=current['model'], raw=current['raw'], record=True, action='start',
+                    )  # fmt: skip
+                    o.restart_service(
+                        'provider.start',
+                        'Start in the model controls (Darkbloom Autopilot)',
+                        raw=current['raw'],
+                        options=current['options'],
+                        environment=current['environment'],
+                    )
+                elif kind == 'provider-stop':
                     from optimizer import DRAIN_SECONDS, graceful_drain
 
                     with o.lock:
                         o.warmup = {}
-                    o.runner(
-                        [str(o.binary), 'stop'],
-                        stdin=subprocess.DEVNULL,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=DRAIN_SECONDS + STOP_SECONDS
-                        if graceful_drain(current['raw'])
-                        else STOP_SECONDS,
-                        check=True,
+                    # The user's own command: recorded for the timeline, never refused.
+                    o.guardian_check(
+                        'provider.stop', 'manual', 'Stop in the model controls.',
+                        target=current['model'], raw=current['raw'], record=True, action='stop',
                     )
+                    # Your Stop: if its drain times out, Darkbloom keeps running with admission
+                    # closed, and that is never "repaired" (manager.drain_owner; Review A1).
+                    admitted = o.admitted()
+                    with o.lock:
+                        before = copy.deepcopy(o.state.get('providerCommand'))
+                    note = getattr(o, 'note_command', None)
+                    if callable(note):
+                        note('stop', current['model'])
+                    with logged_stop(current['model']):
+                        try:
+                            o.runner(
+                                [str(o.binary), 'stop'],
+                                stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.PIPE,  # read for a refusal only, then dropped
+                                timeout=DRAIN_SECONDS + STOP_SECONDS
+                                if graceful_drain(current['raw'])
+                                else STOP_SECONDS,
+                                check=True,
+                            )
+                        except subprocess.CalledProcessError as error:
+                            # 1.64: refused before anything stopped (Darkbloom's update lock was
+                            # held by its own update or watchdog): said in plain words, never a
+                            # failure.
+                            mapped = o.cli_refused(error, st, before, admitted)
+                            if mapped is error:
+                                raise
+                            raise mapped from None
                 else:
                     on_start = None
                     if automatic_id is not None:
@@ -516,7 +749,27 @@ class ProviderControl:
                         )
                     with o.lock:
                         o.warmup = {}
-                    o.command(current['model'], options, current['environment'])
+                    # The user's own Start, endpoint setup or On: recorded, never refused; it
+                    # lifts a paused restart budget (guardian_budget).
+                    o.guardian_check(
+                        'control.on' if on_start is not None else kind.replace('-', '.'),
+                        'manual',
+                        'Turning On.' if on_start is not None else 'The model controls.',
+                        target=current['model'],
+                        raw=current['raw'],
+                        record=True,
+                        action='start' if current['status'] == 'stopped' else 'restart',
+                    )
+                    if kind == 'provider-start' and on_start is None:
+                        # Your Start names no model: a plain `darkbloom restart` while Darkbloom
+                        # serves every downloaded model by its own setting (enabled_models = []),
+                        # which `--model` would turn into a fixed list (B52).
+                        o.restart_same(
+                            current['model'], options, current['environment'], 'provider.start',
+                            'Start in the model controls', raw=current['raw'],
+                        )  # fmt: skip
+                    else:
+                        o.command(current['model'], options, current['environment'])
                     if on_start is not None:
                         o.automatic_control.update_operation(
                             on_start.op,
@@ -531,7 +784,7 @@ class ProviderControl:
                     observed = self.inspect()
                     if kind == 'provider-stop' and observed['status'] == 'stopped':
                         outcome = 'completed'
-                        detail = 'Darkbloom stopped. Automatic switching is paused. Choose a model and use Start in Optimizer → Overview to resume.'
+                        detail = 'Darkbloom stopped. Automatic switching is paused. Choose a model and use Start in Control → Now to resume.'
                         break
                     if (
                         kind != 'provider-stop'
@@ -552,6 +805,8 @@ class ProviderControl:
                             else 'Darkbloom started. Waiting for model readiness; automatic switching remains paused.'
                         )
                         break
+        except autopilot.REFUSED as error:
+            outcome, detail, refusal = 'refused', str(error), error.payload()  # nothing sent
         except ValueError as error:
             detail = str(error)
         except Exception:
@@ -564,6 +819,8 @@ class ProviderControl:
                     'detail': detail,
                     'at': time.time(),
                 }
+                if refusal is not None:
+                    o.state['providerResult']['refusal'] = refusal
                 if (o.state.get('pending') or {}).get('requestId') == request_id:
                     o.state.pop('pending', None)
                 o.status = 'optimizing' if manager.active(o.state) else 'observing'

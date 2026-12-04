@@ -12,8 +12,9 @@ export type OptimizerCandidate = {
   group: 'comparison_target' | 'paid_alternative' | 'held' | 'unknown';
   eligible: boolean;
   firstBlocker: string | null;
+  /** 'earnings' when the row has a switching advantage, else null ('explore' and a
+   * selectionReason came only from builds before 58, and are not read). */
   kind: 'earnings' | 'explore' | null;
-  selectionReason: string | null;
   meanUsdPerWarmHour: number | null;
   lowerUsdPerWarmHour: number | null;
   upperUsdPerWarmHour: number | null;
@@ -25,6 +26,7 @@ export type OptimizerLive = {
   at: number;
   mode: string;
   currentModel: string | null;
+  /** 'measuring' (a trial) only from builds before 58: the Manager runs no trials. */
   phase:
     | 'off'
     | 'waiting'
@@ -52,12 +54,6 @@ export type OptimizerLive = {
     detail: string;
   } | null;
   candidates: OptimizerCandidate[];
-  measurement?: {
-    model: string;
-    status: string;
-    warmSeconds: number;
-    trialMinutes: number;
-  } | null;
   confirmation?: OptimizerConfirmation | null;
 };
 const object = (v: any) => v && typeof v === 'object' && !Array.isArray(v);
@@ -68,7 +64,7 @@ const nullableString = (v: any) => v === null || string(v);
 export function readOptimizerLive(value: unknown): OptimizerLive {
   const v = value as any;
   const fail = () => {
-    throw Error('Waiting for a complete optimizer reading.');
+    throw Error('Waiting for a complete Manager reading.');
   };
   if (
     !object(v) ||
@@ -114,7 +110,6 @@ export function readOptimizerLive(value: unknown): OptimizerLive {
       ) ||
       typeof r.eligible !== 'boolean' ||
       !nullableString(r.firstBlocker) ||
-      !nullableString(r.selectionReason) ||
       !['earnings', 'explore', null].includes(r.kind) ||
       ![
         'meanUsdPerWarmHour',
@@ -156,18 +151,8 @@ export function readOptimizerLive(value: unknown): OptimizerLive {
     (v.candidates.length || p !== null || v.comparisonTarget !== null)
   )
     return fail();
-  if (
-    v.measurement != null &&
-    (!object(v.measurement) ||
-      !string(v.measurement.model) ||
-      v.measurement.model !== v.currentModel ||
-      !['running', 'settling'].includes(v.measurement.status) ||
-      !finite(v.measurement.warmSeconds) ||
-      v.measurement.warmSeconds < 0 ||
-      !finite(v.measurement.trialMinutes) ||
-      v.measurement.trialMinutes <= 0)
-  )
-    return fail();
+  // `measurement` (a trial's progress) is always null from beta 58; an older build's is
+  // not read, so it is not checked.
   if (
     v.confirmation != null &&
     (!object(v.confirmation) ||
@@ -193,6 +178,22 @@ export function optimizerLiveGroups(rows: OptimizerCandidate[]) {
   };
 }
 
+/** demandAuto.confirmation (GET /api/optimizer) for the Manager card's bar; null when absent
+ * or malformed. */
+export function readConfirmation(value: unknown): OptimizerConfirmation | null {
+  const v = value as OptimizerConfirmation;
+  if (
+    !object(v) ||
+    !string(v.model) ||
+    !finite(v.seconds) ||
+    v.seconds < 0 ||
+    !finite(v.requiredSeconds) ||
+    v.requiredSeconds <= 0 ||
+    !validConfirmationState(v)
+  )
+    return null;
+  return v;
+}
 /** Optional fields preserve compatibility with the previous personal build. */
 function validConfirmationState(value: OptimizerConfirmation): boolean {
   if (

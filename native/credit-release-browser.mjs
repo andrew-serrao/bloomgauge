@@ -194,8 +194,14 @@ for (const engine of options.engine
         await page.goto(base + '/?screen=credits');
         await expect(panel.locator('.credit-row')).toHaveCount(61);
         await expect(notice).toBeVisible();
+        // Says which version runs here and what the button opens (Slack, Oct 1).
+        await expect(notice).toContainText('What’s new in BloomGauge 1.36.19');
+        await expect(notice).toContainText('Now on this Mac:');
         await notice
-          .getByRole('button', { name: 'Review changes', exact: true })
+          .getByRole('button', {
+            name: 'See what changed in 1.36.19',
+            exact: true,
+          })
           .click();
         await expect(
           notice.getByRole('heading', {

@@ -75,6 +75,71 @@ def band_evidence(evidence, joined, low, high, now, calculations=None):
     }
 
 
+USUAL_SCOPES = ('daytype_hour', 'all_hours')
+
+
+def network_demand(signal):
+    """Display-only network demand for one model from the demand scan's row (demand_alerts):
+    the latest five-minute reading and the app's one usual level (usual_levels: this local hour
+    over the last 7 days, else all hours). The Demand tab shows it next to a
+    model this Mac has too little history on; no switch decision reads it. None: no row."""
+    if not signal:
+        return None
+
+    def number(key):
+        value = signal.get(key)
+        return value if finite(value) and value >= 0 else None
+
+    scope = signal.get('baselineScope')
+    usual = scope in USUAL_SCOPES and number('baselinePressure') is not None
+    days = signal.get('baselineDays')
+    return {
+        'observedAt': number('observedAt'),
+        'active': number('active'),
+        'queued': number('queued'),
+        'warm': number('warmProviders'),
+        'pressure': number('pressure'),
+        'usualPressure': number('baselinePressure') if usual else None,
+        'usualScope': scope if usual else None,
+        'usualDays': int(days) if usual and finite(days) and days >= 0 else 0,
+    }
+
+
+def starting_curve(curve):
+    """Display-only: this Mac's starting curve for a model from shared-priors.json
+    (shared_priors.class_curves: its own class's curve only), so the Demand tab can give a
+    starting $ range for a model this Mac has too little history on. thin: few Macs behind it
+    (wider range, "few Macs so far"); paysRarely: most hours $0 ("rarely earns"); macs: about how
+    many Macs had it loaded at a time; days: days of data; pressureSpan: the demand it was
+    measured at (wider outside it). None: no curve."""
+    if not curve:
+        return None
+    rng = curve.get('range')
+    span = curve.get('pressureSpan')
+    return {
+        'level': curve['level'],
+        'exponent': curve['exponent'],
+        'range': list(rng) if rng else None,
+        'sameHardware': bool(curve.get('sameHardware')),
+        'thin': bool(curve.get('thin')),
+        'paysRarely': bool(curve.get('paysRarely')),
+        'macs': curve.get('macs'),
+        'days': curve.get('days'),
+        'pressureSpan': list(span) if span else None,
+        # From Darkbloom's models file, any class (network_supply_demand.scales): a rough scale.
+        **({'scale': 'network'} if curve.get('scale') == 'network' else {}),
+    }
+
+
+def starting_curves(priors):
+    """{model: starting_curve} for every curve this Mac has (shared_priors.class_curves):
+    display-only, for the screens that show a starting estimate where this Mac has too little
+    history (Model demand card, History tab, Demand & earnings). {} without priors."""
+    return {
+        m: starting_curve(c) for m, c in sorted((priors or {}).items()) if isinstance(c, dict)
+    }
+
+
 def _historical_report(store, account, device, start, end, now, signals=None):
     if (
         not all(finite(v) for v in (start, end, now))
@@ -88,7 +153,15 @@ def _historical_report(store, account, device, start, end, now, signals=None):
         evidence = read_paid_evidence(view, account, device, start, min(end, now), now)
         evidence = {m: e for m, e in evidence.items() if len(members(m)) == 1}
         models = sorted(set(evidence) | set(signals))
-        network = network_minutes(view, models, start, min(end, now - 120))
+        # Network readings are only ever joined to this Mac's evidence minutes, so read
+        # just those (each minute's value is unchanged; a model without evidence gets none).
+        network = network_minutes(
+            view,
+            models,
+            start,
+            min(end, now - 120),
+            {m: [x['at'] for x in e.get('minutes', [])] for m, e in evidence.items()},
+        )
     rows = []
     calculations = _report_calculations()
     for model in models:
@@ -115,7 +188,7 @@ def _historical_report(store, account, device, start, end, now, signals=None):
         'to': min(end, now),
         'models': rows,
         'scope': 'This Mac · inference USD per verified warm hour · solo runs',
-        'method': 'Current-demand estimates reuse the optimizer’s comparable-history calculation: pressure, active requests, total load and warm providers, with nearby time/day preferred when repeated evidence supports it. Demand bands are broader historical observations, not switch recommendations. Cold/loading time, base rewards, pairs, missing coverage and other devices are excluded; verified warm idle time remains included.',
+        'method': 'Current-demand estimates reuse the Manager’s comparable-history calculation: pressure, active requests, total load and warm providers, with nearby time/day preferred when repeated evidence supports it. Demand bands are broader historical observations, not switch recommendations. Cold/loading time, base rewards, pairs, missing coverage and other devices are excluded; verified warm idle time remains included.',
     }
 
 
@@ -174,7 +247,7 @@ def _forecasts(state, store, account, device, now, signals):
         raise
 
 
-def report(store, account, device, start, end, now, signals=None):
+def report(store, account, device, start, end, now, signals=None, priors=None):
     if (
         not all(finite(v) for v in (start, end, now))
         or start < 0
@@ -225,6 +298,8 @@ def report(store, account, device, start, end, now, signals=None):
             signal = signals.get(row['model'], {})
             row['serving'] = bool(signal.get('current'))
             row['eligible'] = row['model'] in signals
+            row['networkDemand'] = network_demand(signal)
+            row['startingCurve'] = starting_curve((priors or {}).get(row['model']))
             if 'forecast' not in row:
                 row['forecast'] = presentation(
                     build_forecast({}, signal, packet['at']), now, held or forecast_held

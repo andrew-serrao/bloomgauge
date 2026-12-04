@@ -1,11 +1,45 @@
 'use client';
 import { recordSupportIssue } from '@/lib/support-issues';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowRight, Laptop, Plus, RefreshCw } from 'lucide-react';
+import { ArrowUpRight, Laptop, RefreshCw } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { useAppNavigation, useScreenActive } from './app-navigation';
-import { money, shortModel } from './shared';
-import { demandLabel, validFleetModels, type FleetModel } from '@/lib/fleet';
-import { macMode, macModels } from '@/lib/my-macs';
+import { money, RangePicker, shortModel } from './shared';
+import { ActionRow, FoldRow, NavRow, StdCard, StdRows } from './std-rows';
+import { rememberModelNames } from '@/lib/model-label';
+import {
+  CARDS,
+  NO_QUERY,
+  STATUS_WORDS,
+  demandLabel,
+  rowsPath,
+  validCounts,
+  validFleetModels,
+  validRows,
+  type FleetCounts,
+  type FleetModel,
+  type RowsPage,
+  type RowsQuery,
+} from '@/lib/fleet';
+import { PROBLEM_STATES, pauseLine, stateWord } from '@/lib/glossary';
+import {
+  fleetPaceWindow,
+  macMode,
+  macModels,
+  macPaceWindow,
+  macState,
+  macsCount,
+  offlineFor,
+  pausedBy,
+} from '@/lib/my-macs';
+import { AddAnotherMacSheet } from './add-another-mac';
+import { FleetTable, nowCents } from './fleet-table';
+import { FindMacs } from './find-macs';
+import { addAnotherMacText } from '@/lib/add-another-mac';
+import { onRefreshRequest } from '@/lib/refresh-signal';
+import { isPeerOrigin } from '@/lib/phone-access';
+import { formatTemperature, temperatureIn } from '@/lib/temperature';
+import { useTemperatureUnit } from './temperature-setting';
 
 type Summary = {
   at: number | null;
@@ -25,10 +59,15 @@ type Summary = {
   cpuTempF: number | null;
   gpuTempF: number | null;
   ratePerHour: number | null;
+  /** The window ratePerHour covers (seconds); an older peer sends none (5 minutes). */
+  rateWindowSeconds?: number | null;
   knownInferenceUsd: number | null;
   earningsFresh: boolean;
   coveredSeconds: number;
   coverageSeconds: number;
+  /** Beta 56: paid jobs in the last 10 min and why it isn't serving (lib/my-macs macState). */
+  recentPaidJobs?: number | null;
+  reason?: string | null;
 };
 type Mac = {
   installation: string;
@@ -57,17 +96,20 @@ type Fleet = {
   managedRemoteAvailable: false;
   ratePerHour: number | null;
   rateMacs: number;
+  /** The windows the reporting Macs' paces cover (seconds). */
+  rateWindows?: number[];
   models: FleetModel[];
+  /** Asked with view=summary (native/machines.py `summary`). A fleet of more than CARDS Macs
+   * comes as `table`: no rows here, only the counts; its rows come a page at a time. */
+  table?: boolean;
+  total?: number;
+  localName?: string;
+  counts?: FleetCounts;
+  chips?: { label: string; count: number }[];
+  modelCount?: number;
 };
 const percent = (n: number | null) => (n == null ? '—' : `${Math.round(n)}%`);
-const statuses: Record<Mac['status'], string> = {
-  connected: 'Connected',
-  connecting: 'Connecting',
-  stale: 'Readings stale',
-  unreachable: 'Unreachable',
-  'identity-changed': 'Mac identity changed',
-  'duplicate-device': 'Duplicate device',
-};
+const statuses = STATUS_WORDS;
 function valid(v: unknown): v is Fleet {
   const d = v as Fleet;
   return (
@@ -75,10 +117,19 @@ function valid(v: unknown): v is Fleet {
     Number.isFinite(d.at) &&
     [1, 24, 168].includes(d.hours) &&
     typeof d.canManage === 'boolean' &&
-    d.limit === 10 &&
+    Number.isInteger(d.limit) &&
+    d.limit >= 10 &&
+    d.limit <= 1000 &&
     Array.isArray(d.machines) &&
-    d.machines.length > 0 &&
-    d.machines.length <= 10 &&
+    (d.table === true
+      ? d.machines.length === 0 &&
+        validCounts(d.counts) &&
+        Number.isInteger(d.total) &&
+        (d.total as number) > CARDS &&
+        (d.total as number) <= d.limit &&
+        Array.isArray(d.chips)
+      : d.machines.length > 0) &&
+    d.machines.length <= d.limit &&
     (d.ratePerHour === null || Number.isFinite(d.ratePerHour)) &&
     Number.isInteger(d.rateMacs) &&
     validFleetModels(d.models) &&
@@ -88,9 +139,7 @@ function valid(v: unknown): v is Fleet {
         /^[a-f0-9]{32}$/.test(m.installation) &&
         m.status in statuses &&
         typeof m.local === 'boolean' &&
-        (m.local ||
-          (typeof m.url === 'string' &&
-            /^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.ts\.net:8443$/.test(m.url))) &&
+        (m.local || isPeerOrigin(m.url)) &&
         (m.report === null ||
           (Array.isArray(m.report.models) &&
             m.report.models.every((x) => typeof x === 'string') &&
@@ -99,11 +148,31 @@ function valid(v: unknown): v is Fleet {
   );
 }
 
+/** More Macs: "Add another Mac" as an action row, one outline button (1.62 polish), above the
+ * Connect a Mac row that folds the Tailscale steps. */
+function AddAnotherMacRow() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <ActionRow
+        label={addAnotherMacText.button}
+        line={addAnotherMacText.moreDetail}
+        action={addAnotherMacText.rowAction}
+        onAction={() => setOpen(true)}
+      />
+      <AddAnotherMacSheet open={open} onOpenChange={setOpen} />
+    </>
+  );
+}
+
 export function MyMacs({ paused = false }: { paused?: boolean }) {
   const active = useScreenActive(),
-    { navigate } = useAppNavigation();
+    { navigate } = useAppNavigation(),
+    unit = useTemperatureUnit();
   const [hours, setHours] = useState(24),
     [data, setData] = useState<Fleet | null>(null),
+    [rows, setRows] = useState<RowsPage | null>(null),
+    [query, setQuery] = useState<RowsQuery>(NO_QUERY),
     [error, setError] = useState('');
   const [name, setName] = useState(''),
     [url, setUrl] = useState(''),
@@ -112,37 +181,77 @@ export function MyMacs({ paused = false }: { paused?: boolean }) {
     [saveError, setSaveError] = useState(''),
     [saving, setSaving] = useState(false);
   const version = useRef(0),
-    pending = useRef(false);
+    pending = useRef(false),
+    // The table's page and query are read when a poll runs, not when its callback was made.
+    queryRef = useRef<RowsQuery>(NO_QUERY),
+    tableRef = useRef(false),
+    lastPoll = useRef(0);
+  // True when this read landed, false when it failed, null when a newer read replaced it.
   const refresh = useCallback(
-    async (signal?: AbortSignal) => {
+    async (signal?: AbortSignal): Promise<boolean | null> => {
       const own = ++version.current;
       try {
-        const response = await fetch(`/api/machines?hours=${hours}`, {
-          cache: 'no-store',
-          signal: signal
+        const timeout = () =>
+          signal
             ? AbortSignal.any([signal, AbortSignal.timeout(10000)])
-            : AbortSignal.timeout(10000),
-        });
-        if (!response.ok)
-          throw Error(
-            'Could not refresh your Macs. Keep the dashboard Mac awake and connected.',
-          );
-        const value: unknown = await response.json();
+            : AbortSignal.timeout(10000);
+        const get = async (path: string): Promise<unknown> => {
+          const response = await fetch(path, {
+            cache: 'no-store',
+            signal: timeout(),
+          });
+          if (!response.ok)
+            throw Error(
+              'Could not refresh your Macs. Keep the dashboard Mac awake and connected.',
+            );
+          return response.json();
+        };
+        // A fleet shown as a table also asks for its page of rows; once it is known to be one,
+        // the two requests go together.
+        const rowsAt = () => rowsPath(hours, queryRef.current);
+        const summaryAt = `/api/machines?hours=${hours}&view=summary`;
+        let value: unknown, page: unknown;
+        if (tableRef.current) {
+          [value, page] = await Promise.all([get(summaryAt), get(rowsAt())]);
+        } else {
+          value = await get(summaryAt);
+          if ((value as Fleet | null)?.table === true)
+            page = await get(rowsAt());
+        }
         if (!valid(value) || value.hours !== hours)
           throw Error(
             'Could not read this fleet response. Update BloomGauge on each Mac.',
           );
-        if (own === version.current) {
-          setData(value);
-          setError('');
+        let rowsPage: RowsPage | null = null;
+        if (value.table) {
+          if (!validRows(page, hours, isPeerOrigin))
+            throw Error(
+              'Could not read this fleet response. Update BloomGauge on each Mac.',
+            );
+          rowsPage = page;
         }
-      } catch (e) {
-        if (own === version.current && !signal?.aborted)
-          setError(
-            e instanceof Error
-              ? e.message
-              : 'Macs are temporarily unavailable.',
+        if (own !== version.current) return null;
+        tableRef.current = value.table === true;
+        // Catalog names for every Mac's models (lib/model-label.ts), before they paint.
+        for (const names of [
+          (value as { names?: unknown }).names,
+          rowsPage?.names,
+        ])
+          rememberModelNames(
+            names && typeof names === 'object' && !Array.isArray(names)
+              ? (names as Record<string, unknown>)
+              : null,
           );
+        setData(value);
+        setRows(rowsPage);
+        setError('');
+        return true;
+      } catch (e) {
+        if (own !== version.current || signal?.aborted) return null;
+        setError(
+          e instanceof Error ? e.message : 'Macs are temporarily unavailable.',
+        );
+        return false;
       }
     },
     [hours],
@@ -154,6 +263,9 @@ export function MyMacs({ paused = false }: { paused?: boolean }) {
       busy = false;
     async function poll() {
       if (busy || document.visibilityState !== 'visible') return;
+      // A table's two requests are small, but the Macs behind it are read once a minute or so.
+      if (tableRef.current && Date.now() - lastPoll.current < 9000) return;
+      lastPoll.current = Date.now();
       busy = true;
       try {
         await refresh(controller.signal);
@@ -169,7 +281,10 @@ export function MyMacs({ paused = false }: { paused?: boolean }) {
       if (document.visibilityState === 'visible') void poll();
     };
     document.addEventListener('visibilitychange', visible);
+    // Pull to refresh: read now, even if a poll is waiting on a slow answer.
+    const unsubscribe = onRefreshRequest(() => refresh(controller.signal));
     return () => {
+      unsubscribe();
       alive = false;
       controller.abort();
       version.current++;
@@ -227,40 +342,47 @@ export function MyMacs({ paused = false }: { paused?: boolean }) {
       setSaving(false);
     }
   }
+  // The table asks for another page, sort or filter: read it now, not at the next poll.
+  const changeQuery = useCallback(
+    (next: RowsQuery) => {
+      queryRef.current = next;
+      setQuery(next);
+      void refresh();
+    },
+    [refresh],
+  );
   const current = data?.hours === hours ? data : null;
   const live = !!current && !error && !paused;
-  const ready =
-    current?.machines.filter((m) => m.status === 'connected' && m.report?.ready)
-      .length || 0;
-  const own = current?.machines.find((m) => m.local);
+  // Macs in the fleet, and those serving: counted by the Mac for a table, from the cards otherwise.
+  const total = current?.table
+    ? (current.total ?? 0)
+    : (current?.machines.length ?? 0);
+  const ready = current?.table
+    ? (current.counts?.serving ?? 0)
+    : current?.machines.filter(
+        (m) => macState(m.status, m.report) === 'Serving',
+      ).length || 0;
+  const localName =
+    current?.machines.find((m) => m.local)?.name ?? current?.localName;
   const range =
-    hours === 1 ? 'last hour' : hours === 24 ? 'last 24 hours' : 'last 7 days';
+    hours === 1
+      ? 'last hour'
+      : hours === 24
+        ? 'last 24 hours'
+        : 'last 7 × 24 h';
   return (
-    <section className="my-macs" aria-label="My Macs">
-      <div className="panel-heading">
-        <div>
-          <div className="eyebrow">MY MACS</div>
-          <h1>One view. Every Mac.</h1>
-          <p>
-            Private monitoring for up to ten Macs: combined pace, what each one
-            serves, and how busy those models are. Each optimizer runs on its
-            own machine.
-          </p>
-        </div>
-        <label className="mac-range">
-          Earnings window
-          <select
-            value={hours}
-            onChange={(e) => {
-              setHours(Number(e.target.value));
-              setData(null);
-            }}
-          >
-            <option value={1}>Last hour</option>
-            <option value={24}>Last 24 hours</option>
-            <option value={168}>Last 7 days</option>
-          </select>
-        </label>
+    <section className="my-macs" aria-label="All Macs">
+      {/* 1.62 polish: no slogan hero; the standard period picker, for every card here. */}
+      <div className="my-macs-bar">
+        <RangePicker
+          label="Earnings window"
+          presets={['1h', '24h', '7d']}
+          value={{ preset: hours === 168 ? '7d' : `${hours}h` }}
+          onChange={({ preset }) => {
+            setHours(preset === '7d' ? 168 : preset === '1h' ? 1 : 24);
+            setData(null);
+          }}
+        />
       </div>
       {error && (
         <div className="notice" role="alert">
@@ -272,66 +394,72 @@ export function MyMacs({ paused = false }: { paused?: boolean }) {
       )}
       {paused && (
         <div className="notice">
-          View paused. Each Mac keeps collecting and optimizing.
+          View paused. Each Mac keeps collecting and running its Manager.
         </div>
       )}
-      <div className="mac-summary-grid">
-        <article className="panel">
-          <span className="eyebrow">COMBINED LIVE PACE</span>
-          <strong className="mac-total">
-            {money(live ? (current?.ratePerHour ?? null) : null)}
-            <small> /hr</small>
-          </strong>
-          <p>
-            {current
-              ? `${current.rateMacs} of ${current.machines.length} Macs reporting a live pace`
-              : 'Loading your Macs…'}{' '}
-            · last 5 minutes
-          </p>
-        </article>
-        <article className="panel">
-          <span className="eyebrow">
-            KNOWN INFERENCE · {range.toUpperCase()}
-          </span>
-          <strong className="mac-total">
-            {money(current?.knownInferenceUsd ?? null)}
-          </strong>
-          <p>
-            {current
-              ? `${current.included} of ${current.machines.length} Macs included`
-              : 'Loading your Macs…'}
-            {current && !current.complete ? ' · partial coverage' : ''}
-            {!live && current ? ' · last readings' : ''}
-          </p>
-        </article>
-        <article className="panel">
-          <span className="eyebrow">WARM & SERVING</span>
-          <strong className="mac-total">
-            {current ? ready : '—'}
-            <small> / {current?.machines.length ?? '—'}</small>
-          </strong>
-          <p>
-            {live
-              ? 'Readings refresh automatically.'
-              : paused
-                ? 'Paused display.'
-                : 'Waiting for current readings.'}{' '}
-            This is readiness, not a guarantee of paid traffic.
-          </p>
-        </article>
-      </div>
-      {current && current.models.length > 0 && (
-        <section
-          className="panel mac-models-panel"
-          aria-label="Models across your Macs"
+      {/* Combined stats only when there is something to combine: one Mac's card says it all.
+          1.62 polish: one card of stats (spec §3); how they're counted is its ⓘ. */}
+      {total !== 1 && (
+        <StdCard
+          title="Your Macs combined"
+          className="mac-summary"
+          info="Only the inference credits each Mac earned count: balances and base rewards are left out, so nothing counts twice. Stale, offline or duplicate Macs are left out of the total."
         >
-          <h2>Models across your Macs</h2>
+          <div className="mac-stats">
+            <div className="mac-stat">
+              <span className="mac-stat-label">Earning now</span>
+              <strong className="mac-total">
+                {nowCents(live ? (current?.ratePerHour ?? null) : null)}
+                <small>/h</small>
+              </strong>
+              <p>
+                {current
+                  ? macsCount(current.rateMacs, total, 'reporting')
+                  : 'Loading your Macs…'}{' '}
+                · {fleetPaceWindow(current?.rateWindows)}
+              </p>
+            </div>
+            <div className="mac-stat">
+              <span className="mac-stat-label">Inference · {range}</span>
+              <strong className="mac-total">
+                {money(current?.knownInferenceUsd ?? null)}
+              </strong>
+              <p>
+                {current
+                  ? macsCount(current.included, total, 'included')
+                  : 'Loading your Macs…'}
+                {current && !current.complete ? ' · partial coverage' : ''}
+                {!live && current ? ' · last readings' : ''}
+              </p>
+            </div>
+            <div className="mac-stat">
+              <span className="mac-stat-label">Serving</span>
+              <strong className="mac-total">
+                {current ? ready : '—'}
+                <small> / {current ? total : '—'}</small>
+              </strong>
+              {!live && (
+                <p>
+                  {paused ? 'Paused display.' : 'Waiting for current readings.'}
+                </p>
+              )}
+            </div>
+          </div>
+        </StdCard>
+      )}
+      {/* Only with two models or more: one row repeats the combined card (phone P2-7). */}
+      {current && (current.modelCount ?? current.models.length) > 1 && (
+        <StdCard
+          title="Models across your Macs"
+          className="mac-models-panel"
+          info="Earning now is each live Mac’s confirmed pay over its last 30 warm minutes (5 on an older BloomGauge, which adds nothing here when it serves two models), split by what each model earned. Load is the network’s requests per Mac serving that model now; ×usual compares it with its usual for this time of day."
+        >
           <div className="mac-models-table" role="table">
             <div role="row" className="mac-models-head">
               <span role="columnheader">Model</span>
               <span role="columnheader">Serving on</span>
-              <span role="columnheader">Pace</span>
-              <span role="columnheader">Network demand</span>
+              <span role="columnheader">Earning now</span>
+              <span role="columnheader">Load</span>
             </div>
             {current.models.map((m) => {
               const d = demandLabel(m.demand);
@@ -340,15 +468,21 @@ export function MyMacs({ paused = false }: { paused?: boolean }) {
                   current.machines.find((x) => x.installation === id)?.name ??
                   'Mac',
               );
+              // A table's rollup names no Macs (too many): it counts them.
+              const count = m.count ?? m.macs.length;
               return (
                 <div role="row" key={m.model}>
                   <span role="cell" className="mac-model-name">
                     {shortModel(m.model)}
                   </span>
-                  <span role="cell">{names.join(', ')}</span>
                   <span role="cell">
-                    {money(live ? m.ratePerHour : null)}
-                    <small> /hr</small>
+                    {names.length
+                      ? names.join(', ')
+                      : `${count} ${count === 1 ? 'Mac' : 'Macs'}`}
+                  </span>
+                  <span role="cell">
+                    {nowCents(live ? m.ratePerHour : null)}
+                    <small>/h</small>
                   </span>
                   <span role="cell" className={`mac-demand is-${d.tone}`}>
                     {d.text}
@@ -357,48 +491,61 @@ export function MyMacs({ paused = false }: { paused?: boolean }) {
               );
             })}
           </div>
-          <p className="footnote">
-            Pace is each live Mac’s confirmed pay over its last 5 warm minutes,
-            as everywhere in BloomGauge, split across its models by what each
-            one earned. A Mac on an older BloomGauge that serves more than one
-            model adds no pace here. Demand is the network’s requests per warm
-            Mac for that model now, compared with its usual for this time of day, read on this
-            Mac.
-          </p>
-        </section>
+          {(current.modelCount ?? 0) > current.models.length && (
+            <p className="footnote">
+              The {current.models.length} most served of {current.modelCount}{' '}
+              models.
+            </p>
+          )}
+        </StdCard>
       )}
-      <details className="mac-explainer">
-        <summary>How fleet earnings are counted</summary>
-        <p className="footnote">
-          Inference credits attributed to each Mac only. Account balances and
-          base rewards are excluded to prevent double counting. Missing history
-          stays partial; stale, disconnected or duplicate Macs are excluded from
-          the current total.
-        </p>
-      </details>
+      {current?.table && (
+        <FleetTable
+          counts={current.counts as FleetCounts}
+          chips={current.chips ?? []}
+          models={current.models}
+          page={rows}
+          query={query}
+          onQuery={changeQuery}
+          range={range}
+          live={live}
+          canManage={current.canManage}
+          saving={saving}
+          onRemove={(installation) =>
+            void save({ action: 'remove', installation })
+          }
+        />
+      )}
       <div className="mac-cards">
         {current?.machines.map((mac) => {
           const r = mac.report,
             connected = live && mac.status === 'connected';
-          const state = connected
-            ? r?.switching
-              ? 'Switching model'
-              : r?.ready
-                ? 'Warm & serving'
-                : 'Not ready'
-            : !live && mac.status === 'connected'
-              ? 'Last readings'
-              : statuses[mac.status];
+          // Held on purpose (Pause on battery, Pause now, an add-on): "Paused for power", calm.
+          const by = connected ? pausedBy(mac.status, r) : null;
+          const state = by
+            ? pauseLine(by)
+            : connected
+              ? stateWord(macState(mac.status, r) ?? statuses.connected)
+              : !live && mac.status === 'connected'
+                ? 'Last readings'
+                : mac.status === 'stale' && r?.at != null
+                  ? `Offline ${offlineFor(r.at)}`
+                  : statuses[mac.status];
           const coverage = r
             ? Math.min(
                 100,
                 Math.max(0, (100 * r.coveredSeconds) / r.coverageSeconds),
               )
             : 0;
+          // Green only while it serves (spec §2.7): an Idle Mac is a neutral card and chip; a
+          // problem state's dot is amber.
+          const word = live ? macState(mac.status, r) : null;
+          const serving = connected && word === 'Serving';
+          const problem = word != null && !by && PROBLEM_STATES.includes(word);
           return (
             <article
               key={mac.installation}
-              className={`panel mac-card ${connected && r?.ready ? 'is-ready' : ''}`}
+              className={`panel mac-card ${serving ? 'is-ready' : ''}`}
               aria-label={mac.name}
             >
               <header>
@@ -406,14 +553,15 @@ export function MyMacs({ paused = false }: { paused?: boolean }) {
                 <div>
                   <h2>{mac.name}</h2>
                   <span>
-                    {mac.local ? 'Dashboard host · ' : ''}
+                    {mac.local ? 'This Mac · ' : ''}
                     {r?.chip || 'Apple Silicon'}
                     {r?.memoryGB ? ` · ${r.memoryGB} GB` : ''}
                   </span>
                 </div>
               </header>
               <span
-                className={`mac-status ${connected && r?.ready ? 'is-ready' : ''}`}
+                className={`mac-status ${serving ? 'is-ready' : ''}`}
+                data-tone={problem ? 'attention' : undefined}
               >
                 {state}
               </span>
@@ -440,15 +588,20 @@ export function MyMacs({ paused = false }: { paused?: boolean }) {
                   <strong>{money(r?.knownInferenceUsd ?? null)}</strong>
                 </div>
                 <div>
-                  <span>Live pace · 5 minutes</span>
+                  <span>
+                    Now
+                    {r ? ` · ${macPaceWindow(r.rateWindowSeconds)}` : ''}
+                  </span>
                   <strong>
-                    {money(connected ? (r?.ratePerHour ?? null) : null)}
-                    <small> /hr</small>
+                    {nowCents(connected ? (r?.ratePerHour ?? null) : null)}
+                    <small>/h</small>
                   </strong>
                 </div>
               </div>
-              <details className="mac-details">
-                <summary>Hardware, coverage & freshness</summary>
+              <FoldRow
+                className="mac-details"
+                label="Hardware, coverage & freshness"
+              >
                 <div className="mac-coverage">
                   <div>
                     <span>Settled coverage</span>
@@ -472,16 +625,15 @@ export function MyMacs({ paused = false }: { paused?: boolean }) {
                       <span>
                         GPU{' '}
                         <b>
-                          {connected && r.gpuTempF != null
-                            ? `${Math.round(r.gpuTempF)}°F`
-                            : '—'}
+                          {formatTemperature(
+                            connected
+                              ? temperatureIn(r.gpuTempF, 'F', unit)
+                              : null,
+                            unit,
+                          )}
                         </b>
                       </span>
                     </div>
-                    <p className="footnote">
-                      {macMode(r.optimizer, r.strategy)}
-                      {!r.earningsFresh ? ' · earnings need a fresh sync' : ''}
-                    </p>
                   </>
                 )}
                 {r?.at != null && (
@@ -489,7 +641,7 @@ export function MyMacs({ paused = false }: { paused?: boolean }) {
                     Last reading {new Date(r.at * 1000).toLocaleString()}
                   </p>
                 )}
-              </details>
+              </FoldRow>
               <p className="footnote">
                 {r ? macMode(r.optimizer, r.strategy) : 'Awaiting readings'}
                 {r && !r.earningsFresh ? ' · earnings need a fresh sync' : ''}
@@ -502,8 +654,15 @@ export function MyMacs({ paused = false }: { paused?: boolean }) {
               )}
               {mac.status === 'unreachable' && (
                 <p className="footnote">
-                  Check that this Mac is awake, BloomGauge is running and Tailscale
-                  is connected.
+                  Check that this Mac is awake, BloomGauge is running and
+                  Tailscale is connected.{' '}
+                  <button
+                    type="button"
+                    className="text-link"
+                    onClick={() => void refresh()}
+                  >
+                    Retry
+                  </button>
                 </p>
               )}
               {mac.status === 'duplicate-device' && (
@@ -512,184 +671,190 @@ export function MyMacs({ paused = false }: { paused?: boolean }) {
                   is counted once.
                 </p>
               )}
-              <footer>
-                {mac.local ? (
-                  <button
-                    className="text-link"
-                    onClick={() => navigate('overview')}
-                  >
-                    Open this Mac <ArrowRight size={14} aria-hidden="true" />
-                  </button>
-                ) : mac.status === 'identity-changed' ? (
-                  <span className="footnote">Reconnect before opening</span>
-                ) : (
-                  <a
-                    className="text-link"
-                    href={`${mac.url}/?screen=overview`}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Open {mac.name} <ArrowRight size={14} aria-hidden="true" />
-                  </a>
-                )}
-                {!mac.local && current.canManage && (
-                  <button
-                    className="text-link muted"
-                    disabled={saving}
-                    onClick={() =>
-                      void save({
-                        action: 'remove',
-                        installation: mac.installation,
-                      })
-                    }
-                  >
-                    Remove
-                  </button>
-                )}
-              </footer>
+              {/* This Mac is the app you're in: no link to itself, and no empty footer
+                  (1.62 polish). Another Mac opens in a new tab: ↗. */}
+              {!mac.local && (
+                <footer>
+                  {mac.status === 'identity-changed' ? (
+                    <span className="footnote">Reconnect before opening</span>
+                  ) : (
+                    <a
+                      className="text-link"
+                      href={`${mac.url}/?screen=overview`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Open {mac.name}{' '}
+                      <ArrowUpRight size={14} aria-hidden="true" />
+                    </a>
+                  )}
+                  {current.canManage && (
+                    <button
+                      className="text-link muted"
+                      disabled={saving}
+                      onClick={() =>
+                        void save({
+                          action: 'remove',
+                          installation: mac.installation,
+                        })
+                      }
+                    >
+                      Remove
+                    </button>
+                  )}
+                </footer>
+              )}
             </article>
           );
         })}
       </div>
-      <p className="footnote">
-        Open a specific Mac to use its full charts or controls in a separate
-        dashboard. Connections here are for monitoring; changing one Mac never
-        changes another.
-      </p>
-      {current?.canManage ? (
-        <section className="panel mac-connections">
-          <div className="panel-heading">
-            <div>
-              <div className="eyebrow">PRIVATE CONNECTIONS</div>
-              <h2>Bring your Macs together.</h2>
-            </div>
-            <Plus size={22} />
-          </div>
-          <ol className="mac-setup-steps">
-            <li>
-              <strong>Install BloomGauge on each Mac</strong> and finish its setup.
-              Each Mac keeps running its own optimizer.
-            </li>
-            <li>
-              <strong>Install Tailscale on every Mac</strong>, signed in to the
-              same account.
-            </li>
-            <li>
-              <strong>On the other Mac</strong>, open More → Phone access,
-              choose Enable phone access and copy its private address (it ends
-              in <code>.ts.net:8443</code>).
-            </li>
-            <li>
-              <strong>Here</strong>, give that Mac a name and paste the address.
-              Repeat for each Mac, up to ten.
-            </li>
-          </ol>
-          <p className="footnote">
-            Connections are read-only and private to your Tailscale account.
-            Nothing goes through a BloomGauge server, and it’s free.
-          </p>
-          <form
-            className="mac-rename"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void save({ action: 'rename', name: ownName });
-            }}
-          >
-            <label>
-              Name this dashboard Mac
-              <input
-                value={ownName}
-                placeholder={own?.name || 'This Mac'}
-                maxLength={48}
-                onChange={(e) => setOwnName(e.target.value)}
-                autoComplete="off"
-              />
-            </label>
-            <button
-              className="setup-secondary"
-              disabled={saving || !ownName.trim()}
+      {(current?.table || current?.machines.some((m) => !m.local)) && (
+        <p className="footnote">Open a Mac for its own charts and controls.</p>
+      )}
+      {/* 1.62 polish: one card for more Macs. Add another Mac sends the download link; the
+          Tailscale steps and the forms fold under one Connect a Mac row (spec). */}
+      <StdCard title="More Macs" className="mac-connections">
+        <StdRows>
+          <AddAnotherMacRow />
+          {current?.canManage && (
+            <FindMacs
+              room={current.limit - total}
+              onAdded={() => void refresh()}
+            />
+          )}
+          {current?.canManage && (
+            <FoldRow
+              className="mac-connect"
+              label="Connect a Mac"
+              line={`Show your other Macs here, up to ${current.limit}. Each keeps its own Manager.`}
             >
-              Save name
-            </button>
-          </form>
-          {current.machines.length < current.limit ? (
-            <form
-              className="mac-add-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void save({ action: 'add', name, url });
-              }}
-            >
-              <label>
-                Other Mac’s name
-                <input
-                  value={name}
-                  maxLength={48}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Studio Mac"
-                  autoComplete="off"
-                />
-              </label>
-              <label>
-                Its Phone access address
-                <input
-                  type="url"
-                  value={url}
-                  onChange={(e) => setUrl(e.target.value)}
-                  maxLength={220}
-                  placeholder="Paste the private HTTPS address"
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-              </label>
-              <button
-                className="setup-primary"
-                disabled={saving || !name.trim() || !url.trim()}
+              <ol className="mac-setup-steps">
+                <li>
+                  <strong>Install BloomGauge on each Mac</strong> and finish its
+                  setup.
+                </li>
+                <li>
+                  <strong>Install Tailscale on every Mac</strong>, signed in to
+                  the same account. Being on the same Wi-Fi isn’t enough:
+                  BloomGauge only reaches your other Macs through Tailscale.
+                </li>
+                <li>
+                  <strong>On the other Mac</strong>, open More → Settings →
+                  Phone access, choose Enable phone access and copy its private
+                  address (it ends in <code>.ts.net</code> and its port, such as{' '}
+                  <code>.ts.net:8443</code>).
+                </li>
+                <li>
+                  <strong>Here</strong>, give that Mac a name and paste the
+                  address. Repeat for each Mac.
+                </li>
+              </ol>
+              <p>
+                Connections are read-only and private to your Tailscale account.
+                Nothing goes through a BloomGauge server, and it’s free.
+              </p>
+              <form
+                className="mac-rename"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void save({ action: 'rename', name: ownName });
+                }}
               >
-                {saving ? (
-                  <>
-                    <RefreshCw size={15} />
-                    Checking…
-                  </>
-                ) : (
-                  'Connect Mac'
-                )}
-              </button>
-            </form>
-          ) : (
-            <p>
-              All ten Mac slots are in use. Remove a connection to add another.
-            </p>
+                <label>
+                  Name this dashboard Mac
+                  <input
+                    value={ownName}
+                    placeholder={localName || 'This Mac'}
+                    maxLength={48}
+                    onChange={(e) => setOwnName(e.target.value)}
+                    autoComplete="off"
+                  />
+                </label>
+                <Button
+                  type="submit"
+                  variant="outline"
+                  disabled={saving || !ownName.trim()}
+                >
+                  Save name
+                </Button>
+              </form>
+              {total < current.limit ? (
+                <form
+                  className="mac-add-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void save({ action: 'add', name, url });
+                  }}
+                >
+                  <label>
+                    Other Mac’s name
+                    <input
+                      value={name}
+                      maxLength={48}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="Studio Mac"
+                      autoComplete="off"
+                    />
+                  </label>
+                  <label>
+                    Its Phone access address
+                    <input
+                      type="url"
+                      value={url}
+                      onChange={(e) => setUrl(e.target.value)}
+                      maxLength={220}
+                      placeholder="Paste the private HTTPS address"
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                  </label>
+                  <button
+                    className="setup-primary"
+                    disabled={saving || !name.trim() || !url.trim()}
+                  >
+                    {saving ? (
+                      <>
+                        <RefreshCw size={15} />
+                        Checking…
+                      </>
+                    ) : (
+                      'Connect Mac'
+                    )}
+                  </button>
+                </form>
+              ) : (
+                <p>
+                  All {current.limit} Mac slots are in use. Remove a connection
+                  to add another.
+                </p>
+              )}
+              <StdRows>
+                <NavRow
+                  label="Phone access setup"
+                  line="In Settings, on this Mac."
+                  onClick={() => navigate('settings#phone')}
+                />
+              </StdRows>
+            </FoldRow>
           )}
-          {message && (
-            <p className="notice" role="status">
-              {message}
-            </p>
-          )}
-          {saveError && (
-            <p className="notice" role="alert">
-              {saveError}
-            </p>
-          )}
-          <button className="text-link" onClick={() => navigate('access')}>
-            Open Phone access setup <ArrowRight size={14} aria-hidden="true" />
-          </button>
-        </section>
-      ) : current ? (
-        <div className="notice">
-          Add, rename or remove connections in BloomGauge on the dashboard host Mac.
-          Your phone can monitor the whole group from this page.
-        </div>
-      ) : null}
-      <section className="panel mac-connect-note">
-        <div>
-          <h2>Your Macs, together.</h2>
-          <p>
-            Monitor up to ten Macs with your own Tailscale setup. Each Mac keeps
-            its own optimizer controls.
+        </StdRows>
+        {current && !current.canManage && (
+          <p className="mac-connect-note">
+            Add, rename or remove connections in BloomGauge on the dashboard
+            host Mac. Your phone can monitor the whole group from this page.
           </p>
-        </div>
-      </section>
+        )}
+        {message && (
+          <p className="notice" role="status">
+            {message}
+          </p>
+        )}
+        {saveError && (
+          <p className="notice" role="alert">
+            {saveError}
+          </p>
+        )}
+      </StdCard>
     </section>
   );
 }

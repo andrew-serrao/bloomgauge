@@ -1,6 +1,8 @@
 """Public, read-only network endpoints used by the official Darkbloom console."""
 
 import copy, json, logging, threading, time, urllib.request, urllib.error
+import network_model_requests
+import network_supply_demand
 
 log = logging.getLogger('bloom.network')
 
@@ -26,12 +28,15 @@ class Network:
 
     def start(self):
         threading.Thread(target=self.backfill, daemon=True).start()
+        threading.Thread(target=self.model_requests, daemon=True).start()
         for key, path, interval in [
             ('totals', '/v1/network/totals', 60),
             ('capacity', '/v1/models/capacity', 30),
             ('stats', '/v1/stats', 60),
             ('series', '/v1/network/series?window=30m', 60),
             ('pricing', '/v1/pricing', 900),
+            # Public model names, for a build Darkbloom moved a model to (model_builds.py).
+            ('models', '/v1/models', 900),
         ]:
             threading.Thread(target=self.loop, args=(key, path, interval), daemon=True).start()
 
@@ -45,7 +50,10 @@ class Network:
                     self.state[key] = {
                         'status': 'ok',
                         'updatedAt': time.time(),
-                        'data': d
+                        # The models list goes to its listener only (model_builds): not kept here.
+                        'data': {'count': len(d['data'])}
+                        if key == 'models'
+                        else d
                         if key != 'series'
                         else {
                             'window': d['window'],
@@ -111,6 +119,27 @@ class Network:
                 self.save()
             self.stop.wait(600)
 
+    def model_requests(self):
+        """The per-model files, the last 24 hours every 10 minutes and the 7 and 30 day windows
+        (coarser, for days this Mac was not running) every 6 hours: requests per model
+        (network_model_requests.py) and supply and demand per model (network_supply_demand.py)."""
+        passes = 0
+        while not self.stop.is_set():
+            windows = ['30d', '7d', '24h'] if passes % 36 == 0 else ['24h']
+            passes += 1
+            for window in windows:
+                for name, path, keep in (
+                    ('Model demand', '/v1/network/model-demand', network_model_requests.save),
+                    ('Model supply and demand', '/v1/network/models', network_supply_demand.save),
+                ):
+                    if self.stop.is_set():
+                        return
+                    try:
+                        keep(self.history, self.fetch(path + '?window=' + window))
+                    except Exception as exc:
+                        log.info('%s %s unavailable: %s', name, window, exc)
+            self.stop.wait(600)
+
     def fetch(self, path):
         req = urllib.request.Request(
             'https://api.darkbloom.dev' + path,
@@ -131,6 +160,12 @@ class Network:
             raise ValueError('Invalid totals')
         if path == '/v1/pricing' and not isinstance(data.get('prices'), list):
             raise ValueError('Invalid pricing')
+        if path == '/v1/models' and not isinstance(data.get('data'), list):
+            raise ValueError('Invalid models')
+        if '/model-demand' in path and not isinstance(data.get('models'), list):
+            raise ValueError('Invalid model demand')
+        if '/network/models' in path and not isinstance(data.get('models'), list):
+            raise ValueError('Invalid model supply and demand')
         return data
 
     def save(self, force=False):

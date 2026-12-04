@@ -6,6 +6,7 @@ from model_combinations import selection_key, selection_label
 from model_readiness import session_key
 
 REASONS = {
+    # Demand following (removed in beta 58): older saved alerts still read.
     'paid_upgrade': 'Comparable paid work supports better earnings.',
     'paid_trial': 'Recent earnings fell; testing sustained demand. Higher earnings are not yet proven.',
     'idle_trial': 'The previous model was idle; testing a model with sustained demand.',
@@ -14,44 +15,29 @@ REASONS = {
     'preferred_return': 'Returning to Gemma based on repeated paid history and current demand.',
     'fallback': 'Other trial options did not qualify; trying the supported traffic fallback.',
     'failed_trial': 'The previous trial did not produce enough paid work; trying another model.',
-    'manual': 'Your manual selection is now warm and ready.',
+    'manual': 'Your manual selection is now loaded.',
+    # Seven-day and pair tests (removed in beta 58): older saved alerts still read.
     'scheduled': 'Scheduled model comparison to gather earnings evidence.',
     'recovery': 'Restoring the previous model after a loading problem.',
-    'automatic': 'Automatic selection based on the saved optimizer decision.',
-    'external': 'The new selection is warm and ready. No BloomGauge switch reason was recorded.',
-    'home_return': 'Returning to the home model, the best-paying model on this Mac.',
-    'excursion': 'Network evidence favours this model for now; BloomGauge returns home afterwards.',
+    'automatic': 'Automatic selection based on the saved Manager decision.',
+    'external': 'The new selection is loaded. No BloomGauge switch reason was recorded.',
+    'home_return': 'Returning to the Manager’s model.',
+    'excursion': 'Network evidence favours this model for now; BloomGauge comes back afterwards.',
+    'recommended': 'Moving to the recommended model, expected to pay most on this Mac now.',
 }
 
 
-def switch_reason(request_kind, mode=None, decision=None):
+def switch_reason(request_kind, decision=None):
     decision = decision or {}
     if request_kind == 'manual-recovery' or request_kind == 'restore':
         return 'recovery'
     if request_kind.startswith('manual'):
         return 'manual'
-    if request_kind == 'demand':
-        if decision.get('kind') in ('home', 'excursion'):
-            return 'home_return' if decision['kind'] == 'home' else 'excursion'
-        if decision.get('explorationTrigger') == 'spike_return':
-            return 'trial_return'
-        if decision.get('kind') == 'earnings':
-            return 'paid_upgrade'
-        if (decision.get('preferredReturn') or {}).get('selection') == 'preferred_return':
-            return 'preferred_return'
-        if (decision.get('fallback') or {}).get('selection') == 'fallback':
-            return 'fallback'
-        reason = {
-            'earnings_target': 'paid_trial',
-            'idle': 'idle_trial',
-            'demand_spike': 'spike_trial',
-            'spike_return': 'trial_return',
-            'failed_trial': 'failed_trial',
-        }.get(decision.get('explorationTrigger'))
-        return reason or 'automatic'
-    if mode in ('week', 'combo'):
-        return 'scheduled'
-    return 'paid_upgrade' if mode == 'optimize' else 'automatic'
+    if request_kind == 'demand' and decision.get('kind') in ('home', 'excursion'):
+        return 'home_return' if decision['kind'] == 'home' else 'excursion'
+    if request_kind == 'demand' and decision.get('kind') == 'recommend':
+        return 'recommended'  # the Manager runs Recommended (recommend.KIND)
+    return 'automatic'
 
 
 class SwitchAlerts:

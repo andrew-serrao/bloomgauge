@@ -120,7 +120,7 @@ def artifact(app):
             )
     personal = personal_pattern(SOURCE)
     blocked = re.compile(
-        '(^|/)(auth_token|daemon-state\\.json|remote-access\\.json|community-insights\\.json|web-push\\.json|usage-reporting\\.json|\\.usage-reporting\\.lock|\\.usage-reporting-[^/]+\\.tmp|\\.env|\\.DS_Store)$|\\.(sqlite3?|db|key)(-|$)'
+        '(^|/)(auth_token|daemon-state\\.json|remote-access\\.json|community-insights\\.json|web-push\\.json|usage-reporting\\.json|\\.usage-reporting\\.lock|\\.usage-reporting-[^/]+\\.tmp|outside-alarm\\.json|outside-alarm-endpoint\\.txt|\\.outside-alarm-[^/]+\\.tmp|\\.env|\\.DS_Store)$|\\.(sqlite3?|db|key)(-|$)'
     )
     for p in app.rglob('*'):
         if p.is_symlink():
@@ -143,6 +143,23 @@ def artifact(app):
     }
 
 
+# Guardian's offline notices (code name: outside alarm) check in only here. This file's own
+# literal, so a changed ENDPOINT in guardian_heartbeat.py can't pass its own check (Review A B3).
+ALARM_ENDPOINT = 'https://bloomformac.com/api/alarm/v1'
+
+
+def alarm_endpoint(app):
+    """Guardian's offline notices (code name: outside alarm): the bundled module's ENDPOINT is
+    ALARM_ENDPOINT (compared by value, read with ast), and its development endpoint override is
+    neither enabled nor reachable in the beta (BK Release). Builds without the module pass.
+    release_guard raises (never asserts, so python -O can't skip it)."""
+    try:
+        from guardian_heartbeat import release_guard
+    except ImportError:
+        return {'outsideAlarm': 'not in this build'}
+    return release_guard(app, ALARM_ENDPOINT)
+
+
 def updater_bundle(app):
     info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
     config = json.loads((NATIVE / 'update-public.json').read_text())
@@ -153,7 +170,7 @@ def updater_bundle(app):
     for key in ('SUEnableSystemProfiling', 'SUEnableJavaScript'):
         assert info[key] is False, key + ' must be disabled'
     assert info['SUVerifyUpdateBeforeExtraction'] is True
-    assert info['SUScheduledCheckInterval'] == 21600, 'Beta update checks must use six hours'
+    assert info['SUScheduledCheckInterval'] == 3600, 'Beta update checks must use one hour'
     framework = app / 'Contents/Frameworks/Sparkle.framework'
     assert not (framework / 'XPCServices').exists(), 'Unused sandbox services must not be shipped'
     provenance = json.loads((app / 'Contents/Resources/sparkle-provenance.json').read_text())
@@ -297,6 +314,58 @@ def disk_image_contents(app, dmg):
                 stderr=subprocess.PIPE,
                 timeout=60,
             )
+
+
+def guardian_bundle(app):
+    """Guardian (private for now) is in this build, not silently left out (Review W2-B S2):
+    every guardian_*.py that bundle-resources.txt lists, and its screens in the web bundle,
+    found by marks that survive minification: a selector of the Why not earning? screen
+    (components/dashboard/guardian-why.css) and the Keep this Mac earning card's request
+    (lib/guardian-keep-earning.ts). Only the public tree passes without them: native/PUBLIC_TREE
+    (the public sync writes it) or BLOOM_PUBLIC_TREE=1, as build-app.sh reads it."""
+    resources = app / 'Contents/Resources'
+    public = os.environ.get('BLOOM_PUBLIC_TREE') == '1' or (NATIVE / 'PUBLIC_TREE').exists()
+    if public:
+        return {
+            'guardian': 'not required (public tree)',
+            'guardianModules': len(list(resources.glob('guardian_*.py'))),
+        }
+    listed = sorted(
+        {
+            line.strip()
+            for line in (NATIVE / 'bundle-resources.txt').read_text().splitlines()
+            if line.strip().startswith('guardian_')
+        }
+    )
+    unlisted = [n for n in ('guardian_modes.py', 'guardian_verdict.py') if n not in listed]
+    if unlisted:
+        raise RuntimeError('bundle-resources.txt no longer lists ' + ', '.join(unlisted))
+    only_public = (
+        'Only the public tree (native/PUBLIC_TREE or BLOOM_PUBLIC_TREE=1) builds without it.'
+    )
+    missing = [name for name in listed if not (resources / name).is_file()]
+    if missing:
+        raise RuntimeError('This build lacks Guardian (%s). %s' % (', '.join(missing), only_public))
+    marks = {
+        'the Why not earning? screen': ('*.css', re.compile(r'\.guardian-chain(?![\w-])')),
+        'the Keep this Mac earning card': (
+            '*.js',
+            re.compile(r'action\s*:\s*["\'`]keep-earning["\'`]'),
+        ),
+    }
+    absent = [
+        name
+        for name, (pattern, mark) in marks.items()
+        if not any(
+            p.is_file() and mark.search(p.read_text(errors='replace'))
+            for p in (resources / 'web').rglob(pattern)
+        )
+    ]
+    if absent:
+        raise RuntimeError(
+            'The web bundle lacks Guardian (%s). %s' % (', '.join(absent), only_public)
+        )
+    return {'guardianModules': len(listed), 'guardianScreens': sorted(marks)}
 
 
 class Preview:
@@ -521,6 +590,9 @@ def main(args):
         'javascript-tests',
         [
             node,
+            # Same as package.json "test": without it, imports without a .ts extension fail to resolve.
+            '--import',
+            SOURCE / 'tools/ts-resolve.mjs',
             '--test',
             *sorted(NATIVE.glob('test_*.mjs')),
             *sorted((SOURCE / 'lib').glob('*.test.mjs')),
@@ -546,6 +618,18 @@ def main(args):
         copied = Path(temp) / 'native'
         shutil.copytree(NATIVE, copied, ignore=shutil.ignore_patterns('push_vendor', '__pycache__'))
         shutil.copytree(SOURCE / '.build/portable-runtime/push_vendor', copied / 'push_vendor')
+        # Some Python tests read the web sources they mirror (lib/*.ts), as they do in the repo.
+        shutil.copytree(SOURCE / 'lib', Path(temp) / 'lib')
+        # The brand tests compare public/ icons and check the web header/setup mark and index.html links.
+        shutil.copytree(SOURCE / 'public', Path(temp) / 'public')
+        shutil.copytree(SOURCE / 'components', Path(temp) / 'components')
+        shutil.copytree(SOURCE / 'app', Path(temp) / 'app')
+        shutil.copy2(SOURCE / 'index.html', Path(temp) / 'index.html')
+        # test_guardian_release pins the JS test command against package.json's test script.
+        shutil.copy2(SOURCE / 'package.json', Path(temp) / 'package.json')
+        # The menu bar panel tests read its page and the local Vite config that builds it.
+        shutil.copy2(SOURCE / 'menubar.html', Path(temp) / 'menubar.html')
+        shutil.copy2(SOURCE / 'vite.local.config.ts', Path(temp) / 'vite.local.config.ts')
         checks.command(
             'python-tests',
             [
@@ -562,20 +646,26 @@ def main(args):
                 '-v',
             ],
             cwd=temp,
-            timeout=900,
+            timeout=1800,  # the suite took ~14 min in Oct 2026 and grows; 15 min timed out under load
         )
+        # Does Darkbloom keep earning through ten kinds of injected fault? A fail blocks the release.
+        # The scorecard goes to keeps-earning-gate.log, the numbers to keeps-earning-gate.json.
         checks.command(
-            'optimizer-replay',
+            'keeps-earning-gate',
             [
                 runtime,
+                '-I',
                 '-B',
-                copied / 'replay_optimizer.py',
-                '--output',
-                out / 'optimizer-replay.json',
+                copied / 'keeps_earning_gate.py',
+                '--json',
+                checks.output / 'keeps-earning-gate.json',
             ],
             cwd=temp,
+            timeout=900,  # the 41 runs took ~3 min in Oct 2026 (the first 20 took ~50 s)
         )
     okay = checks.check('artifact-contents', lambda: artifact(app))
+    okay = checks.check('alarm-endpoint', lambda: alarm_endpoint(app)) and okay
+    okay = checks.check('guardian-bundle', lambda: guardian_bundle(app)) and okay
     okay = checks.check('updater-bundle', lambda: updater_bundle(app)) and okay
     okay = (
         checks.command(
@@ -664,7 +754,7 @@ def finish(checks, app, dmg):
         'typescript',
         'javascript-tests',
         'python-tests',
-        'optimizer-replay',
+        'keeps-earning-gate',
         'artifact-contents',
         'bundle-signature',
         'packaged-cryptography',

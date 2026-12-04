@@ -1,0 +1,305 @@
+/* More › Help › Activity log. 1.63 look: the Instrument tokens, one selected state (a raised
+   surface, never green), green only for "serving". Rows are 4 px-grid, type 11/12/14/17. */
+.activity-log > summary {
+  align-items: center;
+}
+.al-summary {
+  display: grid;
+  gap: 2px;
+}
+.al-summary small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-2);
+}
+.al-body {
+  display: grid;
+  gap: 12px;
+}
+.al-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.al-tabs,
+.al-filters {
+  display: flex;
+  gap: 8px;
+}
+/* One row that scrolls, so seven filters never stack into three lines on a phone. */
+.al-filters {
+  overflow-x: auto;
+  padding-bottom: 4px;
+  scrollbar-width: none;
+}
+.al-filters button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.al-tabs button,
+.al-filters button {
+  min-height: var(--target);
+  padding: 4px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+}
+.al-tabs button[aria-pressed='true'],
+.al-filters button[aria-pressed='true'] {
+  background: var(--surface-2);
+  border-color: var(--line-strong);
+  color: var(--text-1);
+}
+.al-filters button span {
+  margin-left: 4px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
+.al-detail {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.al-day h3 {
+  margin: 8px 0 0;
+  padding-bottom: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+.al-day ul,
+.al-hours {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.al-row {
+  display: grid;
+  grid-template-columns: 64px 1fr;
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+  align-items: baseline;
+}
+.al-row time {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.al-row strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--text-1);
+}
+.al-row small {
+  display: block;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+.al-row[data-tone='warn'] strong {
+  color: var(--warn);
+}
+.al-empty,
+.al-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+.al-more {
+  justify-self: start;
+}
+.al-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.al-totals {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+.al-totals div {
+  display: grid;
+  gap: 2px;
+}
+.al-totals strong {
+  font-size: 17px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.al-totals span {
+  font-size: 12px;
+  color: var(--text-2);
+}
+.al-legend {
+  display: flex;
+  gap: 16px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.al-legend span::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 4px;
+  border-radius: 2px;
+  background: var(--zone-fair);
+}
+.al-legend [data-k='serving']::before,
+.al-bar i[data-k='serving'] {
+  background: var(--zone-good);
+}
+.al-legend [data-k='loading']::before,
+.al-bar i[data-k='loading'] {
+  background: var(--warn);
+}
+.al-bar i[data-k='idle'] {
+  background: var(--zone-fair);
+}
+.al-hour {
+  border-top: 1px solid var(--line);
+}
+.al-hour-face {
+  display: grid;
+  grid-template-columns: 56px 1fr 64px;
+  grid-template-areas:
+    'time bar pay'
+    '. sub sub';
+  gap: 4px 12px;
+  align-items: center;
+  width: 100%;
+  padding: 8px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+button.al-hour-face {
+  cursor: pointer;
+}
+.al-hour[data-known='false'] {
+  opacity: 0.6;
+}
+.al-hour-time {
+  grid-area: time;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.al-bar {
+  grid-area: bar;
+  display: flex;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--surface-2);
+}
+.al-bar i {
+  display: block;
+  height: 100%;
+}
+.al-hour-pay {
+  grid-area: pay;
+  text-align: right;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.al-hour-sub {
+  grid-area: sub;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.al-hour-detail {
+  display: grid;
+  gap: 12px;
+  padding: 4px 0 12px 68px;
+  overflow-x: auto;
+}
+.al-hour-detail table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.al-hour-detail th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--text-3);
+}
+.al-hour-detail th,
+.al-hour-detail td {
+  padding: 4px 12px 4px 0;
+  white-space: nowrap;
+}
+.al-hour-detail dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+  margin: 0;
+}
+.al-hour-detail dl div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+.al-hour-detail dt {
+  color: var(--text-2);
+}
+.al-hour-detail dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 680px) {
+  .al-row {
+    grid-template-columns: 56px 1fr;
+    gap: 8px;
+  }
+  .al-hour-detail {
+    padding-left: 0;
+  }
+  .al-hour-detail dl {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* The card's outline buttons (Show earlier, Show 7 days, Export CSV). */
+.al-more,
+.al-foot .action {
+  min-height: var(--target);
+  padding: 4px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-1);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.al-more:disabled,
+.al-foot .action:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

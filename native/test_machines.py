@@ -1,6 +1,7 @@
 import copy
 import json
 from pathlib import Path
+import re
 import tempfile
 import time
 import unittest
@@ -8,7 +9,15 @@ from unittest.mock import patch
 import urllib.error
 
 from collector import Collector
-from machines import Machines, NoRedirect, fetch_summary, local_summary, origin, validate_summary
+from machines import (
+    LIMIT,
+    Machines,
+    NoRedirect,
+    fetch_summary,
+    local_summary,
+    origin,
+    validate_summary,
+)
 import test_remote
 
 
@@ -135,10 +144,29 @@ class MachineTests(unittest.TestCase):
         self.assertEqual(
             origin('https://studio.test.ts.net:8443/'), 'https://studio.test.ts.net:8443'
         )
+        # Phone access's other ports (remote.allowed_port); no port is HTTPS's 443.
+        for value, expected in (
+            ('https://studio.test.ts.net', 'https://studio.test.ts.net:443'),
+            ('https://studio.test.ts.net:443/', 'https://studio.test.ts.net:443'),
+            (' https://Studio.Test.ts.net:10000 ', 'https://studio.test.ts.net:10000'),
+            ('https://studio.test.ts.net:12345', 'https://studio.test.ts.net:12345'),
+            ('https://studio.test.ts.net:1024', 'https://studio.test.ts.net:1024'),
+            ('https://studio.test.ts.net:65535', 'https://studio.test.ts.net:65535'),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(origin(value), expected)
+                self.assertEqual(origin(expected), expected)
         for value in (
             'http://studio.test.ts.net:8443',
-            'https://studio.test.ts.net',
-            'https://studio.test.ts.net:443',
+            'https://studio.test.ts.net:80',
+            'https://studio.test.ts.net:22',
+            'https://studio.test.ts.net:1023',
+            'https://studio.test.ts.net:5252',
+            'https://studio.test.ts.net:0',
+            'https://studio.test.ts.net:65536',
+            'https://studio.test.ts.net:08443',
+            'https://studio.test.ts.net:',
+            'https://studio.test.ts.net:port',
             'https://studio.test.ts.net:8443/api',
             'https://user@studio.test.ts.net:8443',
             'https://studio.test.ts.net:8443?key=x',
@@ -240,6 +268,275 @@ class MachineTests(unittest.TestCase):
         self.assertLessEqual(len(r['models']), 4)
         self.assertIn(r['optimizer'], ('observe', 'demand', 'week', 'optimize', 'combo'))
 
+    def test_recent_paid_jobs_count_this_macs_paid_credits_in_the_last_ten_minutes(self):
+        # setUp: one paid gemma job 200 s ago on this Mac; base reward, another Mac's provider
+        # and another account never count.
+        self.assertEqual(local_summary(self.c, 24, self.now)['recentPaidJobs'], 1)
+        self.c.history.db.executemany(
+            'INSERT INTO opt_credits VALUES(?,?,?,?,?,?,?)',
+            [
+                ('private-account', 20, 'provider-one', self.now - 599, 'gemma', 1000, 10),
+                ('private-account', 21, 'provider-one', self.now - 601, 'gemma', 1000, 10),
+                ('private-account', 22, 'provider-one', self.now - 30, 'gemma', -5000, 0),
+            ],
+        )  # inside the 10 minutes, just outside, a refund
+        r = local_summary(self.c, 24, self.now)
+        self.assertEqual(r['recentPaidJobs'], 2)
+        self.assertEqual(validate_summary(r, 24)['recentPaidJobs'], 2)
+        # A stale earnings feed or an unmatched Mac: unknown, never 0.
+        self.c.snapshot['earnings']['status'] = 'stale'
+        self.assertIsNone(local_summary(self.c, 24, self.now)['recentPaidJobs'])
+        self.c.snapshot['earnings']['status'] = 'ok'
+        self.c.optimizer.live['device'] = 'unknown'
+        self.assertIsNone(local_summary(self.c, 24, self.now)['recentPaidJobs'])
+
+    def test_new_fields_validated_and_older_peers_read_as_unknown(self):
+        r = self.report()
+        for change in (
+            {'recentPaidJobs': -1},
+            {'recentPaidJobs': 1.5},
+            {'recentPaidJobs': True},
+            {'recentPaidJobs': '3'},
+            {'recentPaidJobs': 100001},
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                validate_summary({**r, **change}, 24)
+        # A reason this build doesn't know (a later build's) reads as none, not a broken Mac.
+        self.assertIsNone(validate_summary({**r, 'reason': 'brand-new'}, 24)['reason'])
+        self.assertEqual(validate_summary({**r, 'reason': 'by-you'}, 24)['reason'], 'by-you')
+        old = {k: v for k, v in r.items() if k not in ('recentPaidJobs', 'reason')}
+        checked = validate_summary(old, 24)
+        self.assertIsNone(checked['recentPaidJobs'])
+        self.assertIsNone(checked['reason'])
+
+    def test_a_pause_on_purpose_says_who_holds_darkbloom_and_keeps_the_reason_by_you(self):
+        class Guardian:
+            def __init__(self, result):
+                self.result = result
+
+            def latest(self, now=None):
+                return self.result
+
+        def summary(verdict):
+            result = {'at': self.now, 'verdict': verdict, 'darkRuns': []}
+            with patch.object(self.c, 'guardian_verdict', Guardian(result)):
+                return local_summary(self.c, 24, self.now)
+
+        # Every build reads these as Stopped · by you; one that knows `pause` words them (Andrew,
+        # Oct 27: "Paused for power") and doesn't count the Mac among those that need a look.
+        for why, by in (
+            ('guardian_paused_battery', 'battery'),
+            ('guardian_paused_user', 'user'),
+            ('guardian_paused_addon', 'addon'),
+        ):
+            r = summary({'code': 'paused', 'reasons': [why]})
+            self.assertEqual((r['reason'], r['pause']), ('by-you', by), why)
+            checked = validate_summary(r, 24)
+            self.assertEqual((checked['reason'], checked['pause']), ('by-you', by), why)
+        # Context reasons beside it don't hide it.
+        r = summary({'code': 'paused', 'reasons': ['model_not_loaded', 'guardian_paused_battery']})
+        self.assertEqual(r['pause'], 'battery')
+        # Your own Stop, Darkbloom's schedule, an update and anything that is not a 'paused'
+        # verdict say no pause; neither does a verdict that names one without being 'paused'.
+        for verdict in (
+            {'code': 'paused', 'reasons': ['user_stopped']},
+            {'code': 'paused', 'reasons': ['guardian_scope_stopped']},
+            {'code': 'paused', 'reasons': []},
+            {'code': 'paused', 'reasons': 'guardian_paused_battery'},
+            {'code': 'paused', 'reasons': [['guardian_paused_battery'], None, 3]},
+            {'code': 'earning', 'reasons': ['guardian_paused_battery']},
+            {'code': 'offline', 'reasons': ['guardian_paused_user']},
+            {'code': 'unknown', 'reasons': ['darkbloom_updating']},
+        ):
+            self.assertIsNone(summary(verdict)['pause'], verdict)
+        # No Guardian (the public build) and no verdict yet: none, and no error.
+        self.assertIsNone(local_summary(self.c, 24, self.now)['pause'])
+        with patch.object(self.c, 'guardian_verdict', Guardian(None)):
+            self.assertIsNone(local_summary(self.c, 24, self.now)['pause'])
+        # While BloomGauge switches models there is no reason to give, and so no pause.
+        self.c.optimizer.state['pending'] = {'model': 'x'}
+        r = summary({'code': 'paused', 'reasons': ['guardian_paused_battery']})
+        self.assertIsNone(r['pause'])
+        self.c.optimizer.state.pop('pending')
+        # A Mac whose snapshot is stale reads nothing from the verdict.
+        self.c.snapshot['at'] = self.now - 60
+        r = summary({'code': 'paused', 'reasons': ['guardian_paused_battery']})
+        self.assertEqual((r['reason'], r['pause']), (None, None))
+
+    def test_a_peers_pause_is_read_only_when_this_build_knows_it(self):
+        r = self.report(reason='by-you')
+        # What an older Mac sends: no key at all.
+        old = {k: v for k, v in r.items() if k != 'pause'}
+        self.assertIsNone(validate_summary(old, 24)['pause'])
+        for given, read in (
+            ('battery', 'battery'),
+            ('user', 'user'),
+            ('addon', 'addon'),
+            (None, None),
+            ('a later build', None),  # read as none rather than refuse the Mac
+            ('Battery', None),
+            (3, None),
+            (True, None),
+            ({'by': 'battery'}, None),
+            (['battery'], None),
+        ):
+            self.assertEqual(
+                validate_summary({**r, 'pause': given}, 24)['pause'], read, repr(given)
+            )
+        # Nothing else changes with it: the reason stays what the Mac sent.
+        self.assertEqual(validate_summary({**r, 'pause': 'battery'}, 24)['reason'], 'by-you')
+
+    def test_reason_codes_from_guardians_verdict_and_the_load_error(self):
+        class Guardian:
+            def __init__(self, result):
+                self.result = result
+
+            def latest(self, now=None):
+                return self.result
+
+        def reason(verdict=None, runs=()):
+            result = {'at': self.now, 'verdict': verdict, 'darkRuns': list(runs)}
+            with patch.object(self.c, 'guardian_verdict', Guardian(result if verdict else None)):
+                return local_summary(self.c, 24, self.now)['reason']
+
+        # No paid job in the last 10 minutes (setUp's one, 200 s ago, goes): reasons apply.
+        self.c.history.db.execute("DELETE FROM opt_credits WHERE id=1")
+        self.assertEqual(local_summary(self.c, 24, self.now)['recentPaidJobs'], 0)
+        self.assertIsNone(reason())
+        self.assertIsNone(reason({'code': 'earning', 'reasons': []}))
+        self.assertEqual(reason({'code': 'paused', 'reasons': ['user_stopped']}), 'by-you')
+        self.assertEqual(
+            reason({'code': 'unknown', 'reasons': ['darkbloom_updating']}), 'update'
+        )
+        self.assertEqual(reason({'code': 'offline', 'reasons': []}), 'not-running')
+        self.assertEqual(reason({'code': 'not_eligible', 'reasons': []}), 'not-counted')
+        bloomgauge = [{'ongoing': True, 'cause': 'bloomgauge'}]
+        self.assertEqual(reason({'code': 'offline', 'reasons': []}, bloomgauge), 'by-bloomgauge')
+        # A finished run explains nothing now.
+        self.assertEqual(
+            reason({'code': 'offline', 'reasons': []}, [{'ongoing': False, 'cause': 'bloomgauge'}]),
+            'not-running',
+        )
+        self.assertEqual(
+            reason({'code': 'unknown', 'reasons': ['network_outage']}), 'darkbloom-side'
+        )
+        routed = {'code': 'base_only', 'reasons': ['demand_held'], 'quiet': {'normal': False}}
+        self.assertEqual(reason(routed), 'not-routed')
+        # The model's normal quiet (long requests) is no problem; nor is a quiet network.
+        self.assertIsNone(reason({**routed, 'quiet': {'normal': True}}))
+        self.assertIsNone(reason({'code': 'base_only', 'reasons': ['demand_fell']}))
+        # While BloomGauge switches models there is no reason to give.
+        self.c.optimizer.state['pending'] = {'model': 'x'}
+        self.assertIsNone(reason({'code': 'paused', 'reasons': ['user_stopped']}))
+        self.c.optimizer.state.pop('pending')
+        stopped = {'code': 'paused', 'reasons': ['user_stopped']}
+        offline = {'code': 'offline', 'reasons': []}
+        outage = {'code': 'unknown', 'reasons': ['network_outage']}
+        uncounted = {'code': 'not_eligible', 'reasons': []}
+        # Unknown jobs (a stale credit feed): "not routed", "not counted" and "Darkbloom side" need
+        # a count to back them (a paid Mac is earning, whatever the network says); the hard states
+        # still say why (Guardian > the pace).
+        self.c.snapshot['earnings']['status'] = 'stale'
+        self.assertIsNone(local_summary(self.c, 24, self.now)['recentPaidJobs'])
+        self.assertIsNone(reason(routed))
+        self.assertIsNone(reason(uncounted))
+        self.assertIsNone(reason(outage))
+        self.assertEqual(reason(stopped), 'by-you')
+        self.assertEqual(reason(offline), 'not-running')
+        self.c.snapshot['earnings']['status'] = 'ok'
+        # A paid job 3 minutes ago (BK Main, Oct 6): a hard state still wins, so stopped by you
+        # right after it says so; only Guardian's soft verdicts give way to paid jobs.
+        self.c.history.db.execute(
+            'INSERT INTO opt_credits VALUES(?,?,?,?,?,?,?)',
+            ('private-account', 30, 'provider-one', self.now - 180, 'gemma', 1000, 10),
+        )
+        self.assertEqual(local_summary(self.c, 24, self.now)['recentPaidJobs'], 1)
+        self.assertEqual(reason(stopped), 'by-you')
+        self.assertEqual(reason(offline), 'not-running')
+        self.assertEqual(reason(offline, bloomgauge), 'by-bloomgauge')
+        for verdict in (routed, uncounted, outage):
+            with self.subTest(verdict=verdict['code']):
+                self.assertIsNone(reason(verdict))
+        self.c.history.db.execute('DELETE FROM opt_credits WHERE id=30')
+        # Darkbloom's last load of the selected model failed (and nothing loaded since).
+        self.c.snapshot['provider']['tracking']['counting'] = False
+        self.c.optimizer.raw = {
+            'advertised_models': ['gemma'],
+            'warm_models': [],
+            'started_at': self.now - 300,
+            'written_at': self.now,
+            'last_model_load_error': {'model': 'gemma', 'at': self.now - 60, 'message': 'x'},
+        }
+        self.assertEqual(reason(), 'load-failed')
+        self.assertEqual(reason({'code': 'not_eligible', 'reasons': []}), 'load-failed')
+        # An error from before this session's start is old news.
+        self.c.optimizer.raw['started_at'] = self.now - 30
+        self.assertIsNone(reason())
+        # A reason passes through My Macs from a peer's summary.
+        self.c.machines.fetcher = lambda u, h: self.report(h, reason='not-routed', recentPaidJobs=0)
+        self.connect()
+        peer = self.settled()['machines'][1]['report']
+        self.assertEqual((peer['reason'], peer['recentPaidJobs']), ('not-routed', 0))
+
+    def test_fleet_names_its_models_from_this_macs_catalog(self):
+        # The phone painted a peer's model from its id ("Qwen3.5 9B") while the board used the
+        # catalog's name (Oct 6): /api/machines carries the catalog names for every model shown.
+        self.c.optimizer.catalog = [
+            {'id': 'gemma', 'display_name': 'Gemma 4 26B'},
+            {'id': 'qwen3.5-35b-a3b', 'display_name': 'Qwen 3.5 35B A3B'},
+            {'id': 'unlisted', 'display_name': 'Not on any Mac'},
+            {'id': 'nameless'},
+            {'id': 'raw-id', 'display_name': 'raw-id'},
+            'not a row',
+        ]
+        self.assertEqual(self.settled()['names'], {'gemma': 'Gemma 4 26B'})
+        self.c.machines.fetcher = lambda u, h: self.report(
+            h, models=['qwen3.5-35b-a3b', 'nameless', 'raw-id'], modelCount=3
+        )
+        self.connect()
+        self.assertEqual(
+            self.settled()['names'],
+            {'gemma': 'Gemma 4 26B', 'qwen3.5-35b-a3b': 'Qwen 3.5 35B A3B'},
+        )
+        # No catalog yet: no names, and the page names models from their ids.
+        self.c.optimizer.catalog = []
+        self.assertEqual(self.settled()['names'], {})
+
+    def test_live_pace_is_the_30_minute_window_with_5_from_an_older_mac(self):
+        # This build's pulse has the steady 30-minute window: the pace and its split use it.
+        self.c.snapshot['pulse']['windows']['1800'] = {
+            'ratePerHour': 0.12, 'start': self.now - 1800, 'end': self.now,
+        }  # fmt: skip
+        self.c.history.db.execute(
+            'INSERT INTO opt_credits VALUES(?,?,?,?,?,?,?)',
+            ('private-account', 9, 'provider-one', self.now - 1000, 'm01', 300000, 100),
+        )  # outside the 5 minutes, inside the 30
+        self.c.snapshot['pulse']['models'] = ['gemma', 'm01']
+        r = local_summary(self.c, 24, self.now)
+        self.assertEqual((r['ratePerHour'], r['rateWindowSeconds']), (0.12, 1800))
+        self.assertEqual([x['model'] for x in r['modelRates']], ['m01', 'gemma'])
+        self.assertAlmostEqual(r['modelRates'][0]['ratePerHour'], 0.12 * 3 / 4)
+        self.assertEqual(validate_summary(r, 24)['rateWindowSeconds'], 1800)
+        # A peer on an older BloomGauge sends no window: its pace was over 5 minutes.
+        old = self.report(ratePerHour=0.2)
+        del old['rateWindowSeconds']
+        self.assertEqual(validate_summary(old, 24)['rateWindowSeconds'], 300)
+        self.c.machines.fetcher = lambda u, h: old
+        self.connect()
+        fleet = self.settled()
+        self.assertAlmostEqual(fleet['ratePerHour'], 0.32)
+        self.assertEqual(fleet['rateWindows'], [300, 1800])
+        self.assertEqual(
+            [m['report']['rateWindowSeconds'] for m in fleet['machines']], [1800, 300]
+        )
+        # An older pulse (no 30-minute window) still reads its 5 minutes, and says so.
+        del self.c.snapshot['pulse']['windows']['1800']
+        r = local_summary(self.c, 24, self.now)
+        self.assertEqual((r['ratePerHour'], r['rateWindowSeconds']), (0.15, 300))
+        for odd in ('1800', 1800.0, True, 0, 10**6):
+            with self.subTest(odd=odd), self.assertRaises(ValueError):
+                validate_summary({**r, 'rateWindowSeconds': odd}, 24)
+
     def test_older_peer_summary_still_reads_and_its_pair_is_not_split_evenly(self):
         r = self.report(models=['a', 'b'], ratePerHour=0.2)
         for key in ('modelCount', 'modelRates', 'strategy'):
@@ -268,16 +565,44 @@ class MachineTests(unittest.TestCase):
             self.connect(url='https://self.test.ts.net:8443')
         self.assertEqual(len(self.c.machines.peers), 1)
 
-    def test_ten_mac_limit_and_removal_never_changes_optimizer(self):
-        self.c.optimizer.state['mode'] = 'demand'
-        self.c.machines.fetcher = lambda u, h: self.report(h, installation=u.split('//')[1][0] * 32)
-        for i in range(1, 10):
-            self.connect(str(i), f'https://{i}.test.ts.net:8443')
-        with self.assertRaises(ValueError):
-            self.connect('Tenth remote', 'https://a.test.ts.net:8443')
+    def test_a_mac_on_another_phone_port_pairs_reads_and_reloads_on_that_port(self):
+        asked = []
+        self.c.machines.fetcher = lambda url, h: asked.append(url) or self.report(h)
+        self.connect(url='https://studio.test.ts.net')  # 443 without a port
+        self.assertEqual(self.c.machines.peers[0]['url'], 'https://studio.test.ts.net:443')
+        self.assertEqual(asked, ['https://studio.test.ts.net:443'])
         self.c.machines.action({'action': 'remove', 'installation': '1' * 32})
-        self.assertEqual(len(self.c.machines.peers), 8)
+        self.connect(url='https://studio.test.ts.net:10000/')
+        self.assertEqual(self.c.machines.peers[0]['url'], 'https://studio.test.ts.net:10000')
+        loaded = Machines(self.c, clock=lambda: self.now)
+        self.assertEqual(loaded.peers, self.c.machines.peers)
+        loaded.close()
+        for url in ('https://other.test.ts.net:80', 'https://other.test.ts.net:5252'):
+            with self.assertRaises(ValueError):
+                self.connect('Other', url)
+
+    def test_mac_limit_and_removal_never_changes_optimizer(self):
+        self.c.optimizer.state['mode'] = 'demand'
+        self.c.machines.fetcher = lambda u, h: self.report(
+            h, installation=f'{int(u.split("//")[1].split(".")[0]):032x}'
+        )
+        for i in range(1, LIMIT):
+            self.connect(str(i), f'https://{i}.test.ts.net:8443')
+        self.assertEqual(len(self.c.machines.peers), LIMIT - 1)
+        with self.assertRaisesRegex(ValueError, f'up to {LIMIT} Macs'):
+            self.connect('One too many', f'https://{LIMIT}.test.ts.net:8443')
+        self.c.machines.action({'action': 'remove', 'installation': f'{1:032x}'})
+        self.assertEqual(len(self.c.machines.peers), LIMIT - 2)
         self.assertEqual(self.c.optimizer.state['mode'], 'demand')
+
+    def test_the_page_accepts_the_limit_the_backend_sends(self):
+        # components/dashboard/my-macs.tsx throws away a reply whose `limit` is outside its range.
+        root = Path(__file__).resolve().parent.parent
+        page = (root / 'components/dashboard/my-macs.tsx').read_text()
+        found = re.search(r'd\.limit >= (\d+) &&\s+d\.limit <= (\d+) &&', page)
+        self.assertIsNotNone(found, 'the page no longer checks `limit` the way this test reads it')
+        self.assertTrue(int(found.group(1)) <= LIMIT <= int(found.group(2)))
+        self.assertEqual(self.c.machines.snapshot()['limit'], LIMIT)
 
     def test_connected_total_and_duplicate_physical_device(self):
         self.c.machines.fetcher = lambda u, h: self.report(h)

@@ -7,6 +7,8 @@ export type DailyEarning = {
   usd: number;
   inferenceUsd: number;
   baseUsd: number;
+  /** Sandbox jobs and other pay no model earned (absent from older Macs). */
+  otherUsd?: number;
   covered: boolean;
   status: 'complete' | 'today' | 'partial' | 'settling' | 'unknown';
 };
@@ -24,10 +26,15 @@ export type DailyEarnings = {
   usd: number;
   inferenceUsd: number;
   baseUsd: number;
+  otherUsd?: number;
   completeDays: number;
   averageDayUsd: number | null;
   scope: string;
 };
+/** A failed earnings-daily request, with its HTTP status so a screenshot tells a phone
+ * lockout (403) from a failed read on the Mac (503) or Tailscale losing the Mac (502). */
+export const dailyRefreshError = (status: number, retrying = true) =>
+  `Daily earnings could not be refreshed (HTTP ${status}).${retrying ? ' Retrying.' : ''}`;
 export function validDailyEarnings(v: unknown): v is DailyEarnings {
   if (!v || typeof v !== 'object') return false;
   const d = v as DailyEarnings;
@@ -135,6 +142,32 @@ export function earningsTone(
   if (daily >= tiers.steady) return 'steady';
   return 'quiet';
 }
+/** The first day of this Mac's recorded history. BloomGauge starts partway through a day, so
+ * the server never calls that day complete ('unknown'): it stays out of the scale and the
+ * colours for good. People read it as a part day, not as time BloomGauge was off. */
+export function isPartDay(
+  day: Pick<DailyEarning, 'at' | 'end' | 'status'>,
+  historyStart: number | null | undefined,
+): boolean {
+  return (
+    day.status === 'unknown' &&
+    typeof historyStart === 'number' &&
+    Number.isFinite(historyStart) &&
+    day.at <= historyStart &&
+    historyStart < day.end
+  );
+}
+export const PART_DAY_LABEL = 'Day 1, part day';
+/** Whole days until the day colours start: the complete days still missing, plus today when
+ * today is the part day (it never completes, so day 9 is the first day with colours). 0 when
+ * seven complete days already exist (a Mac whose days all earned the same has no scale). */
+export function coloursIn(completeDays: number, partDayToday: boolean): number {
+  const done = Number.isFinite(completeDays) ? completeDays : 0;
+  const missing = TIER_MIN_DAYS - done;
+  return missing > 0 ? missing + (partDayToday ? 1 : 0) : 0;
+}
+export const coloursInText = (days: number) =>
+  `Colours in ${days} ${days === 1 ? 'day' : 'days'}`;
 export const earningsToneLabel: Record<EarningsTone, string> = {
   quiet: 'Quiet',
   steady: 'Steady',

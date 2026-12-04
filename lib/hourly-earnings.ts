@@ -5,6 +5,11 @@ import {
   UNATTRIBUTED,
   type TrackedEarningsHour,
 } from './model-earnings';
+import {
+  earningsCoverage,
+  missingCoverage,
+  type CoverageGap,
+} from './earnings-coverage';
 import type { NetworkContributions } from './network-contributions';
 
 export type HourlyMetric = ReturnType<typeof earningsMetrics>[number];
@@ -57,6 +62,42 @@ export function withHourProjection(
   return rows;
 }
 
+/**
+ * The hour's total for an hourly dollar bar's hover title: "$0.37 Actual" for a finished
+ * hour, "$0.52 Est." for the current one (its confirmed amount plus the estimated rest: the
+ * dashed bar, and the "hour end ≈" figure beside the bars). Nothing when the hour has no
+ * figure, or is still running with no estimate: a part-hour total is not "Actual".
+ */
+function hourTotalNote(
+  row:
+    | { at?: number; usd?: unknown; projected?: unknown; rateComplete?: unknown }
+    | null
+    | undefined,
+  now: number,
+  fmt: (n: number) => string,
+): string {
+  const usd = row?.usd;
+  if (typeof usd !== 'number' || !Number.isFinite(usd)) return '';
+  const rest = row?.projected;
+  if (typeof rest === 'number' && Number.isFinite(rest))
+    return `${fmt(usd + rest)} Est.`;
+  // A coverage gap (app launched or closed mid-hour) leaves a part-hour: never "Actual".
+  if (row?.rateComplete === false) return '';
+  return typeof row?.at === 'number' && row.at + 3600 <= now
+    ? `${fmt(usd)} Actual`
+    : '';
+}
+/** An hourly dollar bar's hover title: its time, then "(total Actual|Est.)" when there is one. */
+export function hourTooltipTitle(
+  time: string,
+  row: Parameters<typeof hourTotalNote>[0],
+  now: number,
+  fmt: (n: number) => string,
+): string {
+  const note = hourTotalNote(row, now, fmt);
+  return note ? `${time} (${note})` : time;
+}
+
 export const overviewHourlyKey = 'bloom.overview-hourly.v1';
 /** The Pulse's $/h bars: how far back, and "earned in the last …" over the same
  * span. 1 h and 3 h draw 5-minute bars (see shortEarningsBars); the rest clock hours. */
@@ -81,7 +122,7 @@ type MonitorHours = {
   observedAt?: number;
   updatedAt: number | null;
   coverageStartedAt: number | null;
-  coverageIntervals?: { start: number; end: number }[];
+  coverageIntervals?: CoverageGap[];
   gaps: number;
 };
 
@@ -133,6 +174,8 @@ export function overviewHourlyBars(
     domain: [firstAt - 1800, lastAt + 1800] as [number, number],
     axisMaximum,
     total: hours.reduce((sum, h) => sum + h.usd, 0),
+    /** Time in the window with no record: the total is "at least" when `partial`. */
+    coverage: earningsCoverage({ start, end: at }, monitor?.coverageIntervals),
     current: current
       ? {
           at: current.at,
@@ -314,6 +357,7 @@ export function shortEarningsBars(
       projected: null as number | null,
     };
   });
+  const blanks = rows.filter((r) => !r.known && !r.inProgress).length;
   const axisMaximum = rows.reduce((maximum, row) => {
     const amounts = Object.values(row.byModel).filter(
       (v): v is number => typeof v === 'number' && Number.isFinite(v),
@@ -339,7 +383,9 @@ export function shortEarningsBars(
     /** Base rewards are in the bars (the report carried them). */
     baseRewards: !!base,
     /** Finished 5-minute buckets left blank (not fully recorded; not counted). */
-    blanks: rows.filter((r) => !r.known && !r.inProgress).length,
+    blanks,
+    /** What the blanks leave out of `total`: "at least" when `partial`. */
+    coverage: missingCoverage(blanks * BUCKET),
   };
 }
 

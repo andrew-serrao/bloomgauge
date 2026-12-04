@@ -13,6 +13,7 @@ import {
   type Range,
 } from './shared';
 import { modelColor } from '@/lib/model-earnings';
+import { countingText } from '@/lib/glossary';
 
 type Pricing = {
   inputUSDPerMillion: number | null;
@@ -73,9 +74,10 @@ const metrics = {
     label: 'Mean request sizes',
     unit: 'tokens / request',
     precision: 0,
+    // Sizes are neither pay nor typical: info blue and neutral (polish 1.62).
     series: [
-      { key: 'meanPrompt', label: 'Prompt', color: 'var(--c-b49cff)' },
-      { key: 'meanOutput', label: 'Output', color: 'var(--c-82efb5)' },
+      { key: 'meanPrompt', label: 'Prompt', color: 'var(--c-91bcff)' },
+      { key: 'meanOutput', label: 'Output', color: 'var(--muted-foreground)' },
     ],
   },
   job: {
@@ -90,26 +92,28 @@ const metrics = {
       },
     ],
   },
+  // Two different numbers, two names (UI review, Oct 6): all tokens, input and output, and
+  // output tokens only. Neither is the Price (Darkbloom's list price, in / out).
   tokens: {
-    label: 'Earnings per million tokens',
-    unit: 'USD / 1M total tokens',
+    label: 'Earned per 1M tokens (in + out)',
+    unit: '$ per 1M tokens (in + out)',
     precision: 3,
     series: [
       {
         key: 'usdPerMillionTokens',
-        label: 'Blended earnings / 1M tokens',
+        label: 'Earned per 1M tokens (in + out)',
         color: 'var(--c-91bcff)',
       },
     ],
   },
   output: {
-    label: 'Earnings per million output tokens',
-    unit: 'USD / 1M output tokens',
+    label: 'Earned per 1M output tokens',
+    unit: '$ per 1M output tokens',
     precision: 3,
     series: [
       {
         key: 'usdPerMillionOutput',
-        label: 'Job earnings / 1M output tokens',
+        label: 'Earned per 1M output tokens',
         color: 'var(--c-f3c57e)',
       },
     ],
@@ -127,9 +131,12 @@ const stamp = (at: number | null) =>
 export function WorkloadPanel({
   paused,
   enabled = true,
+  bare = false,
 }: {
   paused: boolean;
   enabled?: boolean;
+  /** In a fold that names it (Analysis › Activity): no title or pill of its own. */
+  bare?: boolean;
 }) {
   const [range, setRange] = useState<Range>({ preset: '24h' });
   const [model, setModel] = useState('');
@@ -194,19 +201,20 @@ export function WorkloadPanel({
   const peak = Math.max(1, ...(distribution?.bins.map((b) => b.count) ?? []));
   return (
     <section className="panel workload-panel" aria-label="Workload trends">
-      <div className="panel-heading">
-        <div>
-          <div className="eyebrow">WORKLOAD / THIS MAC</div>
-          <h2>What kind of work pays?</h2>
+      {!bare && (
+        <div className="panel-heading">
+          <div>
+            <h2>Workload</h2>
+          </div>
+          <span className={`status-pill${error ? ' warn' : ''}`}>
+            {error
+              ? 'Saved / unavailable'
+              : paused
+                ? 'View paused'
+                : 'Saved + incoming credits'}
+          </span>
         </div>
-        <span className={`status-pill ${error ? 'warn' : 'good'}`}>
-          {error
-            ? 'Saved / unavailable'
-            : paused
-              ? 'View paused'
-              : 'Saved + incoming credits'}
-        </span>
-      </div>
+      )}
       <div className="chart-toolbar">
         <Choice
           label="Workload model"
@@ -242,8 +250,13 @@ export function WorkloadPanel({
       )}
       <p className="footnote">
         {data?.scope ?? 'Loading verified workload history…'}
-        {data ? ` · ${num(t?.warmHours, 1)} warm hours observed` : ''}
+        {data ? ` · ${num(t?.warmHours, 1)} hours serving observed` : ''}
       </p>
+      {data && !t?.requests ? (
+        // Nothing to break down yet: one line, not tiles of dashes, an empty chart and rules.
+        <p className="muted">No credited requests in this period yet.</p>
+      ) : (
+        <>
       <div className="workload-stats">
         <div>
           <span>Credited requests</span>
@@ -261,7 +274,7 @@ export function WorkloadPanel({
           <small>tokens · {num(t?.outputSamples)} measured jobs</small>
         </div>
         <div>
-          <span>Earnings / 1M tokens</span>
+          <span>Earned per 1M tokens (in + out)</span>
           <strong>{money(t?.usdPerMillionTokens)}</strong>
           <small>
             {num(t?.completeTokenSamples)} jobs with both token counts
@@ -272,8 +285,8 @@ export function WorkloadPanel({
         <p className="workload-coverage">
           Prompt sizes: {num(t?.promptSamples)} / {num(t?.requests)} jobs ·
           Output sizes: {num(t?.outputSamples)} / {num(t?.requests)} jobs.{' '}
-          {num(data.excludedUnverifiedCredits)} credits outside verified warm
-          evidence are excluded here; recorded earnings remain intact.{' '}
+          {num(data.excludedUnverifiedCredits)} credits outside verified time
+          serving are excluded here; recorded earnings remain intact.{' '}
           {t?.adjustments
             ? `${num(t.adjustments)} signed adjustments are separate from request averages.`
             : ''}
@@ -342,8 +355,8 @@ export function WorkloadPanel({
                       width: `${(b.count / peak) * 100}%`,
                       background:
                         size === 'output'
-                          ? 'var(--c-82efb5)'
-                          : 'var(--c-b49cff)',
+                          ? 'var(--muted-foreground)'
+                          : 'var(--c-91bcff)',
                     }}
                   />
                 </div>
@@ -389,7 +402,7 @@ export function WorkloadPanel({
                 Requests <strong>{num(r.requests)}</strong>
               </span>
               <span>
-                USD / request <strong>{money(r.usdPerRequest)}</strong>
+                Earnings / request <strong>{money(r.usdPerRequest)}</strong>
               </span>
               <span>
                 Mean prompt / output{' '}
@@ -398,20 +411,21 @@ export function WorkloadPanel({
                 </strong>
               </span>
               <span>
-                USD / 1M tokens <strong>{money(r.usdPerMillionTokens)}</strong>
+                Earned per 1M tokens (in + out){' '}
+                <strong>{money(r.usdPerMillionTokens)}</strong>
               </span>
             </div>
             <small>
               Prompt coverage {num(r.promptSamples)} / {num(r.requests)} ·{' '}
               {r.requests
-                ? 'Click to filter charts'
-                : 'No settled warm jobs in this period'}
+                ? 'Select to filter the charts'
+                : 'No settled jobs while serving in this period'}
             </small>
             {r.pricing && (
               <div className="workload-pricing">
                 <strong>Published price & actual pay</strong>
                 <span>
-                  Input / output quote{' '}
+                  Price, input / output{' '}
                   <b>
                     {money(r.pricing.inputUSDPerMillion)} /{' '}
                     {money(r.pricing.outputUSDPerMillion)}
@@ -434,7 +448,7 @@ export function WorkloadPanel({
                   </span>
                 )}
                 <span>
-                  Current quote at that mix{' '}
+                  Price at that mix{' '}
                   <b>{money(r.pricing.blendUSDPerMillion)}</b>
                 </span>
                 <span>
@@ -442,13 +456,13 @@ export function WorkloadPanel({
                   <b>{money(r.pricing.realizedUSDPerMillion)}</b>
                 </span>
                 <small>
-                  USD per million total tokens · {num(r.pricing.completeJobs)} /{' '}
+                  $ per 1M tokens (in + out) · {num(r.pricing.completeJobs)} /{' '}
                   {num(r.pricing.totalJobs)} jobs with both counts.{' '}
                   {r.pricing.fresh
                     ? 'Price checked'
                     : 'Price unavailable or stale'}{' '}
-                  {stamp(r.pricing.at)}. Today’s quote is not a historical
-                  payment rate.
+                  {stamp(r.pricing.at)}. Today’s price is not a historical
+                  payment.
                 </small>
               </div>
             )}
@@ -462,8 +476,7 @@ export function WorkloadPanel({
       )}
       <h3 className="workload-alert-heading">Unusual activity</h3>
       <p className="footnote">
-        Completed five-minute windows compared with the same model’s preceding
-        hour. These are workload changes, not spam determinations.
+        Five-minute windows compared with the same model’s hour before.
       </p>
       <div className="workload-alerts">
         {data?.unusual.map((a, i) => (
@@ -478,9 +491,7 @@ export function WorkloadPanel({
       </div>
       {data && !data.unusual.length && (
         <p className="muted">
-          No qualifying bursts or size shifts. Comparisons need 20 recent and 30
-          earlier credited requests, four recent warm minutes and 30 earlier
-          warm minutes.
+          No bursts or size shifts.
         </p>
       )}
       <details className="workload-method">
@@ -494,20 +505,25 @@ export function WorkloadPanel({
           work.
         </p>
         <p>
-          Only complete, covered warm minutes count, with the existing
-          two-minute settlement delay. Both models must be warm for a
+          Only complete, covered minutes serving count, with the existing
+          two-minute settlement delay. Both models must be serving for a
           combination; individual credits stay attributed to their own model.
-          Bursts require at least 3× the preceding hour’s requests per warm
-          minute; size shifts require a mean output at least 3× larger or 3×
-          smaller with sufficient samples. No model is switched and no credits
-          are removed.
+          Bursts require at least 3× the preceding hour’s requests per minute
+          serving; size shifts require a mean output at least 3× larger or 3×
+          smaller with sufficient samples. Comparisons need 20 recent and 30
+          earlier credited requests, four recent minutes serving and 30
+          earlier minutes serving. No model is switched and no credits are
+          removed.
         </p>
         <p>
           Observed evidence: {stamp(data?.coverageStart ?? null)} –{' '}
           {stamp(data?.coverageEnd ?? null)}. Latest eligible cutoff:{' '}
-          {stamp(data?.settledThrough ?? null)}. {data?.tracking.detail}
+          {stamp(data?.settledThrough ?? null)}.{' '}
+          {data?.tracking.detail && countingText(data.tracking.detail)}
         </p>
       </details>
+        </>
+      )}
     </section>
   );
 }

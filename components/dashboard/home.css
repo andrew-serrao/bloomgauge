@@ -1,0 +1,650 @@
+/* The Earnings home (home-glance.tsx, earnings-pulse.tsx, what-pays-now.tsx; redesign pass 2,
+   spec §3-§4). Semantic tokens only (app/instrument.css). This file loads before globals.css, so
+   rules that meet an older class carry the card's class too. */
+
+/* Layout: 12 px between cards on a phone, 16 px on a Mac. Two columns from 1024 px: the main
+   column (the saved layout: Now, What pays now, Your earning days and any added card) is 2/3,
+   the side (Totals, Your Macs, then Reliability) 1/3. In one column the DOM order is the phone
+   order: Totals, Your Macs, the layout, then Reliability. */
+.home,
+.home-grid,
+.home-side {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.home {
+  margin-bottom: var(--space-3);
+}
+.home-grid {
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+}
+.home-side {
+  align-content: start;
+}
+@media (min-width: 681px) {
+  .home,
+  .home-grid,
+  .home-side {
+    gap: var(--space-4);
+  }
+  .home {
+    margin-bottom: var(--space-4);
+  }
+}
+/* The side slot (`side`: Reliability, 1.62) comes last on a phone. On a Mac it sits in the side
+   column under Your Macs, so the right column doesn't end 1,100 px early (mac P2-7); its row
+   starts right under Totals and Your Macs and the main column spans both rows. */
+@media (min-width: 1024px) {
+  .home-grid {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+    grid-template-areas:
+      'main side'
+      'main end';
+  }
+  .home-grid > .home-main {
+    grid-area: main;
+  }
+  .home-grid > .home-side {
+    grid-area: side;
+  }
+  .home-grid > .home-side.home-side-end {
+    grid-area: end;
+  }
+  /* In the 1/3 column Reliability's stats run two by two, as on a phone. */
+  .home-side-end .guardian-card .std-stats {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .home-side-end .guardian-card .std-stats > div:nth-child(odd) {
+    padding-left: 0;
+    border-left: 0;
+  }
+  .home-side-end .guardian-card .std-stats > div:nth-child(even) {
+    padding-right: 0;
+  }
+  .home-side-end .guardian-card .std-stats > div:nth-child(n + 3) {
+    margin-top: var(--space-3);
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--line);
+  }
+}
+.home-side-end:empty {
+  display: none;
+}
+.home-main {
+  min-width: 0;
+}
+
+/* The saved layout on the home (earnings-layout.tsx): no space of its own above the cards; its
+   ⋯ menu (Edit layout) sits at the right end of the status line. */
+.home.has-layout {
+  position: relative;
+}
+.home.has-layout > .home-status {
+  padding-right: 52px;
+}
+.home.has-layout .earnings-layout {
+  position: static;
+  margin-top: 0;
+}
+.home.has-layout .earnings-layout .layout-menu {
+  top: 0;
+  right: 0;
+}
+.home.has-layout .layout-menu > summary {
+  width: var(--target);
+  height: var(--target);
+  border-radius: var(--radius-control);
+  color: var(--text-2);
+}
+.home.has-layout .layout-menu > summary:hover,
+.home.has-layout .layout-menu[open] > summary {
+  color: var(--text-1);
+  background: var(--surface-2);
+}
+.home.has-layout .layout-menu-items {
+  border-color: var(--line);
+  background: var(--surface-1);
+  color: var(--text-1);
+}
+.home.has-layout .layout-menu-items button {
+  min-height: var(--target);
+}
+.home.has-layout .layout-menu-note {
+  color: var(--text-2);
+}
+.home.has-layout .layout-announcement:not(:empty),
+.home.has-layout .layout-kept {
+  margin: 0 0 var(--space-3);
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+/* A tile added from Edit layout (app/page.tsx Metric): one stat in a small card. */
+.panel.std-card.home-tile {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  height: 100%;
+  margin: 0;
+}
+.home-tile .home-stat-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.home-tile .home-stat-value small {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+/* A card's header: the plain title, something small on the right. */
+.home-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.home-card-head > .std-card-title {
+  margin: 0;
+}
+.home-see-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-height: var(--target);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.home-see-all:hover,
+.home-see-all:focus-visible {
+  color: var(--text-1);
+}
+.home-empty {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-2);
+}
+
+/* The status line: a dot, the word, the count; See why › only when something is wrong. */
+.home-status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: 0 var(--space-1);
+  font-size: 14px;
+}
+.home-status > i {
+  flex: 0 0 8px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+.home-status.is-ok > i {
+  background: var(--accent);
+}
+.home-status.is-attention > i {
+  background: var(--warn);
+}
+/* Text flow, so a narrow line breaks after the dot, never before it ("· 1 of 2" starting the
+   second line at 390 px, phone P1-3); the count moves as one piece. */
+.home-status > p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  line-height: 20px;
+}
+.home-status strong {
+  font-weight: 600;
+  color: var(--text-1);
+}
+.home-status.is-attention strong {
+  color: var(--warn);
+}
+.home-status p > strong:not(:last-child)::after {
+  content: '\00a0·';
+  font-weight: 400;
+  color: var(--text-2);
+}
+.home-status p > span {
+  display: inline-block;
+  max-width: 100%;
+  color: var(--text-2);
+}
+
+/* Stats (spec §3): label 12/500, value 22/600, a 12 px line; several share one card, divided
+   by hairlines, two by two. */
+.home-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.home-stat {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  min-width: 0;
+  padding: var(--space-3) 0;
+}
+.home-stat:nth-child(odd) {
+  padding-right: var(--space-4);
+}
+.home-stat:nth-child(even) {
+  padding-left: var(--space-4);
+  border-left: 1px solid var(--line);
+}
+.home-stat:nth-child(n + 3) {
+  border-top: 1px solid var(--line);
+}
+.home-stat:nth-last-child(-n + 2) {
+  padding-bottom: 0;
+}
+.home-stat-label {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--text-2);
+}
+.home-stat-value {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 28px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-1);
+  overflow-wrap: anywhere;
+}
+.home-stat-line {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-2);
+}
+.home-stat-line .text-link {
+  font-size: 12px;
+}
+.home-stats.is-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+.home-stats.is-single > .home-stat {
+  padding: var(--space-1) 0 0;
+  border: 0;
+}
+/* Simple's Totals run four across on a Mac (one column, the full width). */
+@media (min-width: 681px) {
+  .home-totals.is-wide .home-stats {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .home-totals.is-wide .home-stat {
+    padding: var(--space-2) var(--space-4) 0;
+    border-top: 0;
+    border-left: 1px solid var(--line);
+  }
+  .home-totals.is-wide .home-stat:first-child {
+    padding-left: 0;
+    border-left: 0;
+  }
+}
+
+/* Mac rows: the name and its state, the ¢/h on the right. */
+.home-mac-rows {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.home-mac-rows li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  min-height: 56px;
+  padding: 12px 0;
+}
+.home-mac-rows li + li,
+.home-mac-rows + .std-rows {
+  border-top: 1px solid var(--line);
+}
+.home-mac-rows li > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.home-mac-rows strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+.home-mac-rows li > div > span {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.home-mac-rate {
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--text-1);
+}
+
+/* A state chip: a dot and a word; green only for serving. */
+.home-state-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 2px var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--text-1);
+  white-space: nowrap;
+}
+.home-state-chip > i {
+  flex: 0 0 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+.home-state-chip.is-serving > i {
+  background: var(--accent);
+}
+
+/* Now: the ¢/h arc with the number inside and the zone under it (alone since 1.62: the tokens
+   per hour gauge left the home), the hour's pay under it (beside it in a wide card), the last
+   hour at the foot. The card sizes by its own width (a layout card can be full or half). */
+.panel.std-card.home-now {
+  container: home-now / inline-size;
+}
+.home-now-who {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: none;
+  gap: var(--space-2);
+  min-width: 0;
+  max-width: 60%;
+  overflow: hidden;
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-2);
+}
+/* The Mac's name beside the title, the card's scope (phone P2-1, mac P1-15). */
+.home-now .home-card-head > .std-card-title {
+  min-width: 0;
+}
+.home-now-mac {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--text-2);
+}
+.home-now-mac::before {
+  content: '· ';
+}
+/* Fair is neutral (spec §3: green only on Good and Great). */
+.home-now .home-now-zone .pay-zone-chip[data-zone='fair'] {
+  border-color: var(--line-strong);
+}
+.home-now-body {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+  margin-top: var(--space-2);
+}
+.home-now-gauges {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-3);
+  min-width: 0;
+}
+@container home-now (min-width: 720px) {
+  .home-now-body {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: center;
+    gap: var(--space-5);
+  }
+}
+.home-now-hero {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.home-now .pulse-burst-layer {
+  inset: 0 0 48px;
+  height: auto;
+}
+/* With Reduce Motion, the still credit pill would sit on the gauge's number; the card's
+   "Last hour … · last paid just now" line already says money arrived. */
+.home-now .pulse-reduced-credit {
+  display: none;
+}
+.home-gauge {
+  position: relative;
+  width: 100%;
+  max-width: 248px;
+}
+.home-gauge > svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+.home-gauge text {
+  font-size: 11px;
+  fill: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+/* A neutral track with the zones as a thin faint band just outside it (read as a fill, the
+   zones made 17¢ of 80¢ look full: mac P1-1, phone P1-7); the value is a solid arc from 0 over
+   the track. */
+.home-gauge-track,
+.home-gauge-band {
+  fill: none;
+  stroke: var(--line-strong);
+  stroke-width: 12;
+}
+.home-gauge-band[data-zone] {
+  stroke-width: 3;
+}
+.home-gauge-band[data-zone='fair'] {
+  stroke: var(--zone-fair);
+}
+.home-gauge-band[data-zone='good'] {
+  stroke: var(--zone-good);
+  stroke-opacity: 0.7;
+}
+.home-gauge-band[data-zone='great'],
+.home-gauge-band[data-zone='fire'] {
+  stroke: var(--zone-great);
+  stroke-opacity: 0.7;
+}
+/* The value: neutral for Quiet and Fair (and with no word yet), green for Good and Great. */
+.home-gauge-value {
+  fill: none;
+  stroke: var(--text-2);
+  stroke-width: 12;
+  transition: d 0.6s ease;
+}
+.home-gauge-value[data-zone='good'] {
+  stroke: var(--zone-good);
+}
+.home-gauge-value[data-zone='great'],
+.home-gauge-value[data-zone='fire'] {
+  stroke: var(--zone-great);
+}
+/* Usual for this hour: purple is typical (spec §2.7). */
+.home-gauge-usual {
+  stroke: var(--c-ac98ff);
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+.home-gauge-marker {
+  fill: var(--text-1);
+  stroke: var(--surface-1);
+  stroke-width: 3;
+  transition:
+    cx 0.6s ease,
+    cy 0.6s ease;
+}
+.home-gauge-read {
+  position: absolute;
+  inset: auto 0 16px;
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 2px;
+  margin: 0;
+}
+.home-gauge-read > strong {
+  font-size: 28px;
+  font-weight: 600;
+  line-height: 40px;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-1);
+}
+.home-gauge-read > span {
+  font-size: 14px;
+  color: var(--text-2);
+}
+.home-now-zone {
+  display: flex;
+  justify-content: center;
+  min-height: 20px;
+  margin: 0;
+}
+.home-now-state {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--text-2);
+  text-align: center;
+}
+/* The scale chips ("Macs like yours", "Your scale in 21 h serving"): neutral facts. */
+.home-now .pulse-scale-chips > .pulse-scale-chip[data-kind] {
+  border-color: var(--line);
+  background: transparent;
+  color: var(--text-2);
+}
+.home-now-usual {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-2);
+  text-align: center;
+}
+.home-now-chart {
+  min-width: 0;
+}
+.home-now .pulse-traffic-graph.is-pay {
+  grid-template-rows: 132px auto;
+  margin-top: 0;
+  color: var(--text-3);
+}
+.home-now .pulse-traffic-graph.is-pay .pulse-traffic-plot {
+  border-color: var(--line);
+}
+.home-now .pulse-traffic-graph.is-pay .pulse-traffic-grid {
+  stroke: var(--line);
+}
+.home-now .pulse-traffic-graph.is-pay .pulse-traffic-line {
+  stroke: var(--series-1);
+  stroke-width: 1.8;
+}
+.home-now .pulse-traffic-graph.is-pay .pulse-traffic-now {
+  background: var(--series-1);
+  box-shadow: 0 0 0 3px var(--accent-bg);
+}
+.home-now-foot {
+  margin: var(--space-3) 0 0;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* What pays now: the answer, then "Expected pay by model" (its key names the lines). */
+.home-pays-answer {
+  margin: 0 0 var(--space-2);
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--text-2);
+}
+.home-pays-answer > strong {
+  font-weight: 600;
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+}
+.home-pays-load {
+  margin: calc(-1 * var(--space-1)) 0 var(--space-3);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.home-pays-shared {
+  margin: calc(-1 * var(--space-2)) 0 var(--space-3);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-2);
+}
+.home-pays-chart {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
+}
+.home-pays-chart > h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.home-pays-chart .scores-chart {
+  max-width: none;
+  min-width: 0;
+}
+.home-pays-chart figure {
+  margin: 0;
+}
+.home-pays-chart .analysis-compare-key {
+  color: var(--text-2);
+}
+
+/* "May be stuck" under the Working line (components/dashboard/stuck-request.tsx). */
+.home-stuck {
+  display: grid;
+  gap: 8px;
+  justify-items: center;
+  margin-top: 4px;
+  text-align: center;
+}
+.home-stuck-line {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-2);
+}

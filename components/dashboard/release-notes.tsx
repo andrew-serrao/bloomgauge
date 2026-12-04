@@ -1,14 +1,54 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Sparkles, X } from 'lucide-react';
+import { ChevronDown, Sparkles, X } from 'lucide-react';
 import {
   validReleaseNotes,
   readSeenReleases,
   markReleaseSeen,
+  releaseBanner,
+  releaseNoticeCopy,
   releaseSeenKey,
   releaseNoticesKey,
   type ReleaseNotes,
 } from '@/lib/release-notes';
+import {
+  earlierUseKeys,
+  readLocalSeen,
+  shouldShowWhatsChanged,
+  validWhatsChangedStatus,
+  whatsChangedLocalKey,
+  type WhatsChangedStatus,
+} from '@/lib/whats-changed';
+
+/** Whether the "What's changed" card will open by itself (same rule as the card). */
+async function whatsChangedDue(): Promise<boolean> {
+  let server: WhatsChangedStatus | null = null;
+  try {
+    const response = await fetch('/api/whats-changed', {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(8000),
+    });
+    const value: unknown = await response.json();
+    if (response.ok && validWhatsChangedStatus(value)) server = value;
+  } catch {
+    /* Fall back to this browser's memory, as the card does. */
+  }
+  try {
+    return shouldShowWhatsChanged({
+      server,
+      localSeen: readLocalSeen(localStorage.getItem(whatsChangedLocalKey)),
+      earlierUseHere: earlierUseKeys.some(
+        (key) => localStorage.getItem(key) !== null,
+      ),
+    });
+  } catch {
+    return shouldShowWhatsChanged({
+      server,
+      localSeen: [],
+      earlierUseHere: false,
+    });
+  }
+}
 import { Button } from '@/components/ui/button';
 import { bloomWebsite } from '@/lib/website-links';
 
@@ -44,7 +84,31 @@ export function ReleaseNotesNotice({ banner = true }: { banner?: boolean }) {
         /* Local preferences are optional. */
       }
       setEnabled(notices);
-      setUnseen(!!value.release && !seen.includes(value.release.id));
+      const banner = value.release
+        ? releaseBanner({
+            notes: value,
+            seen,
+            enabled: notices,
+            whatsChangedDue:
+              !seen.includes(value.release.id) && !value.newInstall
+                ? await whatsChangedDue()
+                : false,
+          })
+        : 'hide';
+      if (own !== epoch.current) return;
+      if (banner === 'yield' && value.release)
+        try {
+          localStorage.setItem(
+            releaseSeenKey,
+            markReleaseSeen(
+              localStorage.getItem(releaseSeenKey),
+              value.release.id,
+            ),
+          );
+        } catch {
+          /* Hidden for this session. */
+        }
+      setUnseen(banner === 'show');
     } catch {
       if (own === epoch.current)
         setError(
@@ -87,6 +151,7 @@ export function ReleaseNotesNotice({ banner = true }: { banner?: boolean }) {
     setOpen(false);
   }
   if (!open && (!banner || !unseen || !enabled || !data?.release)) return null;
+  const copy = releaseNoticeCopy(data);
   return (
     <section
       ref={panel}
@@ -96,16 +161,14 @@ export function ReleaseNotesNotice({ banner = true }: { banner?: boolean }) {
       <div className="release-notice-heading">
         <Sparkles size={19} />
         <div>
-          <strong>
-            {data?.release
-              ? `What’s new in BloomGauge ${data.installedVersion}`
-              : 'What’s new in BloomGauge'}
-          </strong>
-          {!open && <p>{data?.release?.title}</p>}
+          <strong>{copy.heading}</strong>
+          {!open && copy.summary && <p>{copy.summary}</p>}
         </div>
         {!open && (
+          // Opens the list right here, in the card.
           <Button variant="ghost" onClick={() => setOpen(true)}>
-            Review changes
+            {copy.button}
+            <ChevronDown data-icon="inline-end" aria-hidden="true" />
           </Button>
         )}
         <button
@@ -165,7 +228,7 @@ export function ReleaseNotesNotice({ banner = true }: { banner?: boolean }) {
             Show these notices after updates
           </label>
           <p className="footnote">
-            Saved in this browser. Reopen anytime from More → Help & feedback →
+            Saved in this browser. Reopen anytime from More → Help →
             What’s new.
           </p>
           <p>

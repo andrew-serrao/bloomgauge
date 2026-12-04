@@ -1,0 +1,924 @@
+/* The switch readout (1.61 G1; switch-readout.tsx and switch-readout-strip.tsx): the Control
+   > Now card with its six lights, and the Overview strip. Colours are the shared theme tokens
+   (app/theme-palette.css): done mint, working purple, held on purpose gold, failed red.
+   Colour is never the only cue: every light also has its own glyph and a word.
+   Motion: loops (the breathing dot and ring, the dashed connector) change opacity only; the
+   one-shot pop, ping, shake and burst may move; the connector fill is an eased 0.8 s
+   transform. Reduced motion turns all of it off and keeps every word. */
+.switch-readout,
+.switch-readout-strip {
+  --rd-mint: var(--c-82efb5);
+  --rd-purple: var(--c-bda8ff);
+  --rd-gold: var(--c-f3c57e);
+  --rd-red: var(--c-ff8d88);
+  --rd-fg: var(--foreground);
+  --rd-muted: var(--muted-foreground);
+  --rd-card: var(--card);
+  --rd-border: var(--border);
+}
+
+/* The header light while a model switch runs (components/dashboard/bloom-status.tsx). */
+.bloom-status.bloom-status-purple {
+  --health-color: var(--c-bda8ff);
+}
+
+/* The MODEL pill's other words (manual-model.tsx; Serving keeps the green .good pill) and
+   the neutral model line while the answer is still Checking. */
+.status-pill.readout-pill {
+  --pill: var(--muted-foreground);
+  border-color: color-mix(in srgb, var(--pill) 45%, transparent);
+  color: var(--pill);
+}
+.status-pill.readout-pill i {
+  background: var(--pill);
+}
+.status-pill.readout-work {
+  --pill: var(--c-bda8ff);
+}
+.status-pill.readout-bad {
+  --pill: var(--c-ff8d88);
+}
+.model-lines li.idle {
+  color: var(--muted-foreground);
+}
+.model-lines li.working {
+  color: var(--c-bda8ff);
+}
+
+/* The card ----------------------------------------------------------- */
+.switch-readout {
+  --tone: var(--rd-muted);
+  container: rd / inline-size;
+  position: relative;
+  margin: 0 0 16px;
+  padding: 16px 16px 12px;
+  border: 1px solid var(--rd-border);
+  border-radius: 10px;
+  background: var(--rd-card);
+  color: var(--rd-fg);
+  overflow: hidden;
+  transition: border-color 0.4s;
+}
+.switch-readout[data-tone='ok'] {
+  --tone: var(--rd-mint);
+}
+.switch-readout[data-tone='work'] {
+  --tone: var(--rd-purple);
+}
+.switch-readout[data-tone='hold'] {
+  --tone: var(--rd-gold);
+  border-color: color-mix(in srgb, var(--rd-gold) 40%, var(--rd-border));
+}
+.switch-readout[data-tone='bad'] {
+  --tone: var(--rd-red);
+  border-color: color-mix(in srgb, var(--rd-red) 45%, var(--rd-border));
+}
+.switch-readout :is(h3, p) {
+  margin: 0;
+}
+.switch-readout :where(button) {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.switch-readout button:focus-visible,
+.switch-readout-strip:focus-visible {
+  outline: 2px solid var(--rd-purple);
+  outline-offset: 2px;
+}
+
+.rd-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+.rd-headline {
+  min-width: 0;
+}
+/* A state chip like the rest of the app's (spec §3): a dot in the state's colour and a word in
+   sentence case, the text in the card's own colour. */
+.rd-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--tone) 45%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--tone) 12%, transparent);
+  color: var(--tone);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  transition:
+    color 0.3s,
+    background-color 0.3s,
+    border-color 0.3s;
+}
+.rd-chip i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--tone);
+}
+.switch-readout[data-tone='work'] .rd-chip i,
+.switch-readout[data-tone='idle'] .rd-chip i {
+  animation: rd-breathe 1.4s ease-in-out infinite;
+}
+.rd-title {
+  margin: 8px 0 2px;
+  font-size: clamp(16px, 4.6cqw, 21px);
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: normal;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.rd-sub {
+  color: var(--rd-muted);
+  font-size: 14px;
+  line-height: 1.4;
+}
+.rd-clock {
+  flex: none;
+  text-align: right;
+}
+.rd-timer {
+  position: relative;
+  isolation: isolate;
+  font-size: clamp(28px, 9cqw, 44px);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+.rd-glow {
+  position: absolute;
+  inset: -8px -12px;
+  z-index: -1;
+  border-radius: 10px;
+  background: var(--rd-mint);
+  filter: blur(16px);
+  opacity: 0;
+  pointer-events: none;
+  animation: rd-glow 1.1s ease-out;
+}
+.rd-nowrap {
+  white-space: nowrap;
+}
+.rd-timer-note {
+  max-width: 130px;
+  margin: 4px 0 0 auto;
+  color: var(--rd-muted);
+  font-size: 11px;
+  line-height: 1.3;
+}
+.rd-toggle {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-top: 2px;
+  padding: 0;
+  border: 1px solid var(--rd-border);
+  border-radius: 50%;
+  background: none;
+}
+.rd-toggle svg {
+  width: 16px;
+  height: 16px;
+  transition: transform 0.25s;
+}
+/* A 44 px target on the phone around the 28 px circle and the Details link (spec §2 rule 8). */
+.rd-toggle,
+.rd-more {
+  position: relative;
+}
+.rd-toggle::after,
+.rd-more::after {
+  content: '';
+  position: absolute;
+  inset: calc((28px - var(--target, 32px)) / 2);
+}
+.rd-more::after {
+  inset: calc((20px - var(--target, 32px)) / 2) -8px;
+}
+.rd-toggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.rd-prior {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 12px !important;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--rd-red) 25%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--rd-red) 8%, transparent);
+  color: var(--rd-muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+.rd-prior i {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: 4px;
+  border-radius: 50%;
+  background: var(--rd-red);
+}
+
+/* The six small dots of the one-line card and of the strip. */
+.rd-mini,
+.rd-mini-cell {
+  display: flex;
+  align-items: center;
+}
+.rd-mini i {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--rd-border);
+  border-radius: 50%;
+  transition:
+    background-color 0.3s,
+    border-color 0.3s;
+}
+.rd-mini u {
+  width: 7px;
+  height: 2px;
+  background: var(--rd-border);
+  transition: background-color 0.3s;
+}
+.rd-mini i[data-s='ok'] {
+  border-color: var(--rd-mint);
+  background: var(--rd-mint);
+}
+.rd-mini i[data-s='bad'] {
+  border-color: var(--rd-red);
+  background: var(--rd-red);
+}
+.rd-mini i[data-s='held'] {
+  border-color: var(--rd-gold);
+  background: var(--rd-gold);
+}
+.rd-mini i[data-s='active'] {
+  border-color: var(--rd-purple);
+  background: color-mix(in srgb, var(--rd-purple) 35%, transparent);
+}
+.rd-mini i[data-s='na'] {
+  border-style: dashed;
+  opacity: 0.7;
+}
+.rd-mini u[data-s='ok'] {
+  background: var(--rd-mint);
+}
+.switch-readout .rd-mini {
+  margin-top: 12px;
+}
+
+/* The six lights ---------------------------------------------------- */
+.rd-track {
+  --n: clamp(26px, 8.4cqw, 46px);
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  margin: 20px 0 4px;
+  padding: 0;
+  list-style: none;
+}
+.rd-track > li {
+  display: flex;
+  min-width: 0;
+}
+.rd-stage {
+  position: relative;
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 0 0 2px;
+  border: 0;
+  background: none;
+  color: var(--rd-muted);
+}
+/* The line to the next light: grey, filled green once this light is done. */
+.rd-track > li:not(:last-child) > .rd-stage::before,
+.rd-track > li:not(:last-child) > .rd-stage::after {
+  content: '';
+  position: absolute;
+  top: calc(var(--n) / 2 - 1.5px);
+  right: calc(-50% + var(--n) / 2 + 3px);
+  left: calc(50% + var(--n) / 2 + 3px);
+  height: 3px;
+  border-radius: 3px;
+}
+.rd-track > li:not(:last-child) > .rd-stage::after {
+  background: var(--rd-border);
+}
+.rd-track > li:not(:last-child) > .rd-stage::before {
+  z-index: 1;
+  background: var(--rd-mint);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 0.8s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.rd-track > li:not(:last-child) > .rd-stage[data-s='ok']::before {
+  transform: scaleX(1);
+}
+.rd-track > li:not(:last-child) > .rd-stage[data-s='active']::after {
+  background: repeating-linear-gradient(
+    90deg,
+    var(--rd-purple) 0 5px,
+    transparent 5px 9px
+  );
+  opacity: 0.55;
+  animation: rd-breathe 1.6s ease-in-out infinite;
+}
+.rd-track > li:not(:last-child) > .rd-stage[data-s='na']::after,
+.rd-track > li:not(:last-child) > .rd-stage[data-s='held']::after {
+  background: repeating-linear-gradient(
+    90deg,
+    var(--rd-border) 0 4px,
+    transparent 4px 8px
+  );
+}
+.rd-node {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: var(--n);
+  height: var(--n);
+  border: 2.5px solid var(--rd-border);
+  border-radius: 50%;
+  background: var(--rd-card);
+  color: var(--rd-muted);
+  transition:
+    border-color 0.35s,
+    background-color 0.35s,
+    color 0.35s,
+    opacity 0.35s;
+}
+.rd-node svg {
+  width: 56%;
+  height: 56%;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.rd-node .rd-dot {
+  width: 34%;
+  height: 34%;
+  border-radius: 50%;
+  background: currentColor;
+  animation: rd-breathe 1.2s ease-in-out infinite;
+}
+.rd-stage[data-s='active'] .rd-node {
+  border-color: var(--rd-purple);
+  background: color-mix(in srgb, var(--rd-purple) 12%, var(--rd-card));
+  color: var(--rd-purple);
+}
+.rd-stage[data-s='active'] .rd-node::after {
+  content: '';
+  position: absolute;
+  inset: -6px;
+  border: 2px solid var(--rd-purple);
+  border-radius: 50%;
+  opacity: 0.1;
+  animation: rd-ring 1.6s ease-in-out infinite;
+}
+.rd-stage[data-s='ok'] .rd-node {
+  border-color: var(--rd-mint);
+  background: color-mix(in srgb, var(--rd-mint) 16%, var(--rd-card));
+  color: var(--rd-mint);
+}
+.rd-stage[data-s='held'] .rd-node {
+  border-color: var(--rd-gold);
+  background: color-mix(in srgb, var(--rd-gold) 14%, var(--rd-card));
+  color: var(--rd-gold);
+}
+.rd-stage[data-s='bad'] .rd-node {
+  border-color: var(--rd-red);
+  background: color-mix(in srgb, var(--rd-red) 14%, var(--rd-card));
+  color: var(--rd-red);
+}
+.rd-stage[data-s='na'] .rd-node {
+  border-style: dashed;
+  opacity: 0.6;
+}
+.rd-stage[data-s='pending'] .rd-node {
+  opacity: 0.85;
+}
+/* Done with a caveat: a small gold dot on the green light. */
+.rd-stage[data-note='true'] .rd-node::before {
+  content: '';
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--rd-card);
+  border-radius: 50%;
+  background: var(--rd-gold);
+}
+.rd-stage.pop .rd-node {
+  animation: rd-pop 0.55s cubic-bezier(0.2, 1.4, 0.4, 1);
+}
+.rd-stage.pop .rd-node::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border: 2px solid var(--rd-mint);
+  border-radius: 50%;
+  animation: rd-ping 0.9s ease-out forwards;
+}
+.rd-stage.shake .rd-node {
+  animation: rd-shake 0.45s;
+}
+.rd-label {
+  color: var(--rd-fg);
+  font-size: clamp(11px, 3.1cqw, 12px);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.rd-stage[data-s='pending'] .rd-label,
+.rd-stage[data-s='na'] .rd-label {
+  color: var(--rd-muted);
+  font-weight: 500;
+}
+/* Under each light: the phone's time (7s, +12s) or one word, the desktop's caption. */
+.rd-time {
+  max-width: 100%;
+  min-height: 1.2em;
+  color: var(--rd-muted);
+  font-size: clamp(11px, 2.8cqw, 12px);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  text-align: center;
+}
+.rd-fact {
+  display: none;
+  max-width: 12ch;
+  color: var(--rd-muted);
+  font-size: 12px;
+  line-height: 1.25;
+  text-align: center;
+}
+.rd-stage[data-s='active'] .rd-time {
+  color: var(--rd-purple);
+}
+.rd-stage[data-s='ok'] :is(.rd-time, .rd-fact) {
+  color: var(--rd-mint);
+}
+.rd-stage[data-s='held'] :is(.rd-time, .rd-fact) {
+  color: var(--rd-gold);
+}
+.rd-stage[data-s='bad'] :is(.rd-time, .rd-fact) {
+  color: var(--rd-red);
+}
+.switch-readout[data-steady='true'] .rd-time {
+  min-height: 2.4em;
+}
+/* Wide: the caption (the fact) comes under the time. In the steady views the time line
+   already is the one-word caption, so it is not said twice. */
+@container rd (min-width: 560px) {
+  .rd-fact {
+    display: block;
+    min-height: 1.25em;
+  }
+  .switch-readout[data-steady='true'] .rd-time {
+    display: none;
+  }
+}
+
+/* A caption that floats up from a light for a moment (the fact, or the credit). */
+.rd-burst {
+  --c: var(--rd-mint);
+  --bx: -50%;
+  position: absolute;
+  top: 0;
+  left: 50%;
+  z-index: 5;
+  padding: 4px 8px;
+  border: 1px solid color-mix(in srgb, var(--c) 45%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--c) 16%, var(--rd-card));
+  color: var(--c);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+  animation: rd-rise 3.5s ease-out both;
+}
+.rd-burst[data-t='bad'] {
+  --c: var(--rd-red);
+}
+.rd-burst[data-t='hold'] {
+  --c: var(--rd-gold);
+}
+.rd-track > li:first-child .rd-burst {
+  --bx: -18%;
+}
+.rd-track > li:last-child .rd-burst {
+  --bx: -82%;
+}
+/* The last light turning green: the whole card glows for a moment. */
+.rd-finale {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow:
+    inset 0 0 0 2px var(--rd-mint),
+    inset 0 0 46px color-mix(in srgb, var(--rd-mint) 28%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  animation: rd-finale 2.4s ease-out;
+}
+
+/* The one line under the lights, and Details --------------------------- */
+.rd-now {
+  margin-top: 12px;
+  padding: 12px 12px;
+  border-left: 3px solid var(--tone);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--rd-fg) 4%, transparent);
+  transition: border-color 0.3s;
+}
+.rd-now b {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.rd-now small {
+  display: block;
+  margin-top: 4px;
+  color: var(--rd-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+/* Links are neutral and underlined (purple means typical or forecast, spec §2 rule 7). */
+.rd-link {
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--rd-purple);
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.rd-more {
+  display: inline-block;
+  margin-top: 8px;
+}
+.rd-details {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--rd-border);
+}
+.rd-details-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--rd-muted);
+  font-size: 12px;
+}
+.rd-details-title {
+  color: var(--rd-fg);
+  font-size: 14px;
+  font-weight: 600;
+}
+.rd-details-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+.rd-seg {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--rd-border);
+  border-radius: 999px;
+  background: var(--rd-card);
+}
+.rd-seg button {
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--rd-muted);
+  font-size: 12px;
+}
+.rd-seg button[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--rd-purple) 16%, transparent);
+  color: var(--rd-fg);
+  font-weight: 600;
+}
+.rd-steps {
+  display: grid;
+  gap: 1px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.rd-step {
+  display: grid;
+  grid-template-columns: 16px 1fr auto;
+  align-items: start;
+  gap: 8px;
+  padding: 8px 4px;
+  border-radius: 10px;
+}
+.rd-step .rd-d {
+  width: 11px;
+  height: 11px;
+  margin-top: 4px;
+  border: 2px solid var(--rd-border);
+  border-radius: 50%;
+}
+.rd-step[data-s='ok'] .rd-d {
+  border-color: var(--rd-mint);
+  background: var(--rd-mint);
+}
+.rd-step[data-s='warn'] .rd-d,
+.rd-step[data-s='held'] .rd-d {
+  border-color: var(--rd-gold);
+  background: var(--rd-gold);
+}
+.rd-step[data-s='active'] .rd-d {
+  border-color: var(--rd-purple);
+  background: color-mix(in srgb, var(--rd-purple) 35%, transparent);
+  animation: rd-breathe 1.2s ease-in-out infinite;
+}
+.rd-step[data-s='bad'] .rd-d {
+  border-color: var(--rd-red);
+  background: var(--rd-red);
+}
+.rd-step[data-s='na'] .rd-d,
+.rd-step[data-s='stop'] .rd-d {
+  border-style: dashed;
+}
+.rd-step[data-s='pending'],
+.rd-step[data-s='na'],
+.rd-step[data-s='stop'] {
+  opacity: 0.62;
+}
+.rd-step b {
+  font-size: 14px;
+  font-weight: 600;
+}
+.rd-step .rd-num {
+  display: inline-block;
+  min-width: 1.5em;
+  color: var(--rd-muted);
+  font-weight: 500;
+}
+.rd-step p {
+  margin-top: 1px;
+  color: var(--rd-muted);
+  font-size: 12px;
+  line-height: 1.38;
+  overflow-wrap: anywhere;
+}
+.rd-step[data-s='bad'] p {
+  color: var(--rd-red);
+}
+.rd-step[data-s='held'] p,
+.rd-step[data-s='warn'] p {
+  color: var(--rd-gold);
+}
+.rd-step code {
+  display: block;
+  margin-top: 4px;
+  color: var(--rd-muted);
+  font:
+    10.5px/1.3 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  opacity: 0.85;
+  overflow-wrap: anywhere;
+}
+.rd-step-time {
+  padding-top: 2px;
+  color: var(--rd-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.rd-log {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.rd-log li {
+  display: grid;
+  grid-template-columns: 78px 1fr;
+  gap: 8px;
+  padding: 8px 4px;
+  border-bottom: 1px solid color-mix(in srgb, var(--rd-border) 60%, transparent);
+}
+.rd-log-time {
+  padding-top: 1px;
+  color: var(--rd-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.rd-log b {
+  font-size: 14px;
+  font-weight: 600;
+}
+.rd-log p {
+  margin-top: 1px;
+  color: var(--rd-muted);
+  font-size: 12px;
+  line-height: 1.38;
+  overflow-wrap: anywhere;
+}
+.rd-empty {
+  padding: 8px 4px;
+  color: var(--rd-muted);
+  font-size: 12px;
+}
+@container rd (min-width: 560px) {
+  .rd-steps {
+    grid-template-columns: 1fr 1fr;
+    column-gap: 16px;
+  }
+}
+/* The one-line card: the lights shrink to six small dots. */
+.switch-readout[data-mode='compact'] .rd-body {
+  display: none;
+}
+
+/* The Overview strip ------------------------------------------------- */
+.switch-readout-strip {
+  --c: var(--rd-purple);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  margin: 0 0 16px;
+  padding: 12px 12px;
+  border: 1px solid color-mix(in srgb, var(--c) 45%, var(--rd-border));
+  border-radius: 10px;
+  background: var(--rd-card);
+  color: var(--rd-fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.3s;
+}
+.switch-readout-strip[data-tone='ok'] {
+  --c: var(--rd-mint);
+}
+.switch-readout-strip[data-tone='bad'] {
+  --c: var(--rd-red);
+}
+.switch-readout-strip[data-tone='hold'] {
+  --c: var(--rd-gold);
+}
+.rd-strip-text {
+  display: grid;
+  flex: 1;
+  gap: 1px;
+  min-width: 0;
+}
+/* One line when it fits; a phone wraps it to two before it ever cuts a word off ("is on
+   hold" and "did not load" are the words that matter). */
+.rd-strip-text b {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-wrap: balance;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.rd-strip-text > span {
+  color: var(--rd-muted);
+  font-size: 12px;
+}
+.switch-readout-strip > svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--rd-muted);
+}
+
+@keyframes rd-breathe {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+@keyframes rd-ring {
+  0%,
+  100% {
+    opacity: 0.1;
+  }
+  50% {
+    opacity: 0.6;
+  }
+}
+@keyframes rd-pop {
+  0% {
+    transform: scale(0.8);
+  }
+  60% {
+    transform: scale(1.15);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+@keyframes rd-ping {
+  from {
+    opacity: 0.85;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.8);
+  }
+}
+@keyframes rd-shake {
+  20% {
+    transform: translateX(-3px);
+  }
+  40% {
+    transform: translateX(3px);
+  }
+  60% {
+    transform: translateX(-2px);
+  }
+  80% {
+    transform: translateX(2px);
+  }
+}
+@keyframes rd-rise {
+  0% {
+    opacity: 0;
+    transform: translate(var(--bx), calc(-100% + 8px));
+  }
+  10% {
+    opacity: 1;
+  }
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    /* The mock lets it drift 40 px; on a phone that reaches the timer and the title, so it
+       stays over the lights' own row. */
+    transform: translate(var(--bx), calc(-100% - 14px));
+  }
+}
+@keyframes rd-glow {
+  0% {
+    opacity: 0.4;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes rd-finale {
+  0% {
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+/* Reduced motion: no pop, burst, ring or glow; every state change shows at once. */
+@media (prefers-reduced-motion: reduce) {
+  .switch-readout *,
+  .switch-readout *::before,
+  .switch-readout *::after,
+  .switch-readout-strip *,
+  .switch-readout-strip *::before,
+  .switch-readout-strip *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  .rd-burst,
+  .rd-glow,
+  .rd-finale {
+    display: none;
+  }
+}

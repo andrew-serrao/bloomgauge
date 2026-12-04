@@ -1,7 +1,11 @@
-"""Demand-following decisions using this Mac's paid work, never traffic x price.
+"""What BloomGauge knows about each model, from this Mac's paid work (never traffic x price),
+the saved Manager policy and the automatic-switch run ledger.
 
-This module can evaluate and explain opportunities without changing a provider.
-The existing Optimizer owns every command and rechecks its normal safety gates.
+Display only: view() explains each model for Decision details, "What BloomGauge knows about each
+model" and Model comparisons. It changes no provider and picks nothing: the Manager (manager.py)
+decides every move, and the Optimizer owns every command and rechecks its safety gates. The
+demand-following strategy that used to decide here (trials, learning, spikes, the gpt-oss
+fallback) was removed in beta 58.
 """
 
 import json
@@ -10,96 +14,83 @@ import threading
 from datetime import datetime
 
 from demand_alerts import DemandAlerts
-from demand_trials import DemandTrials
-from trial_economics import (
-    REVISION as ECONOMIC_REVISION,
-    RETURN_TRIGGERS,
-    independent_paid,
-    comparison,
-    ordinary_review,
-    sampling_budget,
-    sampling_available_at,
-    discovery_retry,
-)
+from local_activity import LocalActivity
 from demand_baselines import network_minutes, conditional, read_view
-from demand_fallback import (
-    MODEL as FALLBACK_MODEL,
-    reliability as fallback_reliability,
-    assess as assess_fallback,
-)
-from demand_targets import GEMMA, DEFAULT_TARGET, target_status, return_evidence, fresh_paid
+from demand_curves import rebase_evidence
+from demand_targets import fresh_paid
 from model_combinations import members
-from demand_spikes import (
-    MAX_TRIALS_PER_DAY,
-    demand_context,
-    spike as spike_opportunity,
-    review as spike_review,
-)
-from baseline_learning import baselines, opportunity as learning_opportunity
-from data_gathering import learning_limits
+from excursions import FIRST_JOB_P50_SECONDS, FIRST_JOB_TAIL_SECONDS
+import first_request
+import fit_proof
+import network_supply_demand
+
+# "Warm and ready" -> first job on the new model, measured (own-evidence.md §1.6; excursions.py):
+# the median plus the expected tail, ~683 s, pooled over every demand level. The switch cost used
+# to be the restart alone. R6 (Oct 2) replaced it with the wait in the target's demand band now
+# (first_request.wait_seconds: this Mac's own mean with >= 20 switches there, else 5.5 min busy /
+# 8 min quiet); this stays the named pooled value.
+FIRST_JOB_SECONDS = FIRST_JOB_P50_SECONDS + FIRST_JOB_TAIL_SECONDS
+# Without a band (a caller that passes no waits): the quiet default, the longer of the two.
+FIRST_JOB_DEFAULT_SECONDS = first_request.DEFAULT_WAIT_SECONDS['quiet']
 
 LOOKBACK = 30 * 86400
-# 3 adds managerStrategy (1 = manager, 0 = legacy demand following) and
-# managerExcursions (1 = evidence-armed excursions on, 0 = off; excursions.py). Saved
-# policies without them load with the default; only revision < 2 defaults upgrade.
-POLICY_REVISION = 3
+# 3 added managerStrategy and managerExcursions (1 = evidence-armed excursions on, 0 = off;
+# excursions.py). 4 (beta 57; Andrew, Oct 8: Darkbloom's Autopilot earnings floor): model switching
+# on network evidence is turned off once on every Mac, new or updated (Optimizer.__init__); it
+# stays as the person sets it after that. 5 (beta 58): the demand-following strategy is gone, so a
+# saved managerStrategy 0 loads as the Manager (1, the only value) and its keys (RETIRED) are
+# dropped.
+POLICY_REVISION = 5
 FAILURE_RETRY_SECONDS = 15 * 60
-LEARNING_PRESSURE = 0.3
-LEARNING_MIN_LOAD = 10
 RECOVERY_RESERVED_SECONDS = 120
-PREVIOUS_DEFAULTS = {
-    'minRunMinutes': 60,
-    'confirmationMinutes': 10,
-    'maxSwitchesPerDay': 4,
-    'maxDowntimeMinutes': 20,
-    'memoryHeadroomGB': 2,
-    'trialCooldownMinutes': 120,
-}
+# Manager moves the daily switch limit counts: an excursion start and a move to the recommended
+# model (recommend.KIND). A return home never counts.
+VOLUNTARY_KINDS = ('excursion', 'recommend')
 POLICY = {
     'minRunMinutes': 30,
     'confirmationMinutes': 5,
-    'improvementPercent': 20,
-    'planningMinutes': 60,
-    'minimumNetUsd': 0.02,
     'maxSwitchesPerDay': 12,
     'maxDowntimeMinutes': 30,
     'memoryHeadroomGB': 1,
-    'idleEscapeMinutes': 20,
-    'trialMinutes': 20,
-    'trialCooldownMinutes': 30,
-    'fallbackEnabled': 1,
-    'targetUsdPerHour': DEFAULT_TARGET,
-    'baselineLearningEnabled': 1,
-    'protectUsdPerHour': 0.20,
-    'learningMinutesPerDay': 60,
+    # Always 1, the Manager. Kept one release for older phones and My Macs, which read it.
     'managerStrategy': 1,
     'managerExcursions': 1,
 }
-# Timing and threshold controls accept any value on a step within a range, so the
-# optimizer can be tuned from passive to aggressive. Memory headroom never drops
-# below 1 GB. Switches and preferences stay fixed choices.
+# Keys only the demand-following strategy read (removed in beta 58). A saved policy or an older
+# page's request that has them still loads: they are dropped, never repaired or refused.
+RETIRED = frozenset(
+    {
+        'improvementPercent',
+        'planningMinutes',
+        'minimumNetUsd',
+        'idleEscapeMinutes',
+        'trialMinutes',
+        'trialCooldownMinutes',
+        'fallbackEnabled',
+        'targetUsdPerHour',
+        'baselineLearningEnabled',
+        'protectUsdPerHour',
+        'learningMinutesPerDay',
+    }
+)
+# Timing and threshold controls accept any value on a step within a range. Memory headroom never
+# drops below 1 GB. Switches stay fixed choices.
 RANGES = {
     'minRunMinutes': (15, 480, 15),
     'confirmationMinutes': (1, 60, 1),
-    'improvementPercent': (5, 100, 5),
-    'planningMinutes': (30, 240, 15),
-    'minimumNetUsd': (0.005, 0.2, 0.005),
     'maxSwitchesPerDay': (1, 48, 1),
     'maxDowntimeMinutes': (5, 120, 5),
     'memoryHeadroomGB': (1, 8, 0.5),
-    'idleEscapeMinutes': (10, 120, 5),
-    'trialMinutes': (10, 60, 5),
-    'trialCooldownMinutes': (10, 480, 5),
-    'protectUsdPerHour': (0.05, 1, 0.01),
-    'learningMinutesPerDay': (0, 480, 15),
 }
 CHOICES = {
-    'fallbackEnabled': (0, 1),
-    'targetUsdPerHour': (0.08, 0.10, 0.12, 0.15, 0.20, 0.25),
-    'baselineLearningEnabled': (0, 1),
-    'managerStrategy': (0, 1),
+    'managerStrategy': (1,),
     'managerExcursions': (0, 1),
 }
+# Display only: the horizon and margins a switch's estimated gain is shown against (Decision
+# details, Model comparisons). The Manager never reads them.
+PLANNING_MINUTES = 60
+IMPROVEMENT_PERCENT = 20
+MINIMUM_NET_USD = 0.02
 
 
 def allowed(key, value):
@@ -119,7 +110,10 @@ def number(value):
 def policy(value=None):
     if value is None:
         return dict(POLICY)
-    if not isinstance(value, dict) or set(value) - set(POLICY):
+    if not isinstance(value, dict):
+        raise ValueError('Choose supported demand-switching controls.')
+    value = {k: v for k, v in value.items() if k not in RETIRED}
+    if set(value) - set(POLICY):
         raise ValueError('Choose supported demand-switching controls.')
     result = {**POLICY, **value}
     if any(not number(v) or not allowed(k, v) for k, v in result.items()):
@@ -129,16 +123,21 @@ def policy(value=None):
     return result
 
 
+def legacy_strategy(value, revision=0):
+    """True for a policy saved before revision 5 under the removed demand-following strategy
+    (managerStrategy 0): it loads as the Manager, with one notice (Optimizer.__init__)."""
+    return bool(
+        isinstance(value, dict)
+        and not (number(revision) and revision >= 5)
+        and value.get('managerStrategy') == 0
+    )
+
+
 def upgraded_policy(value=None, revision=0):
-    """One-time update of old defaults; explicit nondefault controls survive."""
-    result = policy(value)
-    if isinstance(value, dict) and not (number(revision) and revision >= 2):
-        for key, old in PREVIOUS_DEFAULTS.items():
-            if value.get(key) == old:
-                result[key] = POLICY[key]
-        # A user-selected longer confirmation must still fit its run window.
-        result['minRunMinutes'] = max(result['minRunMinutes'], result['confirmationMinutes'])
-    return policy(result)
+    """A saved policy: the removed strategy (legacy_strategy) loads as the Manager."""
+    if legacy_strategy(value, revision):
+        value = {**value, 'managerStrategy': 1}
+    return policy(value)
 
 
 def nearest(key, value):
@@ -157,13 +156,16 @@ def repaired_policy(value=None, revision=0):
     """upgraded_policy, or a repair of a saved policy that no longer validates (an update
     changed a range, or another build saved a key this one doesn't know): valid choices are
     kept, unknown keys dropped, numbers moved to the nearest allowed value and missing ones
-    defaulted. Returns (policy, repaired keys); ValueError only when there is nothing to read."""
+    defaulted. Returns (policy, repaired keys); ValueError only when there is nothing to read.
+    Retired keys (RETIRED) and the removed strategy's managerStrategy 0 never count as repairs."""
     try:
         return upgraded_policy(value, revision), []
     except (TypeError, ValueError):
         if not isinstance(value, dict):
             raise ValueError('The saved demand-switching controls are unreadable.') from None
-    result, repaired = {}, {key for key in value if key not in POLICY}
+    if legacy_strategy(value, revision):
+        value = {**value, 'managerStrategy': 1}
+    result, repaired = {}, {key for key in value if key not in POLICY and key not in RETIRED}
     for key, default in POLICY.items():
         fixed = nearest(key, value[key]) if key in value else default
         result[key] = default if fixed is None else fixed
@@ -172,11 +174,7 @@ def repaired_policy(value=None, revision=0):
     if result['confirmationMinutes'] > result['minRunMinutes']:
         result['confirmationMinutes'] = result['minRunMinutes']
         repaired.add('confirmationMinutes')
-    try:
-        result = upgraded_policy(result, revision)
-    except ValueError:  # an old-default upgrade that no longer fits: keep the repaired values
-        result = policy(result)
-    return result, sorted(repaired)
+    return policy(result), sorted(repaired)
 
 
 def quantile(values, fraction):
@@ -326,7 +324,7 @@ def estimate(evidence, network, signal, now, current_since=None, condition=None)
         forecastUsable=usable,
         historyReason='Repeated paid observations at similar demand and time.'
         if usable
-        else 'Limited or unmatched history; observed earnings are not a forecast and do not exclude a demand trial.',
+        else 'Limited or unmatched history; observed earnings are not an estimate and do not exclude a demand trial.',
     )
     if condition is not None:
         # Production decisions use the same timestamp-paired observations shown
@@ -439,46 +437,6 @@ def sustained_demand(samples, now, pressure_floor=0.5, min_load=1, observed_floo
     }
 
 
-def context_weight(runs, model, signal, now):
-    # Only repeated trials on separate dates can nudge the pressure ranking.
-    # An isolated zero (or jackpot) never changes another model's trial odds.
-    clock = datetime.fromtimestamp(now)
-    pressure = signal.get('pressure')
-    matching = []
-    for run in runs:
-        outcome = (run.get('decision') or {}).get('outcome') or {}
-        p = outcome.get('pressure')
-        d = datetime.fromtimestamp(run['at'])
-        economic = outcome.get('competitive') or {}
-        regime = signal.get('regime') or {}
-        if (
-            run.get('model') == model
-            and now - 7 * 86400 <= run['at'] <= now
-            and outcome.get('complete')
-            and outcome.get('settled')
-            and economic.get('outcome') in ('win', 'loss')
-            and economic.get('revision') == ECONOMIC_REVISION
-            and regime.get('providerVersion')
-            and economic.get('regime') == regime
-            and number(signal.get('load'))
-            and signal['load'] > 0
-            and number(outcome.get('load'))
-            and 0.5 * signal['load'] <= outcome['load'] <= 2 * signal['load']
-            and number(pressure)
-            and pressure > 0
-            and number(p)
-            and 0.5 * pressure <= p <= 2 * pressure
-            and (d.weekday() >= 5) == (clock.weekday() >= 5)
-            and min(abs(d.hour - clock.hour), 24 - abs(d.hour - clock.hour)) <= 2
-        ):
-            matching.append(run)
-    days = len({datetime.fromtimestamp(r['at']).date() for r in matching})
-    if len(matching) < 3 or days < 2:
-        return 1, len(matching)
-    success = sum(r['decision']['outcome']['competitive']['outcome'] == 'win' for r in matching)
-    return 0.8 + 0.4 * (success + 1) / (len(matching) + 2), len(matching)
-
-
 def switch_timing(events, target, now):
     successful = sorted(
         (
@@ -527,21 +485,26 @@ def last_failure(events, target, now):
     return latest.get('at') if latest.get('kind') in ('failed', 'recovered') else None
 
 
-def earnings_value(baseline, predicted, outbound, rules):
-    """The same conservative economics for ordinary and completed-trial exits."""
+def earnings_value(baseline, predicted, outbound, first_job=None):
+    """What switching would gain over PLANNING_MINUTES, conservatively: the current model's
+    upper bound against the other's lower bound. The new model pays nothing over the restart
+    (`outbound`, this Mac's command -> ready, ~73 s) and then the expected wait for its first job
+    (`first_job` seconds, first_request.wait_seconds in its demand band; else
+    FIRST_JOB_DEFAULT_SECONDS). Opportunity costs, not fees."""
     old = max(0, baseline['upper'])
     new = max(0, predicted['lower'])
     delta = new - old
-    cost = new * outbound / 3600
-    net = delta * rules['planningMinutes'] / 60 - cost
+    wait = first_job if number(first_job) and first_job >= 0 else FIRST_JOB_DEFAULT_SECONDS
+    cost = new * (outbound + wait) / 3600
+    net = delta * PLANNING_MINUTES / 60 - cost
     return {
         'cost': cost,
         'net': net,
         'improvement': (new / old - 1) * 100 if old > 0 else None,
         'payback': cost / delta * 60 if delta > 0 else None,
         'qualified': delta >= 0.005
-        and new >= old * (1 + rules['improvementPercent'] / 100)
-        and net >= rules['minimumNetUsd'],
+        and new >= old * (1 + IMPROVEMENT_PERCENT / 100)
+        and net >= MINIMUM_NET_USD,
     }
 
 
@@ -551,939 +514,179 @@ def reclaimable(budget):
     return value if number(value) and value > 0 else 0
 
 
-def learning_time_reason(budget):
-    if not budget['minutesLimit']:
-        return 'Learning time is off. Confident paid upgrades and returns remain available.'
-    at = budget.get('availableAt')
-    when = datetime.fromtimestamp(at).strftime('%I:%M %p').lstrip('0') if number(at) else None
-    return (
-        "Today's learning time is used up (%d of %d minutes in the last 24 hours; each run needs %d minutes free).%s "
-        'Confident paid upgrades and returns remain available.'
-        % (
-            round(budget['minutesUsed']),
-            budget['minutesLimit'],
-            budget['reservationMinutes'],
-            ' The next learning run can start around %s.' % when if when else '',
+SIGNAL_KEYS = (
+    'status',
+    'load',
+    'pressure',
+    'loadRatio',
+    'pressureRatio',
+    'observedAt',
+    'coverage',
+    'baselineScope',
+    'baselineHours',
+    'baselineLoad',
+    'baselinePressure',
+)
+
+
+def held(row, current, signal, failure, rules, now):
+    """Why nothing on this Mac's side lets it serve `row` now, or None. Facts only: the Manager
+    (manager.admission) applies its own rules to a move."""
+    budget = row.get('loadBudget')
+    if row['id'] == current:
+        return 'Currently serving.'
+    if not row.get('selected'):
+        return 'Not selected for automatic switching.'
+    if not row.get('available'):
+        return row.get('reason') or 'Model is not locally available and supported.'
+    if (
+        signal.get('status') not in ('spike', 'normal')
+        or not number(signal.get('observedAt'))
+        or not 0 <= now - signal['observedAt'] < 90
+        or signal.get('coverage', 0) < 0.8
+    ):
+        return 'Waiting for fresh, sustained network observations.'
+    if (
+        not number(signal.get('load'))
+        or signal['load'] < 1
+        or not number(signal.get('pressure'))
+        or signal['pressure'] <= 0
+    ):
+        return 'No measured demand with warm provider capacity.'
+    if failure:
+        return 'BloomGauge is waiting 15 minutes after this model failed to load or switch. This is a local retry guard.'
+    if not budget or not all(number(budget.get(k)) for k in ('afterUnloadGB', 'requiredGB')):
+        return 'Memory admission is not known.'
+    shortfall = (
+        budget['requiredGB']
+        + fit_proof.headroom(budget, rules['memoryHeadroomGB'])
+        - budget['afterUnloadGB']
+        - reclaimable(budget)
+    )
+    if shortfall <= 0:
+        return None
+    reason = (
+        'Needs '
+        + (
+            str(max(1, math.ceil(shortfall * 1000))) + ' MB'
+            if shortfall < 0.1
+            else '%.1f GB' % shortfall
         )
+        + ' more memory, including the automatic-switch safety margin.'
     )
+    could_free = budget.get('cleanupCouldFreeGB')
+    if number(could_free) and could_free >= shortfall:
+        reason += (
+            ' Turn on cache cleanup (Model & service details on Control → Now → Enable cache cleanup) to let'
+            ' BloomGauge clear %.1f GB of file cache before switching.' % could_free
+        )
+    return reason
 
 
-def decide(
-    rows,
-    current,
-    estimates,
-    events,
-    runs,
-    rules,
-    now,
-    last_switch=0,
-    activity=None,
-    trial=None,
-    gathering=None,
-    stall_escape=False,
-):
-    """Pure decision. Trial permission and a profitable forecast are distinct."""
-    gathering = gathering or {'active': False}
-    limits_learning = learning_limits(gathering, rules)
-    baseline = estimates.get(current)
+def view(rows, current, estimates, events, runs, rules, now, last_switch=0, activity=None,
+         first_job=None, live_paid=None):  # fmt: skip
+    """What BloomGauge knows about each model, for display. Pure; it picks nothing (target and
+    kind stay None): the Manager (manager.decide) sets them and the reason.
+
+    rows       Optimizer.candidates rows with signal, loadBudget and conditional added
+    estimates  model -> estimate() of its paid rate here
+    events     opt_events (switch timing, a recent failure)
+    runs       DemandOptimizer.runs (the 24-hour limits; when each model was last measured)
+    first_job  model -> expected seconds from ready to its first paid job for a switch now
+               (first_request.waits); a model without one is charged FIRST_JOB_DEFAULT_SECONDS
+    live_paid  demand_targets.fresh_paid: the current model's confirmed last 5 minutes"""
+    first_job = first_job if isinstance(first_job, dict) else {}
     activity = activity or {'fresh': False, 'idleSeconds': 0, 'idleSince': None}
-    idle_seconds = activity.get('idleSeconds', 0) if activity.get('fresh') else 0
-    # Steady work stopped and the recovery steps did not bring it back
-    # (stall_control.py): open the idle escape now and treat current pay as zero.
-    stalled = bool(stall_escape and activity.get('fresh'))
-    if stalled:
-        idle_seconds = max(idle_seconds, rules['idleEscapeMinutes'] * 60)
-    current_row = next((r for r in rows if r['id'] == current), {})
-    matched_current = current_row.get('conditional') or {}
-    expected_current = (
-        matched_current.get('usdPerHour')
-        if matched_current.get('usable') and number(matched_current.get('usdPerHour'))
-        else None
-    )
-    goal = dict(current_row.get('earningsTarget') or target_status({}, None, now, rules))
-    live_paid = goal.get('livePaid') or {}
+    live_paid = live_paid or {}
+    baseline = estimates.get(current)
     if baseline and live_paid.get('fresh') and number(live_paid.get('rate')):
-        # Recheck the recovering paid tail, not only the lagged settled average.
+        # Compare with what the current model earns now, not only its lagged average.
         baseline = {
             **baseline,
             'upper': max(baseline['upper'], live_paid['rate']),
             'liveGuardRate': live_paid['rate'],
             'liveGuardAt': live_paid.get('asOf'),
         }
-    high_hold = (goal.get('highEarnings') or {}).get('active', False)
-    if high_hold:
-        goal.update(ready=False, status='high_earnings', reason=goal['highEarnings']['reason'])
-    shortfall = bool(goal['ready'] and activity.get('fresh'))
-    if goal['ready'] and not activity.get('fresh'):
-        goal.update(
-            ready=False,
-            status='stale',
-            reason='Waiting for fresh verified local activity before acting on the earnings target.',
-        )
-    # Compare returns with what the current model earns now, not a lagged average.
-    current_pace = (
-        live_paid['rate']
-        if live_paid.get('fresh') and number(live_paid.get('rate'))
-        else (goal.get('rate') or 0)
-    )
-    # Lagged averages still include pay from before a stall.
-    pace_reference = (
-        0
-        if stalled
-        else max(goal.get('rate') or 0, goal.get('fastRate') or 0, live_paid.get('rate') or 0)
-    )
-    preferred = dict(
-        next((r.get('returnEvidence') for r in rows if r['id'] == GEMMA), None)
-        or return_evidence(None, now)
-    )
-    # An old unpaid trial cannot replace current pay after a collection gap.
-    # Only a fresh known zero can qualify this escape; missing is not zero.
-    failed_trial = bool(
-        trial
-        and trial.get('current')
-        and trial.get('complete')
-        and trial.get('settled')
-        and trial.get('status') in ('no_traffic', 'no_paid_work')
-        and activity.get('fresh')
-        and not (baseline or {}).get('recentGuardRate')
-        and live_paid.get('fresh')
-        and number(live_paid.get('rate'))
-        and live_paid['rate'] == 0
-    )
-    # Data gathering explores on fresh activity alone; the high-earnings hold still wins.
-    collecting = bool(gathering.get('active') and activity.get('fresh'))
-    exploring = not high_hold and (idle_seconds >= 600 or failed_trial or shortfall or collecting)
-    can_escape = (
-        idle_seconds >= rules['idleEscapeMinutes'] * 60 or failed_trial or shortfall or collecting
-    )
-    spike_result = spike_review(
-        runs,
-        trial,
-        current,
-        live_paid,
-        activity,
-        now,
-        goal,
-        (current_row.get('signal') or {}).get('spikeContext'),
-    )
-    ordinary_resolved = False
-    if trial and trial.get('current') and trial.get('model') == current:
-        active_run = next((r for r in runs if r.get('id') == trial.get('runId')), None)
-        if active_run:
-            saved = active_run.get('decision') or {}
-            ordinary_resolved = bool(
-                saved.get('ordinaryTrial')
-                and (saved.get('trialResolution') or {}).get('status') in ('keep', 'inconclusive')
-            )
-        if active_run and not spike_result:
-            spike_result = ordinary_review(active_run, trial, goal, activity, now)
-    trial_running = bool(
-        trial
-        and trial.get('current')
-        and trial.get('status') in ('running', 'settling')
-        and not ordinary_resolved
-    )
-    if spike_result:
-        trial_running = spike_result['status'] not in ('return', 'keep', 'inconclusive')
-    returning_spike = bool(spike_result and spike_result['status'] == 'return')
-    fallback = assess_fallback(rows, current, activity, rules.get('fallbackEnabled', 1) == 1, now)
     recent_runs = [r for r in runs if now - 86400 < r['at'] <= now]
-    used_seconds = sum(
-        r['downtime'] if r.get('downtime') is not None else r.get('reservedSeconds', 0)
-        for r in recent_runs
-    )
     limits = {
         'switchesUsed': len(recent_runs),
         'switchLimit': rules['maxSwitchesPerDay'],
-        'downtimeMinutesUsed': used_seconds / 60,
+        'downtimeMinutesUsed': sum(
+            r['downtime'] if r.get('downtime') is not None else r.get('reservedSeconds', 0)
+            for r in recent_runs
+        )
+        / 60,
         'downtimeMinutesLimit': rules['maxDowntimeMinutes'],
         'nextRunAt': last_switch + rules['minRunMinutes'] * 60 if last_switch else now,
     }
-    sample_budget = sampling_budget(
-        runs, now, reserve=True, limit_minutes=limits_learning['samplingMinutes']
-    )
-    if not sample_budget['qualified']:
-        sample_budget['availableAt'] = sampling_available_at(
-            runs, now, limits_learning['samplingMinutes']
-        )
-    limits['sampling'] = sample_budget
+    measured = {}
+    for r in runs:
+        if number(r.get('at')) and r['at'] <= now:
+            measured[r.get('model')] = max(measured.get(r.get('model'), 0), r['at'])
+    returning, _ = switch_seconds(events, current, now)
     opportunities = []
-    guard_holds = {}
     for row in rows:
         model = row['id']
         signal = row.get('signal') or {}
         predicted = estimates.get(model)
-        budget = row.get('loadBudget')
-        reason = None
         timing = switch_timing(events, model, now)
-        outbound, cost_scope = timing['seconds'], timing['scope']
-        returning, _ = switch_seconds(events, current, now)
         failure = last_failure(events, model, now)
-        latest_trial = max(
-            (
-                r
-                for r in runs
-                if r.get('model') == model
-                and (r.get('decision') or {}).get('outcome', {}).get('complete')
-            ),
-            key=lambda r: r['at'],
-            default={},
-        )
-        cooldown = latest_trial.get('decision', {}).get('outcome', {}).get('cooldownUntil')
-        ended = latest_trial.get('decision', {}).get('outcome', {}).get('windowEnd')
-        if number(cooldown) and number(ended):
-            cooldown = min(cooldown, ended + rules['trialCooldownMinutes'] * 60)
-        cooldown = cooldown if number(cooldown) and cooldown > now else None
-        net = cost = payback = improvement = None
-        sustained = signal.get('sustained') or {}
-        weight, context_trials = context_weight(runs, model, signal, now)
-        matched = row.get('conditional')
-        # Repeated passive observations and trial outcomes share ONE ±20% cap.
-        # Thin histories retain a neutral weight, including observed zero dollars.
-        weight = max(
-            0.8, min(1.2, weight * (matched['weight'] if matched and matched['usable'] else 1))
-        )
-        ratio = signal.get('pressureRatio')
-        pressure_score = (
-            (sustained.get('pressure') or 0)
-            * (max(0.5, min(2, ratio)) ** 0.25 if number(ratio) else 1)
-            * weight
-        )
-        exceptional = spike_opportunity(signal, runs, model, now)
-        spike_ready = bool(
-            exceptional['qualified']
-            and not high_hold
-            and not exploring
-            and not spike_result
-            and activity.get('fresh')
-            and live_paid.get('fresh')
-            and live_paid.get('rate', 0) > 0
-            and goal.get('warmMinutes', 0) >= 30
-            and now - last_switch >= rules['minRunMinutes'] * 60
-            and not (predicted or {}).get('forecastUsable')
-        )
-        is_return = returning_spike and model == spike_result['incumbent']
-        learning = learning_opportunity(
-            row.get('paymentBaseline'),
-            signal,
-            runs,
-            model,
-            now,
-            rules.get('baselineLearningEnabled', 1),
-            limits_learning,
-        )
-        paid_upgrade = bool(
-            (predicted or {}).get('forecastUsable')
-            and predicted['lower']
-            > max(
-                0.005,
-                max(goal.get('rate') or 0, goal.get('fastRate') or 0, live_paid.get('rate') or 0)
-                * 1.2,
-            )
-        )
-        learning_ready = bool(
-            (shortfall or collecting)
-            and not high_hold
-            and not spike_result
-            and learning['qualified']
-            and not paid_upgrade
-        )
-        supported_return = bool(
-            model == GEMMA
-            and preferred.get('qualified')
-            and preferred['rate'] > max(0.005, current_pace * 1.2 if shortfall else 0)
-        )
-        prospective = comparison(
-            current,
-            goal,
-            baseline,
-            now,
-            signal.get('regime'),
-            'ordinary',
-            rules['trialMinutes'],
-            expected_current,
-        )
-        retry = discovery_retry(runs, model, signal, now)
-        kind = 'explore' if exploring or spike_ready or is_return else 'earnings'
         value = (
-            earnings_value(baseline, predicted, outbound, rules)
-            if baseline and (predicted or {}).get('forecastUsable')
-            else None
+            earnings_value(baseline, predicted, timing['seconds'], first_job.get(model))
+            if model != current and baseline and (predicted or {}).get('forecastUsable')
+            else {}
         )
-        # Independent current paid evidence does not inherit discovery's
-        # pressure floor. Incomplete trial dollars are never the benchmark.
-        # An owned experiment still blocks until its review permits an exit.
-        legacy_exit = bool(
-            trial and trial.get('current') and trial.get('complete') and trial.get('settled')
-        )
-        paid_review = bool(
-            spike_result
-            and spike_result.get('ordinary')
-            and (returning_spike or spike_result.get('allowPaidAlternative'))
-        )
-        independent = independent_paid(goal, baseline, now)
-        if (
-            (exploring or paid_review)
-            and (not spike_result or paid_review)
-            and (not trial_running or paid_review)
-            and (
-                activity.get('fresh')
-                and live_paid.get('fresh')
-                and value
-                and value['qualified']
-                and signal.get('status') in ('normal', 'spike')
-                and (
-                    independent
-                    or legacy_exit
-                    and (
-                        baseline.get('forecastUsable')
-                        or baseline.get('recent')
-                        or number(baseline.get('recentGuardRate'))
-                    )
-                )
-                and number(predicted.get('asOf'))
-                and 0 <= now - predicted['asOf'] <= 7 * 86400
-            )
-        ):
-            kind = 'earnings'
-        paid_supported = bool(
-            model != current
-            and row.get('selected')
-            and independent
-            and value
-            and value['qualified']
-            and signal.get('status') in ('normal', 'spike')
-            and number(signal.get('observedAt'))
-            and 0 <= now - signal['observedAt'] < 90
-            and signal.get('coverage', 0) >= 0.8
-            and number(predicted.get('asOf'))
-            and 0 <= now - predicted['asOf'] <= 7 * 86400
-        )
-        if model == current:
-            reason = 'Currently serving.'
-        elif not row.get('selected'):
-            reason = 'Not selected for automatic switching.'
-        elif not row.get('available'):
-            reason = row.get('reason') or 'Model is not locally available and supported.'
-        elif (
-            signal.get('status')
-            not in (
-                ('spike', 'normal', 'learning', 'watching')
-                if kind == 'explore'
-                else ('spike', 'normal')
-            )
-            or not number(signal.get('observedAt'))
-            or not 0 <= now - signal['observedAt'] < 90
-            or signal.get('coverage', 0) < 0.8
-        ):
-            reason = 'Waiting for fresh, sustained network observations.'
-        elif (
-            not number(signal.get('load'))
-            or signal['load'] < 1
-            or not number(signal.get('pressure'))
-            or signal['pressure'] <= 0
-        ):
-            reason = 'No measured demand with warm provider capacity.'
-        elif failure:
-            reason = 'BloomGauge is waiting 15 minutes after this model failed to load or switch. This is a local retry guard.'
-        elif cooldown:
-            reason = 'BloomGauge is briefly delaying a repeat of an unpaid trial; this is a local retry setting, not a network cooldown.'
-        elif not budget or not all(number(budget.get(k)) for k in ('afterUnloadGB', 'requiredGB')):
-            reason = 'Memory admission is not known.'
-        elif (
-            budget['afterUnloadGB'] + reclaimable(budget)
-            < budget['requiredGB'] + rules['memoryHeadroomGB']
-        ):
-            memory_shortfall = (
-                budget['requiredGB']
-                + rules['memoryHeadroomGB']
-                - budget['afterUnloadGB']
-                - reclaimable(budget)
-            )
-            reason = (
-                'Needs '
-                + (
-                    str(max(1, math.ceil(memory_shortfall * 1000))) + ' MB'
-                    if memory_shortfall < 0.1
-                    else '%.1f GB' % memory_shortfall
-                )
-                + ' more memory, including the automatic-switch safety margin.'
-            )
-            could_free = budget.get('cleanupCouldFreeGB')
-            if number(could_free) and could_free >= memory_shortfall:
-                reason += (
-                    ' Turn on cache cleanup (Manual model controls → Enable cache cleanup) to let'
-                    ' BloomGauge clear %.1f GB of file cache before switching.' % could_free
-                )
-        elif trial_running and not (paid_review and kind == 'earnings'):
-            reason = 'Measuring the current trial before trying another model.'
-        if (
-            not reason
-            and spike_result
-            and not returning_spike
-            and not (paid_review and kind == 'earnings')
-        ):
-            reason = spike_result['reason']
-        if (
-            not reason
-            and spike_result
-            and spike_result.get('ordinary')
-            and not is_return
-            and kind != 'earnings'
-        ):
-            reason = 'This trial review needs its supported incumbent or an independently qualified paid alternative.'
-        if (
-            not reason
-            and high_hold
-            and (kind == 'explore' or not (predicted or {}).get('forecastUsable'))
-        ):
-            reason = goal['highEarnings']['reason']
-        guard_holds[model] = reason
-        # No dollar estimate is manufactured for a trial, even if an old rate
-        # exists. Ranking uses pressure; sparse old zeros cannot exclude it.
-        if kind == 'explore':
-            # A saved incumbent already has paid-work evidence. Returning needs
-            # covered ongoing demand, not the pressure floor for a new trial.
-            admission = signal.get('returnDemand', sustained) if is_return else sustained
-            if not reason and not admission.get('qualified') and not learning_ready:
-                reason = (
-                    'The previous model needs fresh covered positive demand and warm capacity in both five-minute windows.'
-                    if is_return
-                    else learning['reason']
-                    if (shortfall or collecting)
-                    and rules.get('baselineLearningEnabled', 1)
-                    and (row.get('paymentBaseline') or {}).get('needsSamples')
-                    else 'A trial needs load/warm ≥0.5 in both of the last two five-minute windows, with sustained activity.'
-                )
-            if (
-                not reason
-                and (shortfall or exploring)
-                and not is_return
-                and not supported_return
-                and not learning_ready
-                and model == FALLBACK_MODEL
-                and (row.get('fallbackEvidence') or {}).get('qualified')
-                and row['fallbackEvidence']['usdPerHour'] <= pace_reference * 1.2
-            ):
-                reason = 'Recent GPT-OSS paid pace does not improve the current earnings shortfall.'
-            if (
-                not reason
-                and (shortfall or exploring)
-                and not is_return
-                and not supported_return
-                and not learning_ready
-                and predicted
-                and predicted.get('forecastUsable')
-                and predicted['lower'] <= pace_reference * (1 + rules['improvementPercent'] / 100)
-            ):
-                reason = 'Matched paid history does not support an earnings improvement; network demand alone cannot justify this trial.'
-        else:
-            if not reason and (not predicted or not predicted.get('forecastUsable')):
-                reason = (
-                    (
-                        'Exceptional network demand qualifies; waiting for fresh incumbent paid/activity readings and its minimum observation window.'
-                        if exceptional['qualified']
-                        else exceptional['reason']
-                    )
-                    if exceptional['loadRatio'] is not None
-                    else 'Limited or unmatched paid history. Trials need an exceptional sustained spike, substantial paid shortfall or quiet period; no earnings forecast yet.'
-                )
-            if not reason and (
-                not baseline
-                or not (
-                    baseline.get('forecastUsable')
-                    or baseline.get('recent')
-                    or number(baseline.get('recentGuardRate'))
-                )
-            ):
-                reason = 'Waiting for recent measured earnings from the current model; a sparse old rate cannot establish its current value.'
-            if not reason and number(predicted.get('asOf')) and now - predicted['asOf'] > 7 * 86400:
-                reason = 'This model needs a recent paid-work observation; its last verified run is over seven days old.'
-            if predicted and baseline and predicted.get('forecastUsable') and model != current:
-                # Compare stay=old*H with switch=new*(H-loadTime). Returning is
-                # optional, so reserve its recovery time but don't charge it as
-                # a certain earnings loss. These are opportunity costs, no fees.
-                cost, net, improvement, payback = (
-                    value[k] for k in ('cost', 'net', 'improvement', 'payback')
-                )
-                if not reason and not value['qualified']:
-                    reason = 'The conservative gain does not repay switching and the minimum improvement.'
-        if not reason and spike_ready and len(recent_runs) + 2 > rules['maxSwitchesPerDay']:
-            reason = 'A spike trial needs room for both its start and a possible return in the daily attempt limit.'
-        if not reason and learning_ready and len(recent_runs) + 2 > rules['maxSwitchesPerDay']:
-            reason = 'Baseline learning needs room for its start and a possible return in the daily attempt limit.'
-        ordinary_start = (
-            kind == 'explore' and not is_return and not spike_ready and not learning_ready
-        )
-        # A supported return is not a new speculative sample. Final selection
-        # determines its durable purpose again in begin().
-        sampling = kind == 'explore' and not is_return and not supported_return
-        if (
-            not reason
-            and ordinary_start
-            and not supported_return
-            and not prospective['comparison']['qualified']
-        ):
-            reason = 'An ordinary comparative trial needs a qualified frozen incumbent paid benchmark; missing earnings are not zero.'
-        if not reason and ordinary_start and not supported_return and retry['held']:
-            reason = retry['reason']
-        if not reason and sampling and not sample_budget['qualified']:
-            reason = learning_time_reason(sample_budget)
-        if (
-            not reason
-            and ordinary_start
-            and not supported_return
-            and len(recent_runs) + 2 > rules['maxSwitchesPerDay']
-        ):
-            reason = 'An ordinary trial needs room for its start and a possible return in the daily attempt limit.'
-        if not reason and len(recent_runs) >= rules['maxSwitchesPerDay']:
-            reason = 'The rolling 24-hour automatic-switch limit has been reached.'
-        # A bounded trial needs room for entry, planned exit and a possible
-        # failed-exit restoration. Return admission itself reserves two legs.
-        reserved_seconds = (
-            outbound
-            + returning
-            + (
-                outbound
-                if spike_ready or learning_ready or ordinary_start and not supported_return
-                else 0
-            )
-        )
-        if not reason and used_seconds + reserved_seconds > rules['maxDowntimeMinutes'] * 60:
-            reason = 'This switch would exceed the rolling 24-hour downtime budget.'
-        memory_hold = bool(
-            reason
-            and (
-                reason.startswith('Needs ')
-                and 'more memory' in reason
-                or reason == 'Memory admission is not known.'
-            )
-        )
-        economic_eligible = bool(
-            kind == 'earnings'
-            and paid_supported
-            and activity.get('fresh')
-            and row.get('available')
-            and (not reason or memory_hold)
-            and not failure
-            and not cooldown
-            and (not spike_result or returning_spike or paid_review)
-            and (not trial_running or paid_review)
-            and len(recent_runs) < rules['maxSwitchesPerDay']
-            and used_seconds + reserved_seconds <= rules['maxDowntimeMinutes'] * 60
-        )
-        evidence_missing = bool(
-            row.get('selected')
-            and row.get('available')
-            and model != current
-            and (
-                signal.get('status') == 'stale'
-                or not number(signal.get('observedAt'))
-                or not live_paid.get('fresh')
-                or not number(goal.get('asOf'))
-                or now - goal.get('asOf', 0) > 240
-            )
-            and (not value or value['qualified'])
-        )
+        reason = held(row, current, signal, failure, rules, now)
+        last = max(measured.get(model, 0), (predicted or {}).get('asOf') or 0)
         opportunities.append(
             {
                 'model': model,
                 'selected': bool(row.get('selected')),
                 'current': model == current,
-                'learning': learning,
-                'learningTrial': {
-                    'incumbent': current,
-                    'referenceRate': max(
-                        goal.get('rate') or 0,
-                        goal.get('fastRate') or 0,
-                        live_paid.get('rate') or 0,
-                        expected_current or 0,
-                    ),
-                    'sampleGoal': 50,
-                    'jobMinutesGoal': 10,
-                    'maxClockMinutes': 40,
-                }
-                if learning_ready
-                else None,
-                'signal': {
-                    k: signal.get(k)
-                    for k in (
-                        'status',
-                        'load',
-                        'pressure',
-                        'loadRatio',
-                        'pressureRatio',
-                        'observedAt',
-                        'coverage',
-                        'baselineScope',
-                        'baselineHours',
-                        'baselineLoad',
-                        'baselinePressure',
-                    )
-                },
-                'sustained': sustained,
-                'returnDemand': signal.get('returnDemand') if is_return else None,
-                'spikeContext': signal.get('spikeContext'),
-                'kind': kind,
-                'spike': exceptional,
+                'signal': {k: signal.get(k) for k in SIGNAL_KEYS},
+                'sustained': signal.get('sustained') or {},
                 'regime': signal.get('regime'),
-                'sampling': sampling,
-                'ordinaryStart': ordinary_start and not supported_return,
-                'supportedReturn': supported_return,
-                'discoveryRetry': retry,
-                'paidSupported': paid_supported,
-                'confirmationEligible': economic_eligible,
-                'confirmationMissing': evidence_missing,
-                'spikeTrial': {
-                    'incumbent': current,
-                    'referenceRate': max(
-                        goal.get('rate') or 0,
-                        goal.get('fastRate') or 0,
-                        live_paid.get('rate') or 0,
-                        expected_current or 0,
-                    ),
-                }
-                if spike_ready
-                else None,
-                'pressureScore': pressure_score,
-                'contextTrials': context_trials,
-                'conditional': matched,
-                'historyWeight': weight,
+                'conditional': row.get('conditional'),
                 'estimate': predicted,
-                'loadBudget': budget,
+                'loadBudget': row.get('loadBudget'),
                 'extraMemoryGB': rules['memoryHeadroomGB'],
-                'outboundSeconds': outbound,
+                'outboundSeconds': timing['seconds'],
                 'returnSeconds': returning,
-                'costScope': cost_scope,
+                'costScope': timing['scope'],
                 'timingSamples': timing['samples'],
-                'reservedSeconds': reserved_seconds,
-                'switchCostUsd': cost,
-                'netGainUsd': net,
-                'paybackMinutes': payback,
-                'improvementPercent': improvement,
+                'switchCostUsd': value.get('cost'),
+                'netGainUsd': value.get('net'),
+                'paybackMinutes': value.get('payback'),
+                'improvementPercent': value.get('improvement'),
                 'eligible': reason is None,
                 'reason': reason,
-                'trialCooldownUntil': cooldown,
                 'failureCooldownUntil': failure + FAILURE_RETRY_SECONDS if failure else None,
+                'daysSinceMeasured': min(7, int(max(0, now - last) // 86400)) if last else None,
             }
-        )
-    qualified = [r for r in opportunities if r['eligible']]
-    # Paid upgrades get priority over speculative experiments.
-    best = max(
-        qualified,
-        key=lambda r: (
-            r['kind'] == 'earnings',
-            r['netGainUsd'] or 0,
-            r['pressureScore'],
-            r['model'],
-        ),
-        default=None,
-    )
-    fallback_row = next((r for r in opportunities if r['model'] == FALLBACK_MODEL), None)
-    if fallback_row:
-        fallback['eligible'] = bool(fallback['qualified'] and fallback_row['eligible'])
-        fallback['holdReason'] = (
-            (fallback_row['reason'] if exploring else guard_holds[FALLBACK_MODEL])
-            if not fallback_row['current']
-            else None
-        )
-        if fallback['qualified'] and fallback['holdReason']:
-            fallback['status'] = 'held'
-        fallback_row['fallbackPreferred'] = fallback['qualified']
-    selection_reason = None
-    preferred_row = next((r for r in opportunities if r['model'] == GEMMA), None)
-    if preferred_row:
-        preferred['eligible'] = bool(preferred['qualified'] and preferred_row['eligible'])
-        if not preferred_row['eligible']:
-            preferred['reason'] = (
-                preferred_row['reason'] if exploring else guard_holds[GEMMA] or preferred['reason']
-            )
-    # Spread learning: among qualified models, measure the least recently
-    # measured first (days since its last run or paid observation, capped).
-    measured = {}
-    for r in runs:
-        if number(r.get('at')) and r['at'] <= now:
-            measured[r.get('model')] = max(measured.get(r.get('model'), 0), r['at'])
-
-    def staleness(row):
-        last = max(measured.get(row['model'], 0), (row.get('estimate') or {}).get('asOf') or 0)
-        return 8 if not last else min(7, int(max(0, now - last) // 86400))
-
-    for row in opportunities:
-        row['daysSinceMeasured'] = None if staleness(row) == 8 else staleness(row)
-    if exploring and not returning_spike:
-        alternatives = [r for r in qualified if r['model'] != FALLBACK_MODEL]
-        reference = max(
-            current_pace if shortfall else 0, fallback['usdPerHour'] if fallback['eligible'] else 0
-        )
-        return_ready = bool(
-            preferred['eligible'] and preferred['rate'] > max(0.005, reference * 1.2)
-        )
-        # Gemma's repeated observations support a return trial, not a forecast.
-        # A qualified higher earnings forecast can still beat that preference.
-        stronger = [
-            r
-            for r in qualified
-            if (r.get('estimate') or {}).get('forecastUsable')
-            and (
-                not number(r['estimate'].get('asOf'))
-                or 0 <= now - r['estimate']['asOf'] <= 7 * 86400
-            )
-            and r['estimate']['lower']
-            > max(0.005, reference * 1.2, preferred['rate'] * 1.2 if return_ready else 0)
-        ]
-        paid_exits = [r for r in qualified if r['kind'] == 'earnings']
-        if paid_exits:
-            best = max(
-                paid_exits, key=lambda r: (r['netGainUsd'], r['estimate']['lower'], r['model'])
-            )
-        elif stronger:
-            best = max(
-                stronger, key=lambda r: (r['estimate']['lower'], r['pressureScore'], r['model'])
-            )
-        elif return_ready and (
-            failed_trial
-            or shortfall
-            or len(recent_runs) >= rules['maxSwitchesPerDay'] - 1
-            or len(alternatives) == 1
-        ):
-            best = preferred_row
-            selection_reason = 'preferred_return'
-            preferred['selection'] = selection_reason
-        elif any(r.get('learningTrial') for r in qualified):
-            best = max(
-                (r for r in qualified if r.get('learningTrial')),
-                key=lambda r: (
-                    r['learning']['evidence']['priority'],
-                    staleness(r),
-                    r['pressureScore'],
-                    r['model'],
-                ),
-            )
-            selection_reason = 'baseline_learning'
-        elif rules.get('fallbackEnabled', 1) and alternatives:
-            best = max(alternatives, key=lambda r: (staleness(r), r['pressureScore'], r['model']))
-        elif fallback['eligible']:
-            best = fallback_row
-            selection_reason = 'fallback'
-            fallback['selection'] = selection_reason
-    # Clear preference is explanatory only: an unqualified fallback remains an
-    # ordinary trial candidate, subject to all the same eligibility checks.
-    for row in opportunities:
-        row['selectionReason'] = (
-            selection_reason if selection_reason and row['model'] == best['model'] else None
         )
     opportunities.sort(
         key=lambda r: (
             r['current'],
             not r['eligible'],
             not r['selected'],
-            -(r['pressureScore'] if exploring else (r['netGainUsd'] or 0)),
+            -(r['netGainUsd'] or 0),
             r['model'],
         )
     )
-    if returning_spike:
-        incumbent = next((r for r in qualified if r['model'] == spike_result['incumbent']), None)
-        # Prefer the benchmark return, but a blocked incumbent must not trap
-        # the provider or hide another otherwise-qualified paid opportunity.
-        best = incumbent or best
-        if not best and (
-            trial.get('complete')
-            or number(spike_result.get('deadline'))
-            and now >= spike_result['deadline']
-        ):
-            held = next((r for r in opportunities if r['model'] == spike_result['incumbent']), {})
-            spike_result = {
-                **spike_result,
-                'status': 'keep',
-                'reason': 'Trial ended. The previous model cannot currently return: '
-                + (held.get('reason') or 'not available')
-                + ' Resume ordinary opportunity checks; no earnings improvement is assumed.',
-            }
-            returning_spike = False
-    spike_selected = bool(best and best.get('spikeTrial'))
-    learning_selected = bool(
-        best and selection_reason == 'baseline_learning' and best.get('learningTrial')
-    )
-    incumbent_selected = bool(
-        returning_spike and best and best['model'] == spike_result['incumbent']
-    )
-    completed_trial_exit = bool(
-        best
-        and best['kind'] == 'earnings'
-        and trial
-        and trial.get('current')
-        and trial.get('complete')
-        and trial.get('settled')
-        and activity.get('fresh')
-        and live_paid.get('fresh')
-    )
-    if spike_result:
-        reason = spike_result['reason']
-        if returning_spike and not best:
-            held_return = next(
-                (r for r in opportunities if r['model'] == spike_result['incumbent']), {}
-            )
-            reason += ' Return held: ' + (
-                held_return.get('reason') or 'Previous model is no longer selected or available.'
-            )
-        elif returning_spike and not incumbent_selected:
-            reason += (
-                ' The previous model cannot currently return; another qualified opportunity remains available: '
-                + best['model']
-                + '.'
-            )
-    elif spike_selected:
-        reason = (
-            'Exceptional demand justifies a bounded learning trial, even while the current model earns well. Compare %s warm minutes with the saved incumbent, then keep or return based on paid work.'
-            % rules['trialMinutes']
-        )
-    elif learning_selected and collecting and not shortfall:
-        reason = (
-            'Learning boost: collect 50 complete paid token samples across 10 paid minutes, up to %s warm minutes, then compare with the previous model.'
-            % rules['trialMinutes']
-        )
-    elif learning_selected:
-        reason = (
-            'Low earnings make room for a baseline-learning trial: collect 50 complete paid token samples across 10 paid minutes, up to %s warm minutes, then compare with the previous model.'
-            % rules['trialMinutes']
-        )
-    elif best and stalled:
-        reason = 'Work stopped abruptly and recovery steps did not bring it back. Trying another model now instead of waiting for the usual idle time.'
-    elif selection_reason == 'preferred_return':
-        reason = 'Gemma is the preferred return based on repeated paid history. Rechecking current demand and switch limits; earnings are not guaranteed.'
-    elif selection_reason == 'fallback':
-        reason = 'No other trial candidate qualifies. GPT-OSS is the last resort while recent local paid traffic and network demand remain supported.'
-    elif best and best['kind'] == 'earnings':
-        reason = 'A measured alternative clears the net-gain checks; confirming persistence before any switch.'
-    elif best and shortfall:
-        reason = (
-            'Paid pace is below your $%.2f/hour protect level. Using learning time to measure another model; higher earnings are not assumed.'
-            % goal.get('protectUsdPerHour', rules.get('protectUsdPerHour', 0.20))
-        )
-    elif best and exploring:
-        reason = (
-            'The current trial produced no paid work. Rechecking a sustained-demand alternative before switching.'
-            if failed_trial
-            else 'A sustained-demand trial is ready after %s verified warm idle minutes; historical earnings are uncertain.'
-            % rules['idleEscapeMinutes']
-            if can_escape
-            else 'Scanning alternatives after 10 idle minutes. A trial can start at %s verified warm idle minutes.'
-            % rules['idleEscapeMinutes']
-        )
-    elif best:
-        reason = 'A measured alternative clears the net-gain checks; confirming persistence before any switch.'
-    elif high_hold:
-        reason = goal['highEarnings']['reason']
-    elif trial_running:
-        reason = (
-            'Measuring the current trial for %s warm minutes. Cold time and collection gaps do not count.'
-            % trial['trialMinutes']
-        )
-    elif shortfall or exploring:
-        held = max(
-            (r for r in opportunities if r['selected'] and not r['current']),
-            key=lambda r: r['signal'].get('pressure') or 0,
-            default=None,
-        )
-        reason = (
-            'Paid pace is below your protect level. '
-            if shortfall
-            else 'Learning boost is on. '
-            if collecting
-            else 'The current model is quiet. '
-        )
-        # Out of learning time, no new trial can start whatever the models show.
-        reason += (
-            learning_time_reason(sample_budget)
-            if not sample_budget['qualified']
-            else 'Highest-demand selected alternative, %s: %s' % (held['model'], held['reason'])
-            if held
-            else 'No alternative model is selected.'
-        )
-    else:
-        reason = (
-            goal['reason']
-            if goal.get('status') == 'productive'
-            else 'Keeping the current model. Learning runs start when paid pace stays below your protect level or the model goes quiet.'
-        )
-    paid_row = max(
-        (r for r in opportunities if r['paidSupported']),
-        key=lambda r: (r['eligible'], r['netGainUsd'] or 0, r['model']),
-        default=None,
-    )
-    paid_alternative = (
-        {
-            'model': paid_row['model'],
-            'eligible': paid_row['eligible'],
-            'at': now,
-            'reason': paid_row['reason']
-            or 'Qualified paid evidence; awaiting confirmation and final safety checks.',
-        }
-        if paid_row
-        else None
-    )
     return {
         'at': now,
-        'paidAlternative': paid_alternative,
         'currentModel': current,
         'baseline': baseline,
-        'expectedCurrentRate': expected_current,
-        'target': best['model'] if best else None,
-        'kind': best['kind'] if best else None,
-        'escapeReady': bool(
-            best
-            and best['kind'] == 'explore'
-            and (exploring and can_escape or spike_selected or incumbent_selected)
-        ),
-        'completedTrialExit': completed_trial_exit,
-        'stallEscape': stalled,
-        'reason': reason,
+        'target': None,
+        'kind': None,
+        'reason': '',
+        'sourceAt': None,
         'activity': activity,
-        'trial': trial,
-        'fallback': fallback,
-        'economicRevision': ECONOMIC_REVISION,
-        'earningsTarget': goal,
-        'preferredReturn': preferred,
-        'spikeReview': spike_result,
-        'dataGathering': gathering,
-        'baselineLearning': {
-            'enabled': bool(rules.get('baselineLearningEnabled', 1)),
-            'trialsUsed': sum(
-                now - 86400 < r['at'] <= now
-                and (r.get('decision') or {}).get('explorationTrigger') == 'baseline_learning'
-                for r in runs
-            ),
-        },
-        'explorationTrigger': None
-        if best and best['kind'] == 'earnings'
-        else (
-            'ordinary_return'
-            if spike_result.get('ordinary')
-            else 'baseline_return'
-            if spike_result.get('learning')
-            else 'spike_return'
-        )
-        if incumbent_selected
-        else 'trial_alternative'
-        if returning_spike and best
-        else 'baseline_learning'
-        if learning_selected
-        else 'demand_spike'
-        if spike_selected
-        else 'earnings_target'
-        if shortfall
-        else 'failed_trial'
-        if failed_trial
-        else 'idle'
-        if exploring
-        else None,
         'opportunities': opportunities,
         'limits': limits,
         'policy': dict(rules),
-        'planningMinutes': rules['planningMinutes'],
+        'planningMinutes': PLANNING_MINUTES,
         'lookbackDays': 30,
-        'assumption': 'Demand trials discover local paid work; pressure is not an earnings forecast.',
     }
 
 
@@ -1491,13 +694,11 @@ class DemandOptimizer:
     def __init__(self, history, store):
         self.h, self.store = history, store
         self.alerts = DemandAlerts(history, store)
-        self.trials = DemandTrials(history, store)
+        self.local = LocalActivity(history)
         self.lock = threading.RLock()
         self.cached = None
         self.cache_key = None
         self.cache_at = 0
-        self.learning_cache = {}
-        self.learning_key = None
         with self.h.lock:
             self.h.db.executescript("""CREATE TABLE IF NOT EXISTS demand_switch_runs(
                 id INTEGER PRIMARY KEY,account TEXT,device TEXT,at REAL,previous TEXT,model TEXT,
@@ -1513,6 +714,10 @@ class DemandOptimizer:
             with read_view(self.store) as view:
                 earned = view.evidence(account, device, now - LOOKBACK, now, now)
                 network = network_minutes(view, models, now - LOOKBACK, now - 120)
+            # What to expect, not what was earned: pay from before the hosted file's pay epoch
+            # counts at the pay since (demand_curves.rebase_evidence); every reader of this
+            # (estimates, the Manager's home and trial comparisons) shares it.
+            earned = rebase_evidence(earned, now)
             self.cached = earned, network
             self.cache_key = key
             self.cache_at = now
@@ -1552,19 +757,11 @@ class DemandOptimizer:
         last_switch=0,
         live=None,
         admission_activity=None,
-        gathering=None,
-        stall_escape=False,
     ):
+        """view() over this Mac's evidence now: estimates, demand scan, switch timing, runs."""
         models = sorted({r['id'] for r in rows} | ({current} if current else set()))
-        activity = admission_activity or self.trials.activity(account, device, raw, now)
+        activity = admission_activity or self.local.activity(account, device, raw, now)
         earned, network = self.evidence(account, device, models, now)
-        learning_key = (account, device, tuple(models), int(now // 60))
-        with self.lock:
-            if self.learning_key != learning_key:
-                with read_view(self.store) as view:
-                    self.learning_cache = baselines(view, account, device, models, now)
-                self.learning_key = learning_key
-            payment_baselines = self.learning_cache
         scan = self.alerts.current(account, device, now)
         signals = {r['model']: r for r in scan['models']}
         conditions = {
@@ -1606,248 +803,46 @@ class DemandOptimizer:
             signals[model]['sustained'] = sustained_demand(
                 [r for r in samples if r['model'] == model], now
             )
-            # A learning run only teaches something when this Mac would get real
-            # work: 10+ requests on the network and ~0.3 per warm provider.
-            signals[model]['learningDemand'] = sustained_demand(
-                [r for r in samples if r['model'] == model],
-                now,
-                LEARNING_PRESSURE,
-                LEARNING_MIN_LOAD,
-                LEARNING_PRESSURE / 2,
-            )
-            signals[model]['returnDemand'] = sustained_demand(
-                [r for r in samples if r['model'] == model], now, 0, 1, 1e-12
-            )
-            signals[model]['spikeContext'] = demand_context(
-                [r for r in samples if r['model'] == model], now
-            )
-        runs = self.runs(account, device, now, 100)
-        latest = next(
-            (
-                r
-                for r in runs
-                if r['decision'].get('kind') == 'explore' and r.get('result') == 'switched'
-            ),
-            None,
-        )
-        trial = self.trials.outcome(account, device, latest, raw, now) if latest else None
-        gemma_return = return_evidence(estimate(earned.get(GEMMA, {}), {}, {}, now), now)
         live = live or {}
         paid = fresh_paid(
             live.get('pulse'), (live.get('provider') or {}).get('session'), raw, current, now
         )
         enriched = [
-            {
-                **r,
-                'evidence': earned.get(r['id'], {}),
-                'signal': signals.get(r['id'], {}),
-                'paymentBaseline': payment_baselines.get(r['id']),
-                'conditional': conditions.get(r['id']),
-                'earningsTarget': target_status(
-                    earned.get(r['id'], {}), raw.get('started_at'), now, rules, last_switch, paid
-                )
-                if r['id'] == current
-                else None,
-                'returnEvidence': gemma_return if r['id'] == GEMMA else None,
-                'fallbackEvidence': fallback_reliability(earned.get(r['id'], {}), now)
-                if r['id'] == FALLBACK_MODEL
-                else None,
-            }
+            {**r, 'signal': signals.get(r['id'], {}), 'conditional': conditions.get(r['id'])}
             for r in rows
         ]
-        result = decide(
+        try:
+            # R6 (Oct 2): the first-job wait in each model's demand band now, from this Mac's
+            # own switches once it has enough (first_request).
+            first_job = first_request.waits(self.h, account, device, models, now)
+        except Exception:
+            first_job = {}
+        result = view(
             enriched,
             current,
             estimates,
             events,
-            runs,
+            self.runs(account, device, now, 100),
             rules,
             now,
             last_switch,
             activity,
-            trial,
-            gathering,
-            stall_escape,
-        )
-        target = result['target']
-        result['sourceAt'] = (
-            (
-                signals[target]['sustained']['sourceAt']
-                if result.get('kind') == 'explore'
-                else signals[target].get('observedAt')
-            )
-            if target
-            else None
+            first_job,
+            paid,
         )
         result['scanAt'] = scan['at']
         result['scanStatus'] = scan['status']
+        try:
+            # 1.64: each model's last day across Darkbloom (its public models file), for the
+            # screen's per-model checks. The Manager decides without it.
+            darkbloom = network_supply_demand.facts(
+                self.h, [r['model'] for r in result['opportunities']], now
+            )
+        except Exception:
+            darkbloom = {}
+        for r in result['opportunities']:
+            r['darkbloom'] = darkbloom.get(r['model'])
         return result
-
-    def begin(self, account, device, decision, now):
-        target = decision.get('target')
-        chosen = next(
-            (r for r in decision['opportunities'] if r['model'] == target and r['eligible']), None
-        )
-        if not chosen or not 0 <= now - decision['at'] <= 30:
-            raise ValueError('The demand opportunity expired before switching.')
-        if decision.get('kind') == 'explore' and not decision.get('escapeReady'):
-            raise ValueError('The verified idle or trial evaluation window is not complete.')
-        payload = {
-            'baseline': decision['baseline'],
-            'candidate': chosen,
-            'planningMinutes': decision['planningMinutes'],
-            'reason': decision.get('reason'),
-            'explorationTrigger': decision.get('explorationTrigger'),
-            'earningsTarget': decision.get('earningsTarget'),
-            'activity': decision.get('activity'),
-            'spikeTrial': chosen.get('spikeTrial'),
-            'spikeReview': decision.get('spikeReview'),
-            'learningTrial': chosen.get('learningTrial')
-            if decision.get('explorationTrigger') == 'baseline_learning'
-            else None,
-            'kind': decision.get('kind', 'earnings'),
-            'trialMinutes': decision['policy']['trialMinutes'],
-            'activeAtDispatch': decision.get('activeAtDispatch'),
-            'workAdvancedDuringPreflight': decision.get('workAdvancedDuringPreflight'),
-            'completedTrialExit': decision.get('completedTrialExit'),
-            'trialCooldownMinutes': decision['policy']['trialCooldownMinutes'],
-        }
-        if (
-            payload['kind'] == 'explore'
-            and decision.get('explorationTrigger') not in RETURN_TRIGGERS
-            and not chosen.get('supportedReturn')
-        ):
-            anchor = comparison(
-                decision['currentModel'],
-                decision.get('earningsTarget') or {},
-                decision.get('baseline'),
-                now,
-                chosen.get('regime'),
-                decision.get('explorationTrigger'),
-                payload['trialMinutes'],
-                decision.get('expectedCurrentRate'),
-            )
-            anchor['sampling'] = bool(chosen.get('sampling'))
-            payload['economicTrial'] = anchor
-            if not payload.get('spikeTrial') and not payload.get('learningTrial'):
-                if not anchor['comparison']['qualified']:
-                    raise ValueError('The ordinary trial has no qualified frozen paid comparator.')
-                payload['ordinaryTrial'] = anchor
-        saved_gathering = decision.get('dataGathering') or {}
-        gathering = {
-            'active': bool(
-                saved_gathering.get('active')
-                and number(saved_gathering.get('endsAt'))
-                and now < saved_gathering['endsAt']
-            )
-        }
-        if saved_gathering.get('active') and not gathering['active']:
-            raise ValueError(
-                'Learning boost ended before the switch; normal trial limits apply again.'
-            )
-        with self.h.lock:
-            rules = policy(decision.get('policy'))
-            allowance = learning_limits(gathering, rules)
-            recent = self.h.db.execute(
-                """SELECT COUNT(*) AS n,SUM(COALESCE(downtime,reserved_seconds,0)) AS seconds,
-                SUM(CASE WHEN result='starting' THEN 1 ELSE 0 END) AS pending
-                FROM demand_switch_runs WHERE account=? AND device=? AND at>? AND at<=?""",
-                (account, device, now - 86400, now),
-            ).fetchone()
-            # Recompute from the verified decision legs, not an independently
-            # supplied total. Include the planned exit and its failure recovery.
-            bounded_trial = bool(payload.get('economicTrial')) or decision.get(
-                'explorationTrigger'
-            ) in ('demand_spike', 'baseline_learning')
-            reserved = (
-                chosen['outboundSeconds']
-                + chosen['returnSeconds']
-                + (chosen['outboundSeconds'] if bounded_trial else 0)
-            )
-            if (
-                recent['pending']
-                or recent['n'] >= rules['maxSwitchesPerDay']
-                or (recent['seconds'] or 0) + reserved > rules['maxDowntimeMinutes'] * 60
-            ):
-                raise ValueError('The automatic switch or downtime budget changed before restart.')
-            if (payload.get('economicTrial') or {}).get('sampling'):
-                attempts = self.runs(account, device, now, 100)
-                if (
-                    payload.get('ordinaryTrial')
-                    and discovery_retry(
-                        attempts,
-                        target,
-                        {
-                            **(chosen.get('signal') or {}),
-                            'sustained': chosen.get('sustained'),
-                            'regime': chosen.get('regime'),
-                        },
-                        now,
-                    )['held']
-                ):
-                    raise ValueError(
-                        'Recent trial evidence requires waiting before repeating this ordinary sample.'
-                    )
-                if (
-                    not sampling_budget(
-                        attempts, now, reserve=True, limit_minutes=allowance['samplingMinutes']
-                    )['qualified']
-                    or recent['n'] + 2 > rules['maxSwitchesPerDay']
-                ):
-                    raise ValueError(
-                        'The elapsed sampling allowance or reserved return attempt changed before restart.'
-                    )
-            if decision.get('explorationTrigger') == 'demand_spike':
-                attempts = self.runs(account, device, now, 100)
-                spike_count = sum(
-                    now - 86400 < r['at'] <= now
-                    and r['decision'].get('explorationTrigger') == 'demand_spike'
-                    for r in attempts
-                )
-                if (
-                    spike_count >= MAX_TRIALS_PER_DAY
-                    or recent['n'] + 2 > rules['maxSwitchesPerDay']
-                    or not chosen.get('spikeTrial')
-                ):
-                    raise ValueError(
-                        'The exceptional-trial allowance or reserved return attempt changed before restart.'
-                    )
-            if decision.get('explorationTrigger') == 'baseline_learning':
-                attempts = self.runs(account, device, now, 100)
-                learning = [
-                    r
-                    for r in attempts
-                    if now - 86400 < r['at'] <= now
-                    and r['decision'].get('explorationTrigger') == 'baseline_learning'
-                ]
-                if (
-                    any(
-                        r['model'] == target and now - allowance['repeatSeconds'] < r['at']
-                        for r in learning
-                    )
-                    or recent['n'] + 2 > rules['maxSwitchesPerDay']
-                    or not chosen.get('learningTrial')
-                ):
-                    raise ValueError(
-                        'The baseline-learning allowance or reserved return attempt changed before restart.'
-                    )
-            result = self.h.db.execute(
-                """INSERT INTO demand_switch_runs
-                (account,device,at,previous,model,payload,reserved_seconds,result)
-                VALUES(?,?,?,?,?,?,?,?)""",
-                (
-                    account,
-                    device,
-                    now,
-                    decision['currentModel'],
-                    target,
-                    json.dumps(payload, allow_nan=False),
-                    reserved,
-                    'starting',
-                ),
-            )
-            self.h.db.commit()
-            return result.lastrowid
 
     def begin_recovery(self, account, device, decision, now):
         """A same-model restart after work stopped. Counts toward the daily switch and downtime budgets."""
@@ -1894,10 +889,11 @@ class DemandOptimizer:
             self.h.db.commit()
             return result.lastrowid
 
-    def excursion_limit(self, account, device, rules, now):
-        """Why the manager may not start another excursion now, or None. Under the manager
-        maxSwitchesPerDay counts only excursion starts in the last 24 h: a return home, the
-        end of an excursion and restores never count, and older (legacy) runs don't either."""
+    def excursion_limit(self, account, device, rules, now, kind='excursion'):
+        """Why the manager may not start another excursion (or move to the recommended model,
+        `kind` 'recommend') now, or None. Under the manager maxSwitchesPerDay counts only those
+        starts in the last 24 h: a return home, the end of an excursion and restores never
+        count, and older (legacy) runs don't either."""
         rules = policy(rules)
         with self.h.lock:
             rows = self.h.db.execute(
@@ -1907,18 +903,25 @@ class DemandOptimizer:
         started = 0
         for row in rows:
             try:
-                started += json.loads(row['payload']).get('kind') == 'excursion'
+                started += json.loads(row['payload']).get('kind') in VOLUNTARY_KINDS
             except (TypeError, ValueError, AttributeError):
                 pass
         if started >= rules['maxSwitchesPerDay']:
-            return 'The daily switch limit does not allow another excursion.'
+            return 'The daily switch limit does not allow another %s.' % (
+                'move' if kind == 'recommend' else 'excursion'
+            )
         return None
 
     def begin_manager(self, account, device, decision, now):
-        """A manager move (return home, excursion). Only an excursion start counts toward the
-        daily switch limit (excursion_limit)."""
+        """A manager move (return home, excursion, a move to the recommended model). Only an
+        excursion start or a move to the recommended model counts toward the daily switch limit
+        (excursion_limit)."""
         target, kind = decision.get('target'), decision.get('kind')
-        if not target or kind not in ('home', 'excursion') or not 0 <= now - decision['at'] <= 30:
+        if (
+            not target
+            or kind not in ('home', *VOLUNTARY_KINDS)
+            or not 0 <= now - decision['at'] <= 30
+        ):
             raise ValueError('The manager decision expired before switching.')
         rules = policy(decision.get('policy'))
         manager = decision.get('manager') or {}
@@ -1936,7 +939,9 @@ class DemandOptimizer:
                 (account, device, now - 86400, now),
             ).fetchone()
             limit = (
-                self.excursion_limit(account, device, rules, now) if kind == 'excursion' else None
+                self.excursion_limit(account, device, rules, now, kind)
+                if kind in VOLUNTARY_KINDS
+                else None
             )
             if recent['pending'] or limit:
                 raise ValueError(
@@ -1960,43 +965,6 @@ class DemandOptimizer:
             self.h.db.commit()
             return result.lastrowid
 
-    def record_spike_review(self, account, device, result):
-        # Background decisions only. GET previews never commit an experiment.
-        if not result or (result.get('status') != 'keep' and not result.get('ordinary')):
-            return
-        with self.h.lock:
-            row = self.h.db.execute(
-                "SELECT payload FROM demand_switch_runs WHERE id=? AND account=? AND device=? AND result='switched'",
-                (result['runId'], account, device),
-            ).fetchone()
-            if not row:
-                return
-            payload = json.loads(row['payload'])
-            if not (
-                payload.get('spikeTrial')
-                or payload.get('learningTrial')
-                or payload.get('ordinaryTrial')
-            ):
-                return
-            if payload.get('trialResolution') or payload.get('spikeResolution'):
-                return
-            if result.get('ordinary'):
-                previous = payload.get('trialReview') or {}
-                if (
-                    previous.get('status') == result.get('status')
-                    and previous.get('reason') == result.get('reason')
-                    and 0 <= result['at'] - previous.get('at', 0) < 60
-                ):
-                    return
-                payload['trialReview'] = result
-            if result.get('status') in ('keep', 'inconclusive'):
-                payload['trialResolution' if result.get('ordinary') else 'spikeResolution'] = result
-            self.h.db.execute(
-                'UPDATE demand_switch_runs SET payload=? WHERE id=? AND account=? AND device=?',
-                (json.dumps(payload, allow_nan=False), result['runId'], account, device),
-            )
-            self.h.db.commit()
-
     def finish(self, run_id, account, device, now, result, downtime, session=None):
         if run_id is None:
             return
@@ -2007,27 +975,6 @@ class DemandOptimizer:
             ).fetchone()
             if row and session and result == 'switched':
                 payload = {**json.loads(row['payload']), 'providerSession': session}
-                prior = payload.get('spikeReview') or {}
-                if prior.get('runId') and prior.get('status') in ('return', 'waiting'):
-                    previous = self.h.db.execute(
-                        'SELECT payload FROM demand_switch_runs WHERE id=? AND account=? AND device=?',
-                        (prior['runId'], account, device),
-                    ).fetchone()
-                    if previous:
-                        old = json.loads(previous['payload'])
-                        if not old.get('trialResolution') and not old.get('spikeResolution'):
-                            old['trialResolution'] = {
-                                **prior,
-                                'status': 'returned'
-                                if prior.get('incumbent') == payload['candidate']['model']
-                                else 'paid_alternative',
-                                'at': now,
-                                'nextRunId': run_id,
-                            }
-                            self.h.db.execute(
-                                'UPDATE demand_switch_runs SET payload=? WHERE id=? AND account=? AND device=?',
-                                (json.dumps(old, allow_nan=False), prior['runId'], account, device),
-                            )
                 self.h.db.execute(
                     'UPDATE demand_switch_runs SET payload=? WHERE id=? AND account=? AND device=?',
                     (json.dumps(payload, allow_nan=False), run_id, account, device),

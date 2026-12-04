@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
-// About BloomGauge: everything is free, with no activation, trial or purchase flow.
+// About BloomGauge (More › Help › About since beta 56): everything is free, with no activation,
+// trial or purchase flow anywhere on Help.
 export async function freeAccessBrowserCases(page, url, out, engine, width) {
   let planCalls = 0;
   await page.unroute('**/api/setup');
@@ -18,19 +19,23 @@ export async function freeAccessBrowserCases(page, url, out, engine, width) {
       .click();
     await page
       .locator('.navigation-hub')
-      .getByRole('button', { name: /^About BloomGauge / })
+      .getByRole('button', { name: /^Help / })
       .click();
-    const panel = page.locator('section.bloom-plan');
-    await panel.getByRole('heading', { name: /^BloomGauge is free\./ }).waitFor();
+    const panel = page.locator('#about section.help-about');
+    await panel
+      .getByRole('heading', { level: 2, name: /^BloomGauge\b/ })
+      .waitFor();
     assert.equal(await panel.locator('textarea,input').count(), 0);
+    // The whole Help screen (actions, Troubleshooting, Guide, About), not only About.
+    const help = page.locator('#feedback, #troubleshooting, #guide, #about');
     assert.equal(
-      await panel
+      await help
         .getByRole('button', { name: /trial|activate|buy|upgrade/i })
         .count(),
       0,
     );
     assert.equal(
-      await panel
+      await help
         .getByText(/30 days remaining|one-time purchase|subscription|BloomGauge Pro/)
         .count(),
       0,

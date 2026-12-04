@@ -11,8 +11,8 @@ export const supportCategories = [
 /** Validators whose rejections are reported as `validation` issues, and what they read. */
 export const validationSources = {
   'run-status': 'the run status',
-  optimizer: 'the optimizer plan',
-  'optimizer-controls': 'the optimizer controls',
+  optimizer: 'the Manager plan',
+  'optimizer-controls': 'the Manager controls',
   'model-controls': 'the model status',
   reputation: 'the reputation reading',
 } as const;
@@ -53,6 +53,8 @@ export type SupportIssue = {
   context: SupportContext;
   /** Which validator rejected a response (validation issues only; shown, not uploaded). */
   source?: ValidationSource;
+  /** Why a request failed (action issues only; sent as diagnostics.actionReason). */
+  reason?: ActionReason;
 };
 type State = {
   prompt: SupportIssue | null;
@@ -121,24 +123,44 @@ function mute(issue: SupportIssue, duration: number) {
 export function supportContext(value: string): SupportContext {
   if (
     [
+      'now',
+      'history',
+      'rule',
+      'diagnostics',
+      // Ids from earlier builds (lib/legacy-screens), still named by old reports.
+      'pairs',
       'test',
       'results',
       'switch',
-      'pairs',
-      'diagnostics',
+      'rules',
       'optimizer-tools',
       'models',
     ].includes(value)
   )
     return 'models';
-  if (['overview', 'charts', 'credits', 'target', 'earnings'].includes(value))
+  if (
+    ['overview', 'charts', 'credits', 'reliability', 'earnings'].includes(value)
+  )
     return value === 'overview' ? 'overview' : 'earnings';
-  if (['hardware', 'energy', 'processes', 'throughput'].includes(value))
+  if (
+    [
+      'this-mac',
+      'activity',
+      'darkbloom',
+      'hardware',
+      'energy',
+      'processes',
+      'throughput',
+      'sessions',
+      'workload',
+    ].includes(value)
+  )
     return 'hardware';
-  if (['demand', 'traffic', 'fleet', 'network', 'community'].includes(value))
+  if (['demand', 'traffic', 'fleet', 'network', 'reputation'].includes(value))
     return 'network';
-  if (value === 'access' || value === 'phone') return 'phone';
-  if (['support', 'help', 'plan', 'tools'].includes(value)) return 'help';
+  if (['settings', 'access', 'phone'].includes(value)) return 'phone';
+  if (['support', 'help', 'plan', 'guide', 'tools', 'community'].includes(value))
+    return 'help';
   return supportContexts.includes(value as SupportContext)
     ? (value as SupportContext)
     : 'unknown';
@@ -161,6 +183,7 @@ export function recordSupportIssue(
   category: SupportCategory,
   area: SupportContext = context,
   source?: string,
+  reason?: ActionReason,
 ) {
   if (reporting || category === 'manual' || !valid(category, area)) return;
   const validator = validationSource(category, source);
@@ -170,9 +193,115 @@ export function recordSupportIssue(
   if (until > Date.now() || state.prompt) return;
   const issue: SupportIssue = { category, context: area };
   if (validator) issue.source = validator;
+  if (category === 'action' && actionReasons.includes(reason!))
+    issue.reason = reason;
   mute(issue, 30 * 60000);
   state = { ...state, prompt: issue };
   emit();
+}
+/**
+ * Why a model or optimizer request failed, sent as diagnostics.actionReason on an action
+ * report only: the website's list (bloom-storefront lib/support-protocol.ts ACTION_REASONS;
+ * native/support_reports.py ACTION_REASONS). The site rejects the whole report for another
+ * value, or for the key on another category. `offline` is on it for Darkbloom-offline
+ * refusals and a phone that couldn't reach the Mac, which are expected here and never reported.
+ */
+export const actionReasons = [
+  'timeout',
+  'offline',
+  'busy',
+  'refused',
+  'incomplete',
+  'server-error',
+  'unknown',
+] as const;
+export type ActionReason = (typeof actionReasons)[number];
+/** What came back before the request failed: the HTTP status, then the body once read. */
+export type ActionReply = { status: number; body?: unknown };
+export type ActionFailure = {
+  reason: ActionReason;
+  expected: boolean;
+  /** Words to show instead of the error's own (the phone couldn't reach the Mac). */
+  message?: string;
+};
+/**
+ * The phone page. The Mac's own listener answers only http://127.0.0.1 or localhost
+ * (native/collector.py permitted()); the phone's answers only through Tailscale Serve over
+ * HTTPS (native/remote.py authorize()), the listener that makes a report's surface 'phone'.
+ */
+export const onPhonePage = () => globalThis.location?.protocol === 'https:';
+export const macUnreachable =
+  'Couldn’t reach your Mac. Check it’s awake and on Tailscale, then try again.';
+/**
+ * A failed request from the model controls, Manager on/off, release or keep a pick, or the
+ * optimizer's own buttons. Expected (shown on screen, not a problem report): a busy refusal
+ * (409 'busy': another model change is running) and any other refusal the Mac app explained
+ * in words (4xx with an `error`: Darkbloom offline or stopped, the Manager or Off mode, the
+ * status changed between readings, an update in progress). The words already say what to do.
+ * On the phone, no reply at all or Tailscale Serve's own 502/503/504 (no words from the Mac
+ * app) is the link to the Mac (asleep, the phone changed networks): offline, with
+ * macUnreachable. Reported: no reply in time (timeout), no reply at all on the Mac or a 5xx
+ * (server-error, as is a 5xx in the Mac app's words on either), a 4xx without words
+ * (refused), a reply the page couldn't use (incomplete), anything else.
+ */
+export function actionFailure(
+  error: unknown,
+  reply?: ActionReply,
+  phone = onPhonePage(),
+): ActionFailure {
+  const name =
+    error && typeof error === 'object' && 'name' in error ? error.name : '';
+  const unreachable = (): ActionFailure => ({
+    reason: 'offline',
+    expected: true,
+    message: macUnreachable,
+  });
+  if (name === 'AbortError' || name === 'TimeoutError')
+    return { reason: 'timeout', expected: false };
+  // Autopilot's own requests (postAutopilot) carry no ActionReply: a 4xx there is a refusal the
+  // Mac app explained in words (nothing selected, a command already running, saved models that
+  // would not fit in memory). It is shown on screen, never a problem report.
+  if (name === 'Refused') return { reason: 'refused', expected: true };
+  if (!reply) {
+    // fetch() itself failed: BloomGauge's own service didn't answer, or the phone's link to it.
+    if (name === 'TypeError' && phone) return unreachable();
+    return {
+      reason: name === 'TypeError' ? 'server-error' : 'unknown',
+      expected: false,
+    };
+  }
+  const status = reply.status,
+    body: { error?: unknown; code?: unknown } =
+      reply.body && typeof reply.body === 'object' ? reply.body : {};
+  if (status >= 200 && status < 300)
+    // Our own checks throw plain Errors; unreadable JSON is a SyntaxError.
+    return {
+      reason:
+        name === 'Error' || name === 'SyntaxError' ? 'incomplete' : 'unknown',
+      expected: false,
+    };
+  // The same test as readRefusal (lib/manual-control.ts).
+  if (status === 409 && body.code === 'busy')
+    return { reason: 'busy', expected: true };
+  const explained = typeof body.error === 'string' && !!body.error.trim();
+  if (status >= 400 && status < 500)
+    return { reason: 'refused', expected: explained };
+  if (phone && !explained && [502, 503, 504].includes(status))
+    return unreachable();
+  if (status >= 500) return { reason: 'server-error', expected: false };
+  return { reason: 'unknown', expected: false };
+}
+/**
+ * Prompt for a report about a failed model or optimizer request, unless it was expected.
+ * Returns the failure, for its words.
+ */
+export function recordActionFailure(
+  area: SupportContext,
+  failure: ActionFailure,
+) {
+  if (!failure.expected)
+    recordSupportIssue('action', area, undefined, failure.reason);
+  return failure;
 }
 export function dismissSupportIssue() {
   if (state.prompt) mute(state.prompt, 86400000);

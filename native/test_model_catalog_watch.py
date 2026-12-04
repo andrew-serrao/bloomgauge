@@ -7,13 +7,18 @@ import json
 import pathlib
 import tempfile
 import threading
+import time
 import unittest
 from types import SimpleNamespace
 
 import model_catalog_watch as mcw
+import network_supply_demand as nsd
 import retention
 from history import History
 import test_remote
+from test_network_supply_demand import H as HOUR
+from test_network_supply_demand import T0 as DAY0
+from test_network_supply_demand import point, reading
 
 FIXTURE = pathlib.Path(__file__).with_name('model_catalog_fixture.json')
 T0 = 1_790_000_000
@@ -381,7 +386,7 @@ class PushTests(Base):
         [(key, title, body)] = self.sent
         self.assertTrue(key.startswith('catalog-new-new-model-'))
         self.assertIn('$0.45/h', body)
-        self.assertIn('4.5x what gpt-oss-20b makes', body)
+        self.assertIn('4.5× what gpt-oss-20b makes', body)
         self.assertLessEqual(len(title), 60)
         self.assertLessEqual(len(body), 240)
         # The same model never again; another model not within a day.
@@ -416,6 +421,51 @@ class PushTests(Base):
         self.assertIsNone(watch.maybe_push(T0 + 1400))
         self.ok = True
         self.assertEqual(watch.maybe_push(T0 + 1800), 'new-model')
+
+    def test_with_expected_pay_it_uses_the_managers_figure_and_its_step(self):
+        # Andrew Oct 29: one figure a model. The network-evidence rate (here 10x) is not used.
+        evidence = FakeEvidence(
+            {'new-model': (1.0, 0.5), 'gpt-oss-20b': (0.1, 0.05)}, served='gpt-oss-20b'
+        )
+        rows = {
+            'new-model': {'usdPerHour': 0.05, 'low': 0.03, 'tier': 'class', 'basis': {'source': 'class'}},
+            'gpt-oss-20b': {'usdPerHour': 0.04, 'low': 0.02, 'tier': 'own', 'basis': {'source': 'own'}},
+        }
+        asked = []
+
+        def expected(models, now):
+            asked.append(list(models))
+            return {m: rows.get(m) for m in models}
+
+        watch = self.arrived(evidence, expected=expected)
+        watch.set_push({'action': 'push', 'enabled': True}, T0 + 700)
+        self.assertIsNone(watch.maybe_push(T0 + 1000))  # 1.25x: not twice
+        self.assertEqual(asked[-1], ['new-model', 'gpt-oss-20b'])
+        rows['new-model'] = {'usdPerHour': 0.2, 'low': 0.08, 'tier': 'network', 'basis': {}}
+        self.assertIsNone(watch.maybe_push(T0 + 1400))  # step 4 never counts
+        rows['new-model'] = {'usdPerHour': 0.2, 'low': 0.03, 'tier': 'class', 'basis': {'source': 'class'}}
+        self.assertIsNone(watch.maybe_push(T0 + 1800))  # its band reaches below the reference
+        rows['new-model']['low'] = 0.08
+        self.assertEqual(watch.maybe_push(T0 + 2200), 'new-model')
+        [(_, _, body)] = self.sent
+        self.assertIn('$0.20/h here', body)
+        self.assertIn('5.0× what gpt-oss-20b makes', body)
+        self.assertIn("The Manager's estimate (List price, step 3 of 4)", body)
+        self.assertNotIn('public network data', body)
+        self.assertLessEqual(len(body), 240)
+
+    def test_step_words_match_the_apps_tag(self):
+        words = mcw.expected_source.step_words
+        self.assertEqual(words({'tier': 'own', 'basis': {}}), 'Your pay, step 1 of 4')
+        self.assertEqual(
+            words({'tier': 'own', 'basis': {'ownWeight': 0.6}}),
+            'Your pay + Macs like yours, step 1 of 4',
+        )
+        self.assertEqual(words({'tier': 'own', 'basis': {'ownWeight': 0.95}}), 'Your pay, step 1 of 4')
+        self.assertEqual(words({'tier': 'class', 'basis': {'source': 'shared'}}), 'Macs like yours, step 2 of 4')
+        self.assertEqual(words({'tier': 'class', 'basis': {'source': 'class'}}), 'List price, step 3 of 4')
+        self.assertEqual(words({'tier': 'network'}), 'Rough, step 4 of 4')
+        self.assertEqual(words(None), '')
 
     def test_settings_are_strict(self):
         watch = self.make()
@@ -470,6 +520,26 @@ class ViewTests(Base):
             i for i in watch.view(t + 1000)['items'] if (i['model'], i['kind']) == ('old-a', 'left')
         ]
         self.assertIsNone(dropped[0]['here'])
+
+    def test_a_model_this_mac_offers_that_the_models_file_says_is_short_is_news_not_a_record(self):
+        short = [point(100, loaded=4, busy=1)] * 14 + [point(100, no_free=5, loaded=4, busy=1)] * 10
+        data = reading(
+            DAY0,
+            HOUR,
+            {'offered-a': short, 'other-b': short},
+            summary={m: {'status': 'needs_machines'} for m in ('offered-a', 'other-b')},
+        )
+        nsd.save(self.history, data)
+        watch = self.make(this_mac=lambda: (['offered-a'], ['offered-a', 'other-b']))
+        view = watch.view()
+        self.assertEqual([(i['kind'], i['model']) for i in view['items']], [('need', 'offered-a')])
+        need = view['items'][0]
+        self.assertEqual((need['needHours'], need['needOf']), (10, 12))
+        self.assertEqual(need['at'], DAY0 + 24 * HOUR)
+        self.assertEqual(self.events(), [])  # derived each time: nothing recorded or pushed
+        # a Mac that offers nothing, or a reading gone stale, has no such item
+        self.assertEqual(self.make(this_mac=lambda: ([], [])).view()['items'], [])
+        self.assertEqual(watch.view(time.time() + 10 * 86400)['items'], [])
 
     def test_events_are_kept_ninety_days(self):
         watch = self.make()

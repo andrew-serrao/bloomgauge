@@ -1,3 +1,5 @@
+import type { FirstRequestLine } from './optimizer-manager';
+
 export type CacheAuthorization = {
   status: 'ready' | 'required' | 'unknown';
   detail: string;
@@ -12,9 +14,25 @@ export type ManualModel = {
   startReason: string | null;
   canSwitch: boolean;
   switchReason: string | null;
+  /** Only BloomGauge's memory estimate holds this switch: "Switch anyway" may send it. */
+  memoryShortOnly?: boolean;
   requiresRuntimeVerification: boolean;
   memoryGB?: number | null;
   loadBudget?: { afterUnloadGB: number; requiredGB: number } | null;
+  /** Its files are on this Mac (absent from older backends). */
+  downloaded?: boolean;
+  /** Darkbloom's catalog marks it inactive (absent from older backends). */
+  retired?: boolean;
+  /**
+   * Enrolled in Darkbloom Autopilot, on the Mac: it passes every check but Autopilot's, so
+   * "Turn off Autopilot and switch" can pick it (native/manual_selection.py rows).
+   */
+  afterAutopilot?: boolean;
+  /**
+   * How soon a switch to it usually gets its first paid request (native/first_request.py):
+   * the confirmation's one line. Absent from older backends; null for a pair.
+   */
+  firstRequest?: FirstRequestLine | null;
   cacheRecovery?: {
     needed: boolean;
     canAttempt: boolean;
@@ -31,9 +49,30 @@ export type ManualControl = {
   mode: string;
   models: ManualModel[];
   queuedModel?: string | null;
+  /** 'manual' for a pick in these controls; other kinds are BloomGauge's own restores. */
+  requestedKind?: string | null;
   switching: boolean;
   switchingModel?: string | null;
+  /** Who started the running switch: you, manager, optimizer or bloomgauge (a restore). */
+  switchingBy?: string | null;
+  switchingSince?: number | null;
+  /** This Mac's usual seconds from start to ready for the switching model, when known. */
+  switchEstimateSeconds?: number | null;
+  /** A pick made under the Manager, switching now: it becomes the pin when it lands. */
+  managerPick?: string | null;
+  /** Your trial with the Manager off ("Try X for 2 h"): native/manual_selection.manual_trial_view. */
+  trial?: ManualTrialView | null;
+  /**
+   * Why a pick can't be taken right now (update, closing, switch, queued, warmup, command)
+   * and the backend's words for it. Absent from older backends.
+   */
+  busyKind?: string | null;
+  busyReason?: string | null;
   requestId?: string | null;
+  /** The queued pick waits only on BloomGauge's memory estimate: "Switch anyway" is offered. */
+  memoryShort?: boolean;
+  /** "Switch anyway" was asked for the queued pick. */
+  memoryOverride?: boolean;
   canCancel: boolean;
   status: string;
   detail: string;
@@ -63,8 +102,12 @@ export type ManualControl = {
     detail: string;
     at: number;
     kind: 'start' | 'switch';
+    /** Your pick couldn't load, so the model that was running is back (detail says why). */
+    recovered?: boolean;
   } | null;
   warmup?: { status: string; detail: string; model?: string } | null;
+  /** 59: per-model lines and Re-check (native/model_readiness.model_readings). */
+  readings?: unknown;
   queue?: {
     ageSeconds?: number | null;
     idleSeconds: number;
@@ -88,9 +131,32 @@ const receipt = (v: unknown) =>
 const cacheAuthorizationStatus = (v: unknown) =>
   ['ready', 'required', 'unknown'].includes(String(v));
 
+/** Your trial with the Manager off, as the Mac reports it (the 3-second control status and the
+ * model controls' view both carry it). `startedAt` null: its switch is still under way;
+ * `until` null: until you end it. */
+export type ManualTrialView = {
+  requestId?: string | null;
+  model: string;
+  from?: string | null;
+  hours?: number | null;
+  startedAt?: number | null;
+  until?: number | null;
+  ended?: boolean;
+};
+export function validManualTrial(v: unknown): v is ManualTrialView {
+  return (
+    record(v) &&
+    string(v.model) &&
+    optionalString(v.from) &&
+    optionalString(v.requestId) &&
+    ['hours', 'startedAt', 'until'].every((k) => optionalNumber(v[k])) &&
+    optionalBool(v.ended)
+  );
+}
 export function validManualControl(v: unknown): v is ManualControl {
   if (
     !record(v) ||
+    !(v.trial == null || validManualTrial(v.trial)) ||
     !number(v.at) ||
     v.at <= 0 ||
     !string(v.session) ||
@@ -100,13 +166,23 @@ export function validManualControl(v: unknown): v is ManualControl {
     typeof v.switching !== 'boolean' ||
     typeof v.canCancel !== 'boolean' ||
     !optionalBool(v.remote) ||
+    !optionalBool(v.memoryShort) ||
+    !optionalBool(v.memoryOverride) ||
     ![
       'currentModel',
       'queuedModel',
+      'requestedKind',
       'switchingModel',
+      'switchingBy',
+      'managerPick',
+      'busyKind',
+      'busyReason',
       'requestId',
       'controlError',
     ].every((k) => optionalString(v[k])) ||
+    !['switchingSince', 'switchEstimateSeconds'].every((k) =>
+      optionalNumber(v[k]),
+    ) ||
     !Array.isArray(v.models) ||
     v.models.length > 256 ||
     new Set(v.models.filter(record).map((m) => m.id)).size !== v.models.length
@@ -156,7 +232,9 @@ export function validManualControl(v: unknown): v is ManualControl {
       !string(m.name) ||
       typeof m.available !== 'boolean' ||
       !optionalString(m.reason) ||
-      !optionalNumber(m.memoryGB)
+      !optionalNumber(m.memoryGB) ||
+      !(m.downloaded == null || typeof m.downloaded === 'boolean') ||
+      !(m.retired == null || typeof m.retired === 'boolean')
     )
       return false;
     // Older backends remain readable, but the new action is never enabled without its contract.
@@ -242,6 +320,10 @@ export type ManualRequest =
       expectedProvider: string;
       expectedSession: string;
       verifyRuntime: boolean;
+      /** With the Manager on: a trial for 1, 2 or 4 h (0: until you end it), not a pin. */
+      trialHours?: TrialHours;
+      /** "Switch anyway": Darkbloom's own memory check decides (memoryShortOnly rows). */
+      memoryOverride?: boolean;
     }
   | { action: 'provider-stop'; requestId: string; expectedProvider: string };
 export const manualRequestKey = 'bloom-manual-pending-v1';
@@ -265,6 +347,8 @@ export function readManualRequest(raw: string | null): ManualRequest | null {
             'expectedProvider',
             'expectedSession',
             'verifyRuntime',
+            'trialHours',
+            'memoryOverride',
           ]
         : ['action', 'requestId', 'expectedProvider'];
     if (Object.keys(v).some((k) => !keys.includes(k))) return null;
@@ -273,7 +357,10 @@ export function readManualRequest(raw: string | null): ManualRequest | null {
       string(v.model) &&
       !!v.model &&
       string(v.expectedSession) &&
-      typeof v.verifyRuntime === 'boolean'
+      typeof v.verifyRuntime === 'boolean' &&
+      (v.trialHours === undefined ||
+        TRIAL_HOURS.includes(v.trialHours as TrialHours)) &&
+      (v.memoryOverride === undefined || v.memoryOverride === true)
       ? (v as ManualRequest)
       : null;
   } catch {
@@ -284,6 +371,7 @@ export function manualRequest(
   state: ManualControl,
   model: string,
   requestId: string,
+  trialHours?: TrialHours,
 ): ManualRequest {
   return {
     action: 'select',
@@ -293,7 +381,119 @@ export function manualRequest(
     expectedSession: state.session,
     verifyRuntime: !!state.models.find((m) => m.id === model)
       ?.requiresRuntimeVerification,
+    ...(trialHours !== undefined ? { trialHours } : {}),
+    ...(() => {
+      const row = state.models.find((m) => m.id === model);
+      return row?.memoryShortOnly && !row.canSwitch ? { memoryOverride: true } : {};
+    })(),
   };
+}
+
+/** A trial's length: 1, 2 or 4 hours, or 0 (until you end it). */
+export type TrialHours = 0 | 1 | 2 | 4;
+export const TRIAL_HOURS: readonly TrialHours[] = [1, 2, 4, 0];
+export function trialLabel(hours: TrialHours): string {
+  return hours === 0 ? 'until I stop' : `${hours} h`;
+}
+/** When a trial starting now would end ("at 12:40"), or null for "until I stop". */
+export function trialEnds(hours: TrialHours, now = Date.now() / 1000) {
+  return hours === 0 ? null : now + hours * 3600;
+}
+
+/** Off: the safety net a pick keeps (native/optimizer.py: a pick that can't load again within
+ * 10 minutes goes back to the model that was running, and says why). */
+export const OFF_SAFETY_NET =
+  'If it can’t load, BloomGauge goes back to the model that was running.';
+
+/** The trial's line in the confirmation: what Try does, and when it goes back. */
+export function trialText(
+  label: string,
+  home: string,
+  hours: TrialHours,
+  now = Date.now() / 1000,
+  managed = true,
+): string {
+  const ends = trialEnds(hours, now);
+  const back =
+    ends == null
+      ? `until you end it, then goes back to ${home}`
+      : `for ${hours === 1 ? '1 hour' : `${hours} hours`}, then goes back to ${home} at ${new Date(ends * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+  // With the Manager off the trial is BloomGauge's own: the same switch, then the same switch
+  // back (native/optimizer.manual_trial_tick); automatic switching stays off.
+  return `Try: ${managed ? 'the Manager' : 'BloomGauge'} runs ${label} and keeps it running ${back}. If it can’t load, it goes back sooner and says why.`;
+}
+/** "1 h 20 m", "45 m" or "under a minute": how long until a trial goes back. */
+export function trialCountdown(until: number, now = Date.now() / 1000): string {
+  if (until - now < 60) return 'under a minute';
+  const minutes = Math.ceil((until - now) / 60);
+  const h = Math.floor(minutes / 60),
+    m = minutes % 60;
+  return h ? (m ? `${h} h ${m} m` : `${h} h`) : `${m} m`;
+}
+/** The countdown line on Control → Now for your trial with the Manager off ("Trying Qwen 3.8 ·
+ * back to Gemma in 1 h 20 m"), or null: no trial, or the serving model is no longer its. */
+export function manualTrialBanner(
+  trial: ManualTrialView | null | undefined,
+  current: string | null | undefined,
+  label: (id: string) => string = (id) => id,
+  now = Date.now() / 1000,
+): { title: string; target: string; ending: boolean } | null {
+  if (!trial) return null;
+  const started = trial.startedAt != null;
+  if (started && current && current !== trial.model) return null;
+  const home = trial.from ? label(trial.from) : 'the model that was running';
+  const name = label(trial.model);
+  const title = trial.ended
+    ? `Ending the trial of ${name} · back to ${home} once the current job finishes`
+    : !started
+      ? `Switching to ${name} for a trial · back to ${home} ${trial.hours ? `after ${trial.hours} h` : 'when you end it'}`
+      : trial.until != null
+        ? `Trying ${name} · back to ${home} in ${trialCountdown(trial.until, now)}`
+        : `Trying ${name} until you end it · back to ${home} when you do`;
+  return { title, target: trial.model, ending: !!trial.ended };
+}
+/** What a pick does to automatic control, in the model controls' words (their confirmation,
+ * and "Try it" on Why not earning?): with the Manager on, the pick becomes the model it holds
+ * (manager.manual_queued), a lasting change until the owner chooses Manager on again (the
+ * release in Optimizer's mode picker); otherwise automatic switching stays off
+ * (manual_selection). */
+export function manualPickEffect(label: string, managed: boolean): string {
+  return managed
+    ? `The Manager keeps ${label} running and won’t switch away from it until you choose Manager again.`
+    : 'Automatic switching stays off.';
+}
+/** The model controls' confirmation text for a pick: Start, Switch, Prepare, Keep or Pin. */
+export function manualConsequence({
+  label,
+  current,
+  fit,
+  stopped,
+  sameRunning,
+  setup,
+  managed,
+}: {
+  label: string;
+  /** The running model's name ("instead of …"), or ''. */
+  current: string;
+  /** The memory check in a few words, or ''. */
+  fit: string;
+  stopped: boolean;
+  /** The pick is the model already running. */
+  sameRunning: boolean;
+  /** Pre-warming still needs its one-time setup (endpointSetupRequired). */
+  setup: boolean;
+  /** The Manager is on: the pick becomes its pin. */
+  managed: boolean;
+}): string {
+  return stopped
+    ? `Starts Darkbloom with ${label} and checks that it is loaded.${fit ? ` ${fit}.` : ''}`
+    : sameRunning && !setup
+      ? managed
+        ? `Nothing restarts. The Manager keeps ${label} running, restores it if it fails and won’t switch away from it until you choose Manager again.`
+        : `Nothing restarts. Automatic switching turns off and ${label} keeps serving.`
+      : sameRunning
+        ? `Sets up pre-warming for ${label}. Darkbloom restarts once and accepted requests finish first.`
+        : `Darkbloom restarts with ${label}${current ? ` instead of ${current}` : ''}; with Darkbloom 0.9.9 or later, accepted requests finish first.${fit ? ` ${fit}.` : ''} ${manualPickEffect(label, managed)}`;
 }
 export function manualRequestObserved(
   state: ManualControl,
@@ -339,7 +539,11 @@ export function manualBlocker(
     (state!.selectionResult &&
       ['queued', 'working'].includes(state!.selectionResult.status))
   )
-    return 'Waiting for the current model command to finish.';
+    return (
+      state!.busyReason || 'Waiting for the current model command to finish.'
+    );
+  // A pre-warm check or a Darkbloom command still running: the backend says which.
+  if (state!.busyReason) return state!.busyReason;
   if (p.status === 'unavailable' && p.detail) return p.detail;
   if (!['stopped', 'running'].includes(p.status))
     return 'Checking whether Darkbloom is running. Your selection is saved here.';
@@ -361,12 +565,79 @@ export function manualBlocker(
       (stopped ? target.startReason : target.switchReason) ||
       'This model is unavailable on this Mac right now.'
     );
-  if (
-    !stopped &&
-    model === state!.currentModel &&
-    state!.mode === 'observe' &&
-    !p.endpointSetupRequired
-  )
-    return 'This model is already running.';
+  // The running model with Manual on is not a blocker: the button reads "Already running"
+  // and is disabled (nothingToDo); a line saying so again looked like an error (Oct 6).
   return null;
+}
+
+/**
+ * A refused model or optimizer command, from its reply. `busy`: refused only because another
+ * model change is running (409, code 'busy'). That is expected, the page says what to wait
+ * for, and it is not a problem to report. Other refusals keep the backend's words.
+ */
+export function readRefusal(
+  status: number,
+  body: unknown,
+  fallback: string,
+): { message: string; busy: boolean } {
+  const error =
+    record(body) && string(body.error) && body.error.trim()
+      ? body.error.trim()
+      : fallback;
+  const busy = status === 409 && record(body) && body.code === 'busy';
+  return { message: error, busy };
+}
+
+/** A failed or cancelled pick's card says the switch "never started" (Oct 21: a long request
+ * outlasted Darkbloom's wait). Once that same model is the one serving, because Darkbloom
+ * restarted or the Manager restored it, the card is no longer true, so it goes. A pick that
+ * went back to the old model keeps its card (`recovered`). */
+export function pickResultStillTrue<
+  T extends { status: string; model: string; recovered?: boolean },
+>(result: T | null, serving: string[]): result is T {
+  if (!result || !['failed', 'cancelled'].includes(result.status)) return false;
+  return !!result.recovered || !serving.includes(result.model);
+}
+
+/** Pre-warming's one-time setup as the Mac says it: the backend's own sentence for this points
+ * at the page you are on, so on the Mac this one replaces it. */
+export const PREWARM_SETUP_TEXT =
+  'Pre-warming is set up the next time you choose a model and Confirm.';
+
+/**
+ * What "Model & service details" says about pre-warming and Darkbloom's setup, each fact once.
+ * The fold used to print the setup sentence, the backend's own words for it and the control
+ * error that repeats them: three lines for one thing (Oct 24 audit, L-1). From a phone the
+ * backend's words stay, since they name the Mac.
+ */
+export function serviceNotes(
+  state: ManualControl | null | undefined,
+  stopped: boolean,
+): string[] {
+  const provider = state?.providerControl;
+  if (!provider) return [];
+  const notes: string[] = [];
+  const add = (text: string | null | undefined) => {
+    const line = (text ?? '').trim();
+    if (line && !notes.includes(line)) notes.push(line);
+  };
+  if (provider.endpointSetupRequired) {
+    add(
+      state?.remote
+        ? provider.endpointDetail || PREWARM_SETUP_TEXT
+        : PREWARM_SETUP_TEXT,
+    );
+  } else if (!stopped && provider.endpoint !== 'ready') {
+    add(provider.endpointDetail || 'Pre-warming not ready yet');
+  }
+  add(provider.configurationIssue);
+  // The control error repeats the endpoint's words while pre-warming isn't ready.
+  if (
+    state?.controlError &&
+    provider.status === 'running' &&
+    state.controlError.trim() !== (provider.endpointDetail ?? '').trim()
+  ) {
+    add(state.controlError);
+  }
+  return notes;
 }

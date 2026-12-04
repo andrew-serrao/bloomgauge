@@ -15,6 +15,10 @@ from workload import aggregate, credit_measurements
 
 VERSION = 'price-pressure-v1'
 LOOKBACK = 7 * 86400
+# The most saved readings one scores_report opens. A reading is about 11 KB and one is saved a
+# minute, so 30 days would be 43,000 of them; a bucket many readings wide barely moves when it
+# is the mean of every few.
+SCORE_READINGS = 3000
 
 
 def coverage(intervals, start, end):
@@ -68,7 +72,12 @@ def factors(rows, price, mix, now):
     covered = min(1, len(valid) / 30)
     last = values[-1]['at'] if values else None
     fresh = last is not None and 0 <= now - last <= 90
-    pressure = sum(r['active'] / r['warm'] for r in valid) / len(valid) if valid else None
+    # Load as everywhere else in the app (1.63): active + queued requests per warm Mac, the load the
+    # pay curves that price it (lib/model-pay.ts) and Overview's Load are read on. Until 1.63 it
+    # was active only, so readings saved before then read a little low for up to LOOKBACK.
+    pressure = (
+        sum((r['active'] + r['queued']) / r['warm'] for r in valid) / len(valid) if valid else None
+    )
     measured = comparison(mix, price)
     fraction = measured['inputFraction']
     enough_mix = bool(
@@ -202,6 +211,12 @@ class OpportunityLab:
             raise ValueError('Invalid opportunity period')
         with read_view(self.store) as view:
             return report(view, account, device, start, min(end, now), now)
+
+    def scores(self, account, device, start, end, now):
+        if not all(number(v) for v in (start, end, now)) or end <= start:
+            raise ValueError('Invalid opportunity period')
+        with read_view(self.store) as view:
+            return scores_report(view, account, device, start, min(end, now), now)
 
 
 def outcome_inputs(store, account, device, start, end):
@@ -425,8 +440,11 @@ def smoothing_comparison(observations):
     }
 
 
-def report(store, account, device, start, end, now):
-    db = store.h.db
+def reading_span(db, account, device, start, end):
+    """What this Mac has saved (first, last and how many readings, and the latest one) and the
+    history bucket a window of it is answered in: `low`, where the window starts once it is cut
+    to the first reading, and `step`, the seconds a bucket covers (about 300 buckets, never under
+    a minute)."""
     first, last, count = db.execute(
         'SELECT MIN(at),MAX(at),COUNT(*) FROM opportunity_observations WHERE account=? AND device=? AND version=?',
         (account, device, VERSION),
@@ -438,6 +456,73 @@ def report(store, account, device, start, end, now):
     # Bound response density while keeping real collection gaps as explicit nulls.
     low = max(start, first or start)
     step = max(60, math.ceil(max(0, end - low) / 300 / 60) * 60)
+    return first, last, count, latest, low, step
+
+
+def scores_report(store, account, device, start, end, now):
+    """The chart's slice of report() (GET /api/opportunities?view=scores): per bucket, each
+    model's mean score and the mean load behind it, and the latest reading. None of the study the
+    Analysis page keeps (evaluations, switches, smoothing) is read, and at most SCORE_READINGS
+    saved readings are opened, one in every `gap` seconds (every minute up to about two days),
+    where report() opens and replays every one of them."""
+    db = store.h.db
+    first, last, count, latest, low, step = reading_span(db, account, device, start, end)
+    gap = max(60, math.ceil(max(0, end - low) / SCORE_READINGS / 60) * 60)
+    picked, slot = [], None
+    for row in db.execute(
+        """SELECT rowid,at FROM opportunity_observations WHERE account=? AND device=? AND version=?
+        AND at>=? AND at<? ORDER BY at""",
+        (account, device, VERSION, low, end),
+    ):
+        key = int((row['at'] - low) // gap)
+        if key != slot:
+            slot = key
+            picked.append((row['rowid'], row['at']))
+    sums = defaultdict(dict)
+    for rowid, at in picked:
+        payload = db.execute(
+            'SELECT payload FROM opportunity_observations WHERE rowid=?', (rowid,)
+        ).fetchone()['payload']
+        cells = sums[int((at - low) // step)]
+        for m in json.loads(payload)['models']:
+            score, load = m.get('score'), m.get('pressure')
+            # A score always comes with its load; the two means must be of the same readings.
+            if not number(score) or not number(load):
+                continue
+            cell = cells.setdefault(m['id'], [0.0, 0.0, 0])
+            cell[0] += score
+            cell[1] += load
+            cell[2] += 1
+    history = []
+    for bucket in range(int(max(0, end - low) // step) + 1) if picked else []:
+        cells = sums.get(bucket, {})
+        history.append(
+            {
+                'at': low + bucket * step,
+                'scores': {m: c[0] / c[2] for m, c in cells.items()},
+                'loads': {m: c[1] / c[2] for m, c in cells.items()},
+            }
+        )
+    return {
+        'at': now,
+        'version': VERSION,
+        'passive': True,
+        'from': start,
+        'to': end,
+        'bucketSeconds': step,
+        'coverageStart': first,
+        'coverageEnd': last,
+        'observations': count,
+        'readings': len(picked),
+        'fresh': last is not None and 0 <= now - last <= 120,
+        'latest': json.loads(latest['payload']) if latest else None,
+        'history': history,
+    }
+
+
+def report(store, account, device, start, end, now):
+    db = store.h.db
+    first, last, count, latest, low, step = reading_span(db, account, device, start, end)
     rows = db.execute(
         """SELECT at,payload FROM opportunity_observations WHERE account=? AND device=? AND version=?
         AND at>=? AND at<? ORDER BY at""",

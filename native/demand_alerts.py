@@ -13,6 +13,7 @@ from datetime import datetime
 from demand_baselines import read_view
 
 LOOKBACK = 30 * 86400
+USUAL_LOOKBACK = 7 * 86400  # the app's usual: the last 7 days (lib/model-load.ts usualAtHour)
 SCAN_SECONDS = 60
 RECENT_SECONDS = 300
 FRESH_SECONDS = 90
@@ -52,14 +53,14 @@ def _samples(marks):
 def _medians(db, models, now, context):
     """Median load and pressure per model over the lookback, before the recent window.
 
-    With `context` (weekend flag, three local hours) only those samples count,
-    and only from local dates with at least 30 minutes of them. SQLite localtime
-    applies each timestamp's own DST rule. Returns one row per model.
+    With `context` (the local hour of day) only the samples in that hour count, over the
+    last 7 days and before the last hour, and only from local dates with at least 30
+    minutes of them. SQLite localtime applies each timestamp's own DST rule. Without it:
+    all hours of the last 30 days. Returns one row per model.
     """
     marks = ','.join('?' for _ in models)
     where = (
-        """AND ((CAST(strftime('%w',at,'unixepoch','localtime') AS INTEGER)+6)%7>=5)=?
-        AND CAST(strftime('%H',at,'unixepoch','localtime') AS INTEGER) IN (?,?,?)"""
+        """AND CAST(strftime('%H',at,'unixepoch','localtime') AS INTEGER)=?"""
         if context
         else ''
     )
@@ -81,8 +82,8 @@ def _medians(db, models, now, context):
         FROM ranked GROUP BY model""",
         (
             *models,
-            now - LOOKBACK,
-            int(now // 30) * 30 - RECENT_SECONDS,
+            now - (USUAL_LOOKBACK if context else LOOKBACK),
+            int(now // 30) * 30 - (3600 if context else RECENT_SECONDS),
             now,
             *(context or ()),
             60 if context else 0,
@@ -94,20 +95,21 @@ def _medians(db, models, now, context):
 def usual_levels(db, models, now):
     """The app's one "usual" network demand for each model.
 
-    Usual = the median 30-second reading on the same kind of day (weekday or
-    weekend) within an hour of this time of day, over the last 30 days. It
-    needs two hours of such samples from at least three dates. A median of the
-    same time of day is what a reading at this hour normally looks like; a
-    mean of all hours is pulled up by busy hours and bursts, so it made quiet
-    look like the norm. Until the time-of-day level exists, alerts fall back to
-    the median of all hours ('all_hours'); the Pulse overlay shows no ratio.
+    Usual = the median 30-second reading in this local hour of the day over the
+    last 7 days, the hour in progress left out: the glossary's definition and
+    the app's (lib/model-load.ts usualLoad). It needs two hours of such samples
+    from at least three dates. A median of the same hour is what a reading at
+    this hour normally looks like; a mean of all hours is pulled up by busy
+    hours and bursts, so it made quiet look like the norm. Until that exists,
+    alerts fall back to the median of all hours of the last 30 days
+    ('all_hours'); the Pulse overlay shows no ratio.
     The caller holds the connection's lock.
     """
     models = list(models)
     if not models:
         return {}
     clock = datetime.fromtimestamp(now)
-    context = (int(clock.weekday() >= 5), *((clock.hour + d) % 24 for d in (-1, 0, 1)))
+    context = (clock.hour,)
 
     def level(row, scope):
         return {
@@ -121,7 +123,7 @@ def usual_levels(db, models, now):
     result = {}
     for model, row in _medians(db, models, now, context).items():
         if row['n'] >= MIN_BASELINE_SAMPLES and row['days'] >= 3:
-            result[model] = level(row, 'daytype_hour')
+            result[model] = level(row, 'daytype_hour')  # name kept: capacity_feed, guardian and pulse_demand match it
     rest = [model for model in models if model not in result]
     broad = _medians(db, rest, now, None) if rest else {}
     for model in rest:
@@ -402,7 +404,7 @@ class DemandAlerts:
                             **row,
                             'at': now,
                             'status': 'spike',
-                            'detail': 'Sustained network concurrency pressure spike. Local earnings are historical observations, not a forecast of this spike.',
+                            'detail': 'Sustained network concurrency pressure spike. Local earnings are historical observations, not an estimate for this spike.',
                         }
                         inserted = self.h.db.execute(
                             """INSERT OR IGNORE INTO demand_alert_events(account,device,model,at,payload)

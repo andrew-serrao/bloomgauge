@@ -3,21 +3,23 @@ import { recordSupportIssue } from '@/lib/support-issues';
 import { startChartPolling } from '@/lib/chart-polling';
 import { usePageVisible } from '@/lib/use-page-visibility';
 import { useScreenActive } from './app-navigation';
-import { useEffect, useRef, useState } from 'react';
+import { countFeature } from '@/lib/feature-counts';
 import {
-  Check,
-  Copy,
-  ExternalLink,
-  ShieldCheck,
-  Smartphone,
-} from 'lucide-react';
+  CUSTOM_PORT_MAX,
+  CUSTOM_PORT_MIN,
+  customPort,
+  DEFAULT_PHONE_PORT,
+  PHONE_PORTS,
+  plainLogin,
+  PORT_WHY,
+  refusedLine,
+  startingPort,
+  TAGGED_LOGIN_WHY,
+} from '@/lib/phone-access';
+import { useEffect, useRef, useState } from 'react';
+import { Check, Copy, ExternalLink } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '@/components/ui/collapsible';
 
 type Access = {
   status: string;
@@ -33,6 +35,15 @@ type Access = {
   operationRevision?: number;
   statusRevision?: number;
   statusInstance?: string;
+  /** A Tailscale-tagged Mac: no owner, so setup asks for the login to allow. */
+  tagged?: boolean;
+  logins?: string[];
+  /** A device was refused as not the owner lately (the Mac's view only; its domain only). */
+  refused?: { domain: string | null };
+  /** The saved Serve port (Tailscale) while phone access is on (null before setup), and the
+   * offered ports another service on this Mac already uses. */
+  port?: number | null;
+  portsInUse?: number[];
 };
 
 function validAccess(value: unknown): value is Access {
@@ -51,21 +62,51 @@ function validAccess(value: unknown): value is Access {
     [access.operationRevision, access.statusRevision].every(
       (value) =>
         value === undefined || (Number.isSafeInteger(value) && value >= 0),
-    )
+    ) &&
+    (access.tagged === undefined || typeof access.tagged === 'boolean') &&
+    (access.logins === undefined ||
+      (Array.isArray(access.logins) &&
+        access.logins.every((login) => typeof login === 'string'))) &&
+    (access.refused === undefined ||
+      (!!access.refused &&
+        typeof access.refused === 'object' &&
+        (access.refused.domain === null ||
+          typeof access.refused.domain === 'string'))) &&
+    (access.port === undefined ||
+      access.port === null ||
+      Number.isInteger(access.port)) &&
+    (access.portsInUse === undefined ||
+      (Array.isArray(access.portsInUse) &&
+        access.portsInUse.every((port) => Number.isInteger(port))))
   );
 }
 
-export function PhoneAccess({ alwaysOpen = false }: { alwaysOpen?: boolean }) {
+/** More › Settings › #phone: private phone access (beta 56: always open, its own section). */
+export function PhoneAccess() {
   const pageVisible = usePageVisible();
   const screenActive = useScreenActive();
-  const [expanded, setOpen] = useState(false),
-    [data, setData] = useState<Access | null>(null);
+  const [data, setData] = useState<Access | null>(null);
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
     [copied, setCopied] = useState(false),
+    [login, setLogin] = useState(''),
+    // The port picked in setup ('custom': the typed one); null until the person picks.
+    [portChoice, setPortChoice] = useState<string | null>(null),
+    [typedPort, setTypedPort] = useState(''),
     [needsRefresh, setNeedsRefresh] = useState(false),
     [refreshKey, setRefreshKey] = useState(0);
-  const open = alwaysOpen || expanded;
+  const inUse = data?.portsInUse ?? [];
+  const pickedPort =
+    portChoice ??
+    String(
+      // The saved port, unless another service took it ('conflict').
+      data?.port && data.status !== 'conflict' && !inUse.includes(data.port)
+        ? data.port
+        : startingPort(inUse),
+    );
+  const port =
+    pickedPort === 'custom' ? customPort(typedPort) : Number(pickedPort);
+  const portReady = port !== null && !inUse.includes(port);
   const address = useRef<HTMLInputElement>(null);
   const actionRequest = useRef<AbortController | null>(null);
   const updateEpoch = useRef(0);
@@ -126,9 +167,9 @@ export function PhoneAccess({ alwaysOpen = false }: { alwaysOpen?: boolean }) {
       onError: (error) => {
         if (!actionRequest.current) setError(error.message);
       },
-      intervalMs: open ? 5000 : 30000,
+      intervalMs: 5000,
     });
-  }, [open, pageVisible, screenActive, busy, refreshKey]);
+  }, [pageVisible, screenActive, busy, refreshKey]);
   async function change(action: 'enable' | 'disable') {
     if (
       actionRequest.current ||
@@ -158,7 +199,13 @@ export function PhoneAccess({ alwaysOpen = false }: { alwaysOpen?: boolean }) {
               'Content-Type': 'application/json',
               'X-Bloom-Action': 'remote-access',
             },
-            body: JSON.stringify({ action }),
+            body: JSON.stringify(
+              action !== 'enable'
+                ? { action }
+                : data.tagged
+                  ? { action, port, login: login.trim() }
+                  : { action, port },
+            ),
             signal: request.signal,
           });
           const value: unknown = await response.json();
@@ -210,40 +257,30 @@ export function PhoneAccess({ alwaysOpen = false }: { alwaysOpen?: boolean }) {
     } catch {
       address.current?.focus();
       address.current?.select();
-      setError('The address is selected. Copy it using the Edit menu.');
+      setError('The address is selected. Copy it from the box below.');
     }
   }
   return (
-    <Collapsible open={open} onOpenChange={setOpen} className="phone-access">
-      {!alwaysOpen && (
-        <CollapsibleTrigger className="phone-trigger">
-          <Smartphone size={17} />
-          <span>
-            {data?.canManage === false ? 'Private connection' : 'Phone access'}
-          </span>
-          <span
-            className={`phone-state ${data?.status === 'enabled' ? 'good' : ''}`}
-          >
-            {data?.status === 'enabled' ? 'Connected' : 'Set up'}
-          </span>
-          <span className="phone-expand">{open ? '−' : '+'}</span>
-        </CollapsibleTrigger>
-      )}
-      <CollapsibleContent>
+    <div className="phone-access">
         <section
           className="panel phone-panel"
           aria-label="Private phone access"
         >
           <div className="panel-heading">
-            <div>
-              <div className="eyebrow">PRIVATE ACCESS</div>
-              <h2>Your dashboard, wherever you are.</h2>
-            </div>
-            <ShieldCheck size={23} />
+            <h2>Phone access</h2>
           </div>
           <p className="phone-detail" role="status">
             {data?.detail || 'Checking connection settings…'}
           </p>
+          {data?.refused && (
+            <p className="notice" role="alert">
+              {refusedLine(
+                data.refused.domain,
+                !!data.tagged,
+                data.tagged ? data.logins?.[0] : data.owner,
+              )}
+            </p>
+          )}
           {(error || data?.error) && (
             <p className="notice" role="alert">
               {error || data?.error}
@@ -333,7 +370,15 @@ export function PhoneAccess({ alwaysOpen = false }: { alwaysOpen?: boolean }) {
                       Android
                     </a>
                     . Sign in{' '}
-                    {data?.owner ? (
+                    {data?.tagged ? (
+                      data.logins?.[0] ? (
+                        <>
+                          as <b>{data.logins[0]}</b>
+                        </>
+                      ) : (
+                        'with the login you enter below'
+                      )
+                    ) : data?.owner ? (
                       <>
                         as <b>{data.owner}</b>
                       </>
@@ -352,6 +397,70 @@ export function PhoneAccess({ alwaysOpen = false }: { alwaysOpen?: boolean }) {
                   </span>
                 </li>
               </ol>
+              {data && data.status !== 'enabled' && data.canEnable && (
+                <fieldset className="phone-setup-field phone-port">
+                  <legend>Tailscale port</legend>
+                  <p>{PORT_WHY}</p>
+                  <div className="phone-port-choices">
+                    {PHONE_PORTS.map((choice) => (
+                      <label key={choice}>
+                        <input
+                          type="radio"
+                          name="phone-port"
+                          value={choice}
+                          checked={pickedPort === String(choice)}
+                          disabled={inUse.includes(choice)}
+                          onChange={() => setPortChoice(String(choice))}
+                        />
+                        {choice}
+                        {inUse.includes(choice)
+                          ? ' (in use)'
+                          : choice === DEFAULT_PHONE_PORT
+                            ? ' (default)'
+                            : ''}
+                      </label>
+                    ))}
+                    <label>
+                      <input
+                        type="radio"
+                        name="phone-port"
+                        value="custom"
+                        checked={pickedPort === 'custom'}
+                        onChange={() => setPortChoice('custom')}
+                      />
+                      Other
+                    </label>
+                  </div>
+                  {pickedPort === 'custom' && (
+                    <Input
+                      aria-label="Other Tailscale port"
+                      inputMode="numeric"
+                      value={typedPort}
+                      onChange={(event) => setTypedPort(event.target.value)}
+                      maxLength={5}
+                      placeholder={`${CUSTOM_PORT_MIN}–${CUSTOM_PORT_MAX}`}
+                      autoComplete="off"
+                    />
+                  )}
+                </fieldset>
+              )}
+              {data?.tagged && data.status !== 'enabled' && (
+                <div className="phone-setup-field">
+                  <label htmlFor="phone-login">Your Tailscale login</label>
+                  <p>{TAGGED_LOGIN_WHY}</p>
+                  <Input
+                    id="phone-login"
+                    type="text"
+                    inputMode="email"
+                    value={login}
+                    onChange={(event) => setLogin(event.target.value)}
+                    maxLength={254}
+                    placeholder="name@example.com"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                </div>
+              )}
               <div className="phone-actions">
                 {data?.authURL && (
                   <a
@@ -369,9 +478,14 @@ export function PhoneAccess({ alwaysOpen = false }: { alwaysOpen?: boolean }) {
                       !data?.canEnable ||
                       busy ||
                       needsRefresh ||
-                      data?.operationPending
+                      data?.operationPending ||
+                      !portReady ||
+                      (data.tagged && !plainLogin(login))
                     }
-                    onClick={() => change('enable')}
+                    onClick={() => {
+                      countFeature('action.phone_pairing_started');
+                      void change('enable');
+                    }}
                   >
                     {busy ? 'Connecting…' : 'Enable phone access'}
                   </Button>
@@ -402,7 +516,6 @@ export function PhoneAccess({ alwaysOpen = false }: { alwaysOpen?: boolean }) {
             and choose Add to Home Screen from the Share or browser menu.
           </p>
         </section>
-      </CollapsibleContent>
-    </Collapsible>
+    </div>
   );
 }

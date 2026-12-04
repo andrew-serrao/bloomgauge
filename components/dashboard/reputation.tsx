@@ -1,6 +1,6 @@
 'use client';
 import { memo, useEffect, useState } from 'react';
-import { ShieldCheck, ArrowUpRight } from 'lucide-react';
+import { ArrowUpRight } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { age, num, shortModel } from './shared';
 import {
@@ -10,6 +10,7 @@ import {
 } from '@/lib/concurrency';
 import { sessionStamp, type ProviderSession } from './provider-session';
 import { useScreenActive } from './app-navigation';
+import { FoldRow, StdRows } from './std-rows';
 import { usePageVisible } from '@/lib/use-page-visibility';
 import {
   ResponseValidationError,
@@ -53,7 +54,7 @@ const bridge = () =>
     : (window as NativeWindow).webkit?.messageHandlers?.bloomAccount;
 const messages: Record<string, string> = {
   disconnected:
-    'Connect your Darkbloom console account to see the official reputation for this Mac. The earnings login cannot read this endpoint.',
+    'Connect your Darkbloom console account to see how Darkbloom rates this Mac.',
   connecting:
     'Sign in on the Darkbloom page that opens. Email sign-in stays inside the app. This card updates when your Mac is matched.',
   auth_required:
@@ -70,10 +71,13 @@ export const ReputationPanel = memo(function ReputationPanel({
   paused,
   session,
   concurrencyOnly = false,
+  bare = false,
 }: {
   paused: boolean;
   session: ProviderSession | null;
   concurrencyOnly?: boolean;
+  /** In a fold that names it (Analysis › Activity): no title of its own. */
+  bare?: boolean;
 }) {
   const active = useScreenActive();
   const pageVisible = usePageVisible();
@@ -157,8 +161,7 @@ export const ReputationPanel = memo(function ReputationPanel({
       <section className="panel concurrency-panel">
         <div className="panel-heading">
           <div>
-            <div className="eyebrow">THIS MAC / CONCURRENCY</div>
-            <h2>Requests running together.</h2>
+            <h2>Right now</h2>
           </div>
           <span className={`small ${c ? 'connected' : 'muted'}`}>
             {paused
@@ -178,7 +181,7 @@ export const ReputationPanel = memo(function ReputationPanel({
             <strong>{num(c ? concurrencyTotal(c, 'waiting') : null)}</strong>
           </div>
           <div>
-            <span>Coordinator in flight</span>
+            <span>Sent, not started yet</span>
             <strong>{num(c?.pending)}</strong>
           </div>
           <div>
@@ -220,7 +223,7 @@ export const ReputationPanel = memo(function ReputationPanel({
           <p className="footnote">
             {error ||
               (session?.performance?.status !== 'counting'
-                ? 'Waiting for a fresh, verified warm session.'
+                ? 'Waiting for a fresh, verified session serving.'
                 : 'A fresh signed-in Darkbloom provider reading is required. Missing counters are not zero.')}
           </p>
         )}
@@ -230,41 +233,39 @@ export const ReputationPanel = memo(function ReputationPanel({
               variant="outline"
               onClick={() => bridge()?.postMessage({ action: 'connect' })}
             >
-              Open Darkbloom connection
+              Connect Darkbloom
             </Button>
           ) : !c ? (
             <span className="small muted">
-              Open the Reputation panel in the native Mac app to connect.
-              Connected readings also appear on your phone.
+              Connect in BloomGauge on your Mac; readings then show here too.
             </span>
           ) : null}
         </div>
-        <p className="footnote">Darkbloom owner API · ~15-second refresh</p>
-        <details className="footnote">
-          <summary>How counts work</summary>
-          <p>
-            Instantaneous request counts, not session totals. Coordinator
-            in-flight requests may include work awaiting backend admission. Slot
-            limits can differ from the machine limit. Refreshes while the
-            console connection is active; no concurrency settings are changed.
-          </p>
-        </details>
+        <StdRows foot>
+          <FoldRow
+            label="How counts work"
+            line="Darkbloom owner API, about every 15 seconds"
+          >
+            <p>
+              Request counts at this moment, not session totals. Sent, not
+              started yet: requests Darkbloom sent that this Mac hasn’t begun,
+              which may still wait for the backend. Slot limits can differ from
+              the machine limit; no concurrency settings are changed.
+            </p>
+          </FoldRow>
+        </StdRows>
       </section>
     );
   }
   return (
     <section className="panel reputation-panel">
-      <div className="panel-heading">
-        <div>
-          <div className="eyebrow">YOUR NETWORK REPUTATION</div>
-          <h2>
-            {r && r.score == null
-              ? 'This Mac’s record on Darkbloom.'
-              : 'How Darkbloom rates this Mac.'}
-          </h2>
+      {!bare && (
+        <div className="panel-heading">
+          <div>
+            <h2>Reputation</h2>
+          </div>
         </div>
-        <ShieldCheck size={23} className="muted" />
-      </div>
+      )}
       {(error || state?.status !== 'ok') && (
         <output className="reputation-notice">
           {error ||
@@ -351,7 +352,7 @@ export const ReputationPanel = memo(function ReputationPanel({
               </small>
             </div>
             <div>
-              <span>Network-record uptime</span>
+              <span>Network record · online</span>
               <strong>
                 {r.uptimeSeconds == null
                   ? '—'
@@ -377,7 +378,7 @@ export const ReputationPanel = memo(function ReputationPanel({
       )}
       {session && (
         <div className="session-reputation">
-          <h3>{session.label} · reputation during warm interval</h3>
+          <h3>{session.label} · reputation while serving</h3>
           {sessionRep ? (
             <>
               <p className="footnote">
@@ -393,7 +394,7 @@ export const ReputationPanel = memo(function ReputationPanel({
                 {sessionRep.baselineReason === 'connection_changed'
                   ? ' The network reconnected; this observation baseline restarted.'
                   : sessionRep.baselineReason === 'warm_resumed'
-                    ? ' A new warm interval started; its observation baseline restarted.'
+                    ? ' Serving started again; its observation baseline restarted.'
                     : ''}
                 {sessionRep.status === 'reset'
                   ? ' Darkbloom reset a counter. Counter changes are unavailable for this baseline.'
@@ -422,7 +423,7 @@ export const ReputationPanel = memo(function ReputationPanel({
                   </small>
                 </div>
                 <div>
-                  <span>Uptime credited</span>
+                  <span>Online time credited</span>
                   <strong>
                     {sessionRep.uptimeSeconds == null
                       ? '—'
@@ -445,9 +446,9 @@ export const ReputationPanel = memo(function ReputationPanel({
             </p>
           )}
           <p className="footnote">
-            Changes start with the first matched reading in the current
-            continuous warm interval. Cold gaps pause observation and restart
-            its baseline.{' '}
+            Changes start with the first matched reading since this Mac began
+            serving without a break. A break pauses observation and restarts its
+            baseline.{' '}
             {r?.score != null
               ? 'The official score above is Darkbloom’s continuing record and does not reset when a model changes.'
               : 'The network record above continues across sessions and does not reset when a model changes.'}
@@ -461,11 +462,7 @@ export const ReputationPanel = memo(function ReputationPanel({
               variant="outline"
               onClick={() => bridge()?.postMessage({ action: 'connect' })}
             >
-              {state?.status === 'ok'
-                ? 'Open connection'
-                : state?.status === 'disconnected'
-                  ? 'Connect Darkbloom'
-                  : 'Open Darkbloom sign-in'}
+              {state?.status === 'ok' ? 'Open connection' : 'Connect Darkbloom'}
             </Button>
             {state?.status !== 'disconnected' && (
               <Button
@@ -478,8 +475,7 @@ export const ReputationPanel = memo(function ReputationPanel({
           </>
         ) : (
           <span className="small muted">
-            Manage the connection in BloomGauge on your Mac. Connected readings
-            also appear here on your phone.
+            Connect in BloomGauge on your Mac; readings then show here too.
           </span>
         )}
         <a
@@ -492,16 +488,8 @@ export const ReputationPanel = memo(function ReputationPanel({
         </a>
       </div>
       <p className="footnote">
-        {r?.score != null
-          ? 'The score comes directly from Darkbloom, scaled from 0–1 to 0–100. '
-          : ''}
-        Reputation is separate from hardware trust.{' '}
-        {r
-          ? 'The network record can carry across service restarts and model changes; it is separate from this session’s observations and your lifetime earnings history. '
-          : ''}
-        The sign-in stays in the app’s WebKit session; only this Mac’s
-        reputation and concurrency readings are saved locally. Refreshes about
-        every 15 seconds.
+        {r?.score != null ? 'Darkbloom’s own score, shown out of 100. ' : ''}
+        Your sign-in stays in the app; only this Mac’s readings are saved.
       </p>
     </section>
   );

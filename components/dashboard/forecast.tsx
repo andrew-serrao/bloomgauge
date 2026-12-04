@@ -9,10 +9,12 @@ import {
   YAxis,
 } from 'recharts';
 import { HistoryNote, money, num, type Range, useHistory } from './shared';
+import { tokensPerHourLabel } from '@/lib/hero-traffic';
 import type { ModelProjection } from '@/lib/cumulative-earnings';
 import { TimeBucketBar } from './time-bucket-bar';
 import { useScreenActive } from './app-navigation';
-import { earningsTone, earningsToneLabel } from '@/lib/daily-earnings';
+import { earningsTone } from '@/lib/daily-earnings';
+import { earningsZoneWord } from './daily-earnings';
 import { useEarningsTiers } from './daily-earnings';
 
 export type Forecast = {
@@ -64,7 +66,7 @@ export function ForecastSummary({
     <div className={`forecast-summary ${kind}`}>
       <div className="forecast-title">
         <span className="forecast-dot" />
-        End-of-hour estimate <span>{time}</span>
+        This hour <span>→ {time}</span>
       </div>
       {ready ? (
         <div className="forecast-values">
@@ -77,7 +79,7 @@ export function ForecastSummary({
                   data-tone={tone}
                   title={
                     tiers
-                      ? `${earningsToneLabel[tone]} pace · this Mac’s daily scale divided by 24`
+                      ? `${earningsZoneWord[tone]} hour · this Mac’s daily scale divided by 24`
                       : 'Not rated until this Mac has 7 complete days'
                   }
                 >
@@ -100,9 +102,13 @@ export function ForecastSummary({
           ) : (
             <>
               <div>
-                <span>Expected pace</span>
+                <span>Expected</span>
                 <strong>
-                  ≈{num(t.expectedRate, 1)} <small>tok/s</small>
+                  ≈
+                  {t.expectedRate == null
+                    ? '—'
+                    : tokensPerHourLabel(t.expectedRate * 3600)}{' '}
+                  <small>tokens / hour</small>
                 </strong>
               </div>
               <div>
@@ -122,8 +128,8 @@ export function ForecastSummary({
       )}
       {ready && (
         <p className="forecast-explanation">
-          {f.detail} Estimates assume the provider stays online and demand
-          follows the recent pace.
+          {f.detail} Estimates assume the provider stays online and recent
+          work continues.
         </p>
       )}
     </div>
@@ -198,11 +204,7 @@ export function HourlyOutputChart({
                 tickLine={false}
               />
               <YAxis
-                tickFormatter={(v) =>
-                  Intl.NumberFormat(undefined, { notation: 'compact' }).format(
-                    v,
-                  )
-                }
+                tickFormatter={(v) => tokensPerHourLabel(Number(v), true)}
                 width={70}
                 tick={{ fill: 'var(--c-8997aa)', fontSize: 12 }}
                 axisLine={false}
@@ -227,7 +229,9 @@ export function HourlyOutputChart({
               <Bar
                 dataKey="outputTokens"
                 stackId="output"
-                fill="var(--c-a995ff)"
+                // Purple is for typical or forecast only (1.63); green is for pay that is good
+                // (polish 1.62). Recorded output is neutral.
+                fill="var(--muted-foreground)"
                 maxBarSize={26}
                 shape={
                   <TimeBucketBar
@@ -275,8 +279,7 @@ export function HourlyOutputChart({
         </span>
       </div>
       <p className="panel-note">
-        Totals approximate provider counter samples. Missing readings are
-        excluded; bars include entire boundary hours.
+        Totals follow the provider’s own counters.
         {(data?.bucketSeconds ?? 3600) > 3600
           ? ` Grouped into ${Math.round(data!.bucketSeconds / 3600)}-hour bars.`
           : ''}

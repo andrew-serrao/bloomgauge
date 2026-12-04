@@ -171,11 +171,30 @@ class PushTests(unittest.TestCase):
         self.assertTrue(reopened.enqueue_switch('account', 'one', 'Previous model', 'Gemma'))
         self.assertEqual(reopened.path.stat().st_mode & 0o777, 0o600)
 
+    def test_every_accepted_contact_is_one_the_vapid_library_signs(self):
+        # Sep 29 (BK Guardian): https contacts with a path, trailing slash, port or query
+        # passed here but py_vapid rejects them, so every push to that user failed.
+        import sys, pathlib
+
+        sys.path.insert(0, str(pathlib.Path(__file__).with_name('push_vendor')))
+        import py_vapid
+
+        for contact in (
+            'operator@bloom-demo.com',
+            'mailto:operator@bloom-demo.com',
+            'https://bloom-demo.com',
+            'https://bloom-demo.com/',
+            'https://bloom-demo.com/support',
+            'https://Bloom-Demo.com:443/contact?x=1',
+        ):
+            with self.subTest(contact=contact):
+                self.assertTrue(py_vapid._check_sub(validate_contact(contact)), validate_contact(contact))
+
     def test_sender_contact_rejects_local_placeholders_and_malformed_uris(self):
         self.assertEqual(validate_contact('operator@bloom-demo.com'), CONTACT)
         self.assertEqual(validate_contact(CONTACT), CONTACT)
         self.assertEqual(
-            validate_contact('https://bloom-demo.com/contact'), 'https://bloom-demo.com/contact'
+            validate_contact('https://bloom-demo.com/contact'), 'https://bloom-demo.com'
         )
         for contact in (
             None,

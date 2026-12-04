@@ -6,7 +6,13 @@ authorize one cleanup attempt; only a new hardware reading can authorize Start.
 
 import copy
 import time
-from cache_recovery import clear_file_cache, CacheRecoveryError
+from cache_recovery import (
+    CacheRecoveryError,
+    cleanup_ran,
+    unsent_cleanup,
+    clear_file_cache,
+    failure_fields,
+)
 from model_combinations import (
     combination_config_error,
     configured_reserve_gb,
@@ -15,6 +21,7 @@ from model_combinations import (
 )
 from model_readiness import session_key
 from optimizer_store import device_id
+from provider_control import endpoint_refusal
 
 
 class OnStart:
@@ -87,7 +94,7 @@ class OnStart:
             current, self.op['source'], live, raw, time.time()
         )
         if reason:
-            raise ValueError(reason)
+            raise endpoint_refusal(reason)  # an endpoint setup notice blocks On with its code
         models = members(current['model'])
         rows = {r['id']: r for r in o.candidates({}, {}, live, state)}
         if len(models) == 1:
@@ -201,7 +208,11 @@ class OnStart:
                 raise ValueError(
                     'Cache cleanup was already attempted for this On request. Refresh its result.'
                 )
-            if finite(last.get('at')) and now - last['at'] < 600:
+            if (
+                finite(last.get('at'))
+                and now - last['at'] < 600
+                and cleanup_ran(last)  # not one that never ran, or found nothing to clear (P-5)
+            ):
                 raise ValueError(
                     'Cache cleanup is cooling down. Wait ten minutes after the previous cleanup, then turn On again.'
                 )
@@ -215,33 +226,38 @@ class OnStart:
                 'detail': 'Clearing file cache once before the explicit On start.',
             }
             o.save()  # A failed save can never dispatch cleanup.
-        self.progress('Clearing file cache once before starting the saved model.')
-        current, live, state, budget = self.checked(ignore_own_cooldown=True)
-        if budget['afterUnloadGB'] >= budget['requiredGB']:
-            with o.lock:
-                o.state['cacheRecovery'].update(
-                    status='not-needed', detail='Memory became available; no cleanup was run.'
-                )
-                o.save()
-            return
-        recovery = o.manual_selection.cache_plan(
-            current, live, state, budget, time.time(), True, authorization
-        )
-        if not recovery['canAttempt']:
-            raise ValueError(recovery['detail'])
-        self.current()
+        with unsent_cleanup(o, self.request_id):
+            self.progress('Clearing file cache once before starting the saved model.')
+            current, live, state, budget = self.checked(ignore_own_cooldown=True)
+            if budget['afterUnloadGB'] >= budget['requiredGB']:
+                with o.lock:
+                    o.state['cacheRecovery'].update(
+                        status='not-needed', detail='Memory became available; no cleanup was run.'
+                    )
+                    o.save()
+                return
+            recovery = o.manual_selection.cache_plan(
+                current, live, state, budget, time.time(), True, authorization
+            )
+            if not recovery['canAttempt']:
+                raise ValueError(recovery['detail'])
+            self.current()
+            o.guardian_purge('control.on-purge', manual=True, why='Turning On with a stopped model.')
         try:
             clear_file_cache(o.runner)
         except CacheRecoveryError as error:
+            failure = failure_fields(
+                error, lambda: o.manual_selection.permission_status(force=True)
+            )
             with o.lock:
-                o.state['cacheRecovery'].update(status='failed', detail=str(error))
+                o.state['cacheRecovery'].update(failure)
                 o.save()
             with o.manual_selection.permission_lock:
                 o.manual_selection.permission = None
             detail = (
-                'Cache cleanup needs authorization on this Mac. Enable cache cleanup in the manual model controls in Optimizer → Overview, then turn On again.'
-                if error.code == 'cache-permission'
-                else str(error)
+                'Cache cleanup needs authorization on this Mac. Enable cache cleanup in Model & service details on Control → Now, then turn On again.'
+                if failure['code'] == 'cache-permission'
+                else failure['detail']
             )
             raise ValueError(detail + ' The provider remains stopped.') from None
         self.cleared_at = time.time()

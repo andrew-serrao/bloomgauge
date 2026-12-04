@@ -1,0 +1,214 @@
+/* "Weighing a switch" card on the Manager status (1.62). Theme tokens only. */
+.manager-watch {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 0 4px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  min-width: 0;
+}
+.manager-watch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.manager-watch-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--c-69d4a2);
+  background: var(--muted);
+}
+.manager-watch.tone-warn .manager-watch-pill {
+  color: var(--c-f4c778);
+}
+.manager-watch.tone-quiet .manager-watch-pill {
+  color: var(--muted-foreground);
+}
+.manager-watch-left {
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+}
+.manager-watch-title {
+  font-size: 14px;
+  line-height: 1.35;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+.manager-watch-bar {
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  border: 0;
+  border-radius: 3px;
+  background: var(--muted);
+  overflow: hidden;
+}
+.manager-watch-bar::-webkit-progress-bar {
+  background: var(--muted);
+}
+.manager-watch-bar::-webkit-progress-value {
+  background: var(--c-69d4a2);
+}
+.manager-watch-bar::-moz-progress-bar {
+  background: var(--c-69d4a2);
+}
+.manager-watch-times {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+}
+.manager-watch-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+.manager-watch-facts div {
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: var(--muted);
+  min-width: 0;
+}
+.manager-watch-facts dt {
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.manager-watch-facts dd {
+  margin: 2px 0 0;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+}
+.manager-watch-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted-foreground);
+}
+.manager-watch-parts {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.manager-watch-parts-title {
+  color: var(--foreground);
+}
+.manager-watch-parts dl {
+  margin: 8px 0 0;
+  display: grid;
+  gap: 4px;
+}
+.manager-watch-parts dl div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.manager-watch-parts dt,
+.manager-watch-parts dd {
+  margin: 0;
+}
+.manager-watch-parts dd {
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+}
+.manager-watch-models {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.manager-watch-models ul {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+.manager-watch-models li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 4.5em 13em 9em;
+  align-items: baseline;
+  gap: 4px 12px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--muted);
+}
+.manager-watch-model-name {
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+.manager-watch-model-pay {
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+}
+.manager-watch-models small {
+  font-variant-numeric: tabular-nums;
+}
+.manager-watch-model-state {
+  white-space: nowrap;
+  justify-self: end;
+}
+.manager-watch-models li.tone-watching .manager-watch-model-state {
+  color: var(--c-69d4a2);
+}
+.manager-watch-models li.tone-warn .manager-watch-model-state {
+  color: var(--c-f4c778);
+}
+.manager-weighed-bar {
+  grid-column: 1 / -1;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border);
+  overflow: hidden;
+}
+.manager-weighed-bar span {
+  display: block;
+  height: 100%;
+  background: var(--muted-foreground);
+}
+.manager-watch-models li.tone-watching .manager-weighed-bar span {
+  background: var(--c-69d4a2);
+}
+@media (max-width: 480px) {
+  .manager-watch-models li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .manager-watch-models small {
+    grid-column: 1;
+  }
+  .manager-watch-model-pay {
+    justify-self: end;
+  }
+}
+
+.manager-facts dd.manager-switching {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+.manager-switching button {
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.manager-weighed-skipped {
+  margin: 0.5rem 0 0;
+  font-size: 0.8125rem;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}

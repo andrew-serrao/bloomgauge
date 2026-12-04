@@ -1,0 +1,87 @@
+/* "How often we're right" (Manager screen): three scores as N in 10 with dots, then evidence. */
+.acc-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.acc-pill {
+  font-size: 12px;
+  color: var(--text-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 1px 10px;
+}
+.acc-metric {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px var(--space-3);
+  align-items: center;
+  padding-top: var(--space-3);
+  margin-top: var(--space-3);
+  border-top: 1px solid var(--line);
+}
+.acc-name {
+  font-weight: 600;
+}
+.acc-big {
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.acc-metric[data-tone='good'] .acc-big {
+  color: var(--c-82efb5);
+}
+.acc-metric[data-tone='warn'] .acc-big {
+  color: var(--c-f3c57e);
+}
+.acc-sub {
+  grid-column: 1 / -1;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.acc-dots {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 4px;
+}
+.acc-dots i {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--c-293643);
+}
+.acc-metric[data-tone='good'] .acc-dots i.on {
+  background: var(--c-82efb5);
+}
+.acc-metric[data-tone='warn'] .acc-dots i.on {
+  background: var(--c-f3c57e);
+}
+.acc-dots i.goal {
+  outline: 2px solid var(--text-2);
+  outline-offset: 1px;
+}
+.acc-ev {
+  display: flex;
+  gap: var(--space-2);
+  align-items: baseline;
+  margin-top: var(--space-3);
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.acc-bars {
+  flex: none;
+}
+.acc-bars .on {
+  fill: var(--c-82efb5);
+}
+.acc-bars .off {
+  fill: var(--c-293643);
+}
+.acc-empty {
+  margin: var(--space-2) 0 0;
+  font-size: 13px;
+  color: var(--text-2);
+}

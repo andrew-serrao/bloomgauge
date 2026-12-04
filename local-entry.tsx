@@ -5,6 +5,7 @@ import { FirstLaunch } from './components/dashboard/first-launch';
 import { SupportReporting } from './components/dashboard/support-reporting';
 import { ScreenErrorBoundary } from './components/dashboard/screen-error';
 import './app/globals.css';
+import './app/instrument.css';
 createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <SupportReporting>

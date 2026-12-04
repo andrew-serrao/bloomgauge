@@ -4,6 +4,7 @@ import { startChartPolling } from '@/lib/chart-polling';
 import { usePageVisible } from '@/lib/use-page-visibility';
 import {
   dailyBounds,
+  dailyRefreshError,
   earningsTiers,
   earningsTone,
   earningsToneLabel,
@@ -13,6 +14,8 @@ import {
 import { dayOutlook } from '@/lib/day-outlook';
 import type { ModelProjection } from '@/lib/cumulative-earnings';
 import { shareOutlook, sharedOutlook } from './daily-earnings';
+import { baseNoticeKind } from '@/lib/macos27';
+import { useBaseOutside } from './macos27';
 import { money } from './shared';
 
 /** The full tile: the Overview's "Your earning days" card while it is shown (the layout
@@ -61,7 +64,7 @@ export function PulseDayOutlook({
           signal,
           cache: 'no-store',
         });
-        if (!res.ok) throw Error('Daily earnings could not be refreshed.');
+        if (!res.ok) throw Error(dailyRefreshError(res.status, false));
         const value: unknown = await res.json();
         if (!validDailyEarnings(value))
           throw Error('Daily earnings returned incomplete data.');
@@ -81,12 +84,15 @@ export function PulseDayOutlook({
     setLinked(!!document.querySelector(dailyWidgetSelector));
   });
   useEffect(() => () => clearTimeout(flash.current), []);
+  // No base reward ahead below macOS 27 (lib/macos27.ts; nothing is read with the switch off).
+  const noBase = baseNoticeKind(useBaseOutside(active)) === 'macos27';
   const outlook = dayOutlook(
     history,
     projection,
     Date.now() / 1000,
     connected && !failed,
     paused,
+    noBase,
   );
   const tiers = earningsTiers(history?.days);
   const tone = earningsTone(outlook.total, 24, tiers);
@@ -105,7 +111,7 @@ export function PulseDayOutlook({
   };
   const body = (
     <>
-      <span className="pulse-day-outlook-label">Today · end of day</span>
+      <span className="pulse-day-outlook-label">End of day</span>
       <strong className="earnings-tone" data-tone={tone}>
         {ready ? `≈${money(outlook.total)}` : '—'}
       </strong>
@@ -117,6 +123,7 @@ export function PulseDayOutlook({
           : outlook.status === 'learning'
             ? 'Learning'
             : 'Awaiting data'}
+        {ready && outlook.group && ' · Macs like yours'}
         {linked && <span aria-hidden="true"> →</span>}
       </small>
     </>
@@ -137,7 +144,7 @@ export function PulseDayOutlook({
       className="pulse-day-outlook"
       data-tone={tone}
       role="group"
-      aria-label="Today's end-of-day estimate"
+      aria-label="End of day"
     >
       {body}
     </div>

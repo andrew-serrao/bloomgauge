@@ -1,0 +1,353 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<array>
+	<dict>
+		<key>CFBundleIdentifier</key>
+		<string>com.apple.iokit.IOStorageFamily</string>
+		<key>CFBundleIdentifierKernel</key>
+		<string>com.apple.iokit.IOStorageFamily</string>
+		<key>IOClass</key>
+		<string>IOBlockStorageDriver</string>
+		<key>IOMatchCategory</key>
+		<string>IODefaultMatchCategory</string>
+		<key>IOMatchedAtBoot</key>
+		<true/>
+		<key>IOObjectClass</key>
+		<string>IOBlockStorageDriver</string>
+		<key>IOObjectRetainCount</key>
+		<integer>6</integer>
+		<key>IOPersonalityPublisher</key>
+		<string>com.apple.iokit.IOStorageFamily</string>
+		<key>IOPowerManagement</key>
+		<dict>
+			<key>CapabilityFlags</key>
+			<integer>0</integer>
+			<key>CurrentPowerState</key>
+			<integer>0</integer>
+		</dict>
+		<key>IOProbeScore</key>
+		<integer>0</integer>
+		<key>IOPropertyMatch</key>
+		<dict>
+			<key>device-type</key>
+			<string>Generic</string>
+		</dict>
+		<key>IOProviderClass</key>
+		<string>IOBlockStorageDevice</string>
+		<key>IORegistryEntryID</key>
+		<integer>4294971087</integer>
+		<key>IORegistryEntryName</key>
+		<string>IOBlockStorageDriver</string>
+		<key>IOServiceBusyState</key>
+		<integer>0</integer>
+		<key>IOServiceBusyTime</key>
+		<integer>94916</integer>
+		<key>IOServiceState</key>
+		<integer>30</integer>
+		<key>Statistics</key>
+		<dict>
+			<key>Bytes (Read)</key>
+			<integer>0</integer>
+			<key>Bytes (Write)</key>
+			<integer>0</integer>
+			<key>Errors (Read)</key>
+			<integer>0</integer>
+			<key>Errors (Write)</key>
+			<integer>0</integer>
+			<key>Latency Time (Read)</key>
+			<integer>0</integer>
+			<key>Latency Time (Write)</key>
+			<integer>0</integer>
+			<key>Operations (Read)</key>
+			<integer>0</integer>
+			<key>Operations (Write)</key>
+			<integer>0</integer>
+			<key>Retries (Read)</key>
+			<integer>0</integer>
+			<key>Retries (Write)</key>
+			<integer>0</integer>
+			<key>Total Time (Read)</key>
+			<integer>0</integer>
+			<key>Total Time (Write)</key>
+			<integer>0</integer>
+		</dict>
+	</dict>
+	<dict>
+		<key>CFBundleIdentifier</key>
+		<string>com.apple.iokit.IOStorageFamily</string>
+		<key>CFBundleIdentifierKernel</key>
+		<string>com.apple.iokit.IOStorageFamily</string>
+		<key>IOClass</key>
+		<string>IOBlockStorageDriver</string>
+		<key>IOGeneralInterest</key>
+		<string>IOCommand is not serializable</string>
+		<key>IOMatchCategory</key>
+		<string>IODefaultMatchCategory</string>
+		<key>IOMatchedAtBoot</key>
+		<true/>
+		<key>IOObjectClass</key>
+		<string>IOBlockStorageDriver</string>
+		<key>IOObjectRetainCount</key>
+		<integer>8</integer>
+		<key>IOPersonalityPublisher</key>
+		<string>com.apple.iokit.IOStorageFamily</string>
+		<key>IOPowerManagement</key>
+		<dict>
+			<key>CapabilityFlags</key>
+			<integer>0</integer>
+			<key>CurrentPowerState</key>
+			<integer>0</integer>
+		</dict>
+		<key>IOProbeScore</key>
+		<integer>0</integer>
+		<key>IOPropertyMatch</key>
+		<dict>
+			<key>device-type</key>
+			<string>Generic</string>
+		</dict>
+		<key>IOProviderClass</key>
+		<string>IOBlockStorageDevice</string>
+		<key>IORegistryEntryChildren</key>
+		<array>
+			<dict>
+				<key>IOObjectClass</key>
+				<string>IOMedia</string>
+				<key>IOObjectRetainCount</key>
+				<integer>12</integer>
+				<key>IORegistryEntryID</key>
+				<integer>4294970806</integer>
+				<key>IORegistryEntryName</key>
+				<string>APPLE SSD AP2048Z Media</string>
+				<key>IOServiceBusyState</key>
+				<integer>0</integer>
+				<key>IOServiceBusyTime</key>
+				<integer>151325375</integer>
+				<key>IOServiceState</key>
+				<integer>30</integer>
+			</dict>
+		</array>
+		<key>IORegistryEntryID</key>
+		<integer>4294970804</integer>
+		<key>IORegistryEntryName</key>
+		<string>IOBlockStorageDriver</string>
+		<key>IOServiceBusyState</key>
+		<integer>0</integer>
+		<key>IOServiceBusyTime</key>
+		<integer>153014791</integer>
+		<key>IOServiceState</key>
+		<integer>30</integer>
+		<key>Statistics</key>
+		<dict>
+			<key>Bytes (Read)</key>
+			<integer>17834977103872</integer>
+			<key>Bytes (Write)</key>
+			<integer>42784759119872</integer>
+			<key>Errors (Read)</key>
+			<integer>0</integer>
+			<key>Errors (Write)</key>
+			<integer>0</integer>
+			<key>Latency Time (Read)</key>
+			<integer>0</integer>
+			<key>Latency Time (Write)</key>
+			<integer>0</integer>
+			<key>Operations (Read)</key>
+			<integer>315062569</integer>
+			<key>Operations (Write)</key>
+			<integer>906890864</integer>
+			<key>Retries (Read)</key>
+			<integer>0</integer>
+			<key>Retries (Write)</key>
+			<integer>0</integer>
+			<key>Total Time (Read)</key>
+			<integer>74642549333143</integer>
+			<key>Total Time (Write)</key>
+			<integer>27581599547382</integer>
+		</dict>
+	</dict>
+	<dict>
+		<key>CFBundleIdentifier</key>
+		<string>com.apple.iokit.IOStorageFamily</string>
+		<key>CFBundleIdentifierKernel</key>
+		<string>com.apple.iokit.IOStorageFamily</string>
+		<key>IOClass</key>
+		<string>IOBlockStorageDriver</string>
+		<key>IOGeneralInterest</key>
+		<string>IOCommand is not serializable</string>
+		<key>IOMatchCategory</key>
+		<string>IODefaultMatchCategory</string>
+		<key>IOMatchedAtBoot</key>
+		<true/>
+		<key>IOObjectClass</key>
+		<string>IOBlockStorageDriver</string>
+		<key>IOObjectRetainCount</key>
+		<integer>8</integer>
+		<key>IOPersonalityPublisher</key>
+		<string>com.apple.iokit.IOStorageFamily</string>
+		<key>IOPowerManagement</key>
+		<dict>
+			<key>CapabilityFlags</key>
+			<integer>0</integer>
+			<key>CurrentPowerState</key>
+			<integer>0</integer>
+		</dict>
+		<key>IOProbeScore</key>
+		<integer>0</integer>
+		<key>IOPropertyMatch</key>
+		<dict>
+			<key>device-type</key>
+			<string>Generic</string>
+		</dict>
+		<key>IOProviderClass</key>
+		<string>IOBlockStorageDevice</string>
+		<key>IORegistryEntryChildren</key>
+		<array>
+			<dict>
+				<key>IOObjectClass</key>
+				<string>IOMedia</string>
+				<key>IOObjectRetainCount</key>
+				<integer>11</integer>
+				<key>IORegistryEntryID</key>
+				<integer>4295668307</integer>
+				<key>IORegistryEntryName</key>
+				<string>Apple Disk Image Media</string>
+				<key>IOServiceBusyState</key>
+				<integer>0</integer>
+				<key>IOServiceBusyTime</key>
+				<integer>6077708</integer>
+				<key>IOServiceState</key>
+				<integer>30</integer>
+			</dict>
+		</array>
+		<key>IORegistryEntryID</key>
+		<integer>4295668306</integer>
+		<key>IORegistryEntryName</key>
+		<string>IOBlockStorageDriver</string>
+		<key>IOServiceBusyState</key>
+		<integer>0</integer>
+		<key>IOServiceBusyTime</key>
+		<integer>5770916</integer>
+		<key>IOServiceState</key>
+		<integer>30</integer>
+		<key>Statistics</key>
+		<dict>
+			<key>Bytes (Read)</key>
+			<integer>313094144</integer>
+			<key>Bytes (Write)</key>
+			<integer>0</integer>
+			<key>Errors (Read)</key>
+			<integer>0</integer>
+			<key>Errors (Write)</key>
+			<integer>0</integer>
+			<key>Latency Time (Read)</key>
+			<integer>0</integer>
+			<key>Latency Time (Write)</key>
+			<integer>0</integer>
+			<key>Operations (Read)</key>
+			<integer>1791</integer>
+			<key>Operations (Write)</key>
+			<integer>0</integer>
+			<key>Retries (Read)</key>
+			<integer>0</integer>
+			<key>Retries (Write)</key>
+			<integer>0</integer>
+			<key>Total Time (Read)</key>
+			<integer>786188620</integer>
+			<key>Total Time (Write)</key>
+			<integer>0</integer>
+		</dict>
+	</dict>
+	<dict>
+		<key>CFBundleIdentifier</key>
+		<string>com.apple.iokit.IOStorageFamily</string>
+		<key>CFBundleIdentifierKernel</key>
+		<string>com.apple.iokit.IOStorageFamily</string>
+		<key>IOClass</key>
+		<string>IOBlockStorageDriver</string>
+		<key>IOGeneralInterest</key>
+		<string>IOCommand is not serializable</string>
+		<key>IOMatchCategory</key>
+		<string>IODefaultMatchCategory</string>
+		<key>IOMatchedAtBoot</key>
+		<true/>
+		<key>IOObjectClass</key>
+		<string>IOBlockStorageDriver</string>
+		<key>IOObjectRetainCount</key>
+		<integer>8</integer>
+		<key>IOPersonalityPublisher</key>
+		<string>com.apple.iokit.IOStorageFamily</string>
+		<key>IOPowerManagement</key>
+		<dict>
+			<key>CapabilityFlags</key>
+			<integer>0</integer>
+			<key>CurrentPowerState</key>
+			<integer>0</integer>
+		</dict>
+		<key>IOProbeScore</key>
+		<integer>0</integer>
+		<key>IOPropertyMatch</key>
+		<dict>
+			<key>device-type</key>
+			<string>Generic</string>
+		</dict>
+		<key>IOProviderClass</key>
+		<string>IOBlockStorageDevice</string>
+		<key>IORegistryEntryChildren</key>
+		<array>
+			<dict>
+				<key>IOObjectClass</key>
+				<string>IOMedia</string>
+				<key>IOObjectRetainCount</key>
+				<integer>11</integer>
+				<key>IORegistryEntryID</key>
+				<integer>4294975039</integer>
+				<key>IORegistryEntryName</key>
+				<string>Apple UDIF read-only compressed (zlib) Media</string>
+				<key>IOServiceBusyState</key>
+				<integer>0</integer>
+				<key>IOServiceBusyTime</key>
+				<integer>16694875</integer>
+				<key>IOServiceState</key>
+				<integer>30</integer>
+			</dict>
+		</array>
+		<key>IORegistryEntryID</key>
+		<integer>4294975038</integer>
+		<key>IORegistryEntryName</key>
+		<string>IOBlockStorageDriver</string>
+		<key>IOServiceBusyState</key>
+		<integer>0</integer>
+		<key>IOServiceBusyTime</key>
+		<integer>16696375</integer>
+		<key>IOServiceState</key>
+		<integer>30</integer>
+		<key>Statistics</key>
+		<dict>
+			<key>Bytes (Read)</key>
+			<integer>199683072</integer>
+			<key>Bytes (Write)</key>
+			<integer>0</integer>
+			<key>Errors (Read)</key>
+			<integer>0</integer>
+			<key>Errors (Write)</key>
+			<integer>0</integer>
+			<key>Latency Time (Read)</key>
+			<integer>0</integer>
+			<key>Latency Time (Write)</key>
+			<integer>0</integer>
+			<key>Operations (Read)</key>
+			<integer>41512</integer>
+			<key>Operations (Write)</key>
+			<integer>0</integer>
+			<key>Retries (Read)</key>
+			<integer>0</integer>
+			<key>Retries (Write)</key>
+			<integer>0</integer>
+			<key>Total Time (Read)</key>
+			<integer>3193364390</integer>
+			<key>Total Time (Write)</key>
+			<integer>0</integer>
+		</dict>
+	</dict>
+</array>
+</plist>

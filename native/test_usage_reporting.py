@@ -89,6 +89,10 @@ class UsageReporterTests(unittest.TestCase):
         self.assertEqual(reopened._state, saved)
 
     def setUp(self):
+        # These tests pin UTC day edges; ReportDayTests covers the Central report day.
+        zone = patch.object(usage, 'REPORT_ZONE', usage.datetime.timezone.utc)
+        zone.start()
+        self.addCleanup(zone.stop)
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.clock = Clock()
@@ -705,6 +709,29 @@ class UsageReporterTests(unittest.TestCase):
         self.idle(reporter)
         self.assertTrue(reporter.status()['deletionPending'])
         self.assertIn('secret', self.saved())
+
+
+class ReportDayTests(unittest.TestCase):
+    """Report days are US Central days (the owner page's), whatever zone the Mac is in."""
+
+    @staticmethod
+    def at(iso):
+        return usage.datetime.datetime.fromisoformat(iso).timestamp()
+
+    def test_central_day_edges(self):
+        if usage.REPORT_ZONE is usage.datetime.timezone.utc:
+            self.skipTest('no time zone database here: reports fall back to UTC days')
+        self.assertEqual(usage._day(self.at('2026-10-02T23:30:00-05:00')), '2026-10-02')  # 04:30 UTC Oct 3
+        self.assertEqual(usage._day(self.at('2026-10-03T00:10:00-05:00')), '2026-10-03')
+        self.assertEqual(usage._yesterday(self.at('2026-10-03T00:10:00-05:00')), '2026-10-02')
+
+    def test_yesterday_is_the_calendar_day_before_across_clock_changes(self):
+        if usage.REPORT_ZONE is usage.datetime.timezone.utc:
+            self.skipTest('no time zone database here')
+        # 23-hour day: 00:30 CDT on Mar 15 minus 24 h would land on Mar 13.
+        self.assertEqual(usage._yesterday(self.at('2027-03-15T00:30:00-05:00')), '2027-03-14')
+        # 25-hour day.
+        self.assertEqual(usage._yesterday(self.at('2026-11-01T23:30:00-06:00')), '2026-10-31')
 
 
 class StandardTransportTests(unittest.TestCase):

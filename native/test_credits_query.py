@@ -57,6 +57,7 @@ class CreditQueryTests(unittest.TestCase):
                 'minUsd': -0.5,
                 'maxUsd': 3.0,
                 'outputTokens': 35,
+                'tinyCount': 1,  # the one that paid nothing
             },
         )
         self.assertEqual(
@@ -93,6 +94,7 @@ class CreditQueryTests(unittest.TestCase):
                 'minUsd': None,
                 'maxUsd': None,
                 'outputTokens': 0,
+                'tinyCount': 0,
             },
         )
         self.assertEqual(result['entries'], [])

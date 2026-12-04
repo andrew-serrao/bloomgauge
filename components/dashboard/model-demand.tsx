@@ -1,10 +1,13 @@
 'use client';
-import { memo, useEffect, useMemo, useState } from 'react';
-import { Check, TrendingUp } from 'lucide-react';
+import { memo, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { defaultDemandPicks } from '@/lib/demand-picks';
+import { Check } from 'lucide-react';
 import { startChartPolling } from '@/lib/chart-polling';
 import { modelColor } from '@/lib/model-earnings';
+import { distinctLabels } from '@/lib/model-label';
 import { usePageVisible } from '@/lib/use-page-visibility';
-import { useScreenActive } from './app-navigation';
+import { useAppNavigation, useScreenActive } from './app-navigation';
+import { FoldRow, StdRows } from './std-rows';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
@@ -17,7 +20,6 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import {
-  age,
   bounds,
   Choice,
   num,
@@ -79,12 +81,12 @@ type DemandHistory = {
 const emptyCapacity: Capacity[] = [];
 const emptySelection: string[] = [];
 const metrics = [
-  { value: 'load', label: 'Active + queued requests' },
-  { value: 'active', label: 'Concurrency · active requests' },
-  { value: 'queued', label: 'Queued requests' },
-  { value: 'pressure', label: 'Load / warm provider' },
-  { value: 'share', label: 'Share of sampled load (%)' },
-  { value: 'warm', label: 'Warm providers' },
+  { value: 'load', label: 'Running + waiting requests' },
+  { value: 'active', label: 'Running requests' },
+  { value: 'queued', label: 'Waiting requests' },
+  { value: 'pressure', label: 'Load (per Mac serving)' },
+  { value: 'share', label: 'Share of requests (%)' },
+  { value: 'warm', label: 'Macs serving' },
 ];
 const date = (at: number) =>
   new Date(at * 1000).toLocaleString([], {
@@ -93,9 +95,6 @@ const date = (at: number) =>
     hour: 'numeric',
     minute: '2-digit',
   });
-// Keep quantization and concrete identifiers: some network variants share a name.
-const name = (id: string) =>
-  id.replace(/^EigenLabs\//, '').replaceAll('-', ' ');
 const trend = (m?: Demand) =>
   !m || m.trendState === 'insufficient'
     ? 'More history needed'
@@ -108,6 +107,8 @@ const trend = (m?: Demand) =>
 export const ModelDemandPanel = memo(function ModelDemandPanel({
   capacity,
   paused,
+  more,
+  hosting = null,
 }: {
   capacity?: {
     status: string;
@@ -116,6 +117,11 @@ export const ModelDemandPanel = memo(function ModelDemandPanel({
     data?: { models: Capacity[] };
   };
   paused: boolean;
+  /** Folds that close the card after All models (Network's Activity by model), in the
+   * card's period. */
+  more?: (range: Range) => ReactNode;
+  /** The models this Mac hosts (null until read): the chart opens on them (lib/demand-picks.ts). */
+  hosting?: string[] | null;
 }) {
   const [range, setRange] = useState<Range>({ preset: '1h' });
   const queryKey = JSON.stringify(range);
@@ -130,8 +136,10 @@ export const ModelDemandPanel = memo(function ModelDemandPanel({
   const data = saved?.key === queryKey ? saved.data : null;
   const error = failure?.key === queryKey ? failure.message : '';
   const active = useScreenActive();
+  const { mobile } = useAppNavigation();
   const pageVisible = usePageVisible();
-  const [metric, setMetric] = useState<Metric>('load');
+  // Opens on Load: Activity by model below opens on requests (polish 1.62).
+  const [metric, setMetric] = useState<Metric>('pressure');
   const [selected, setSelected] = useState<string[] | null>(null);
   const [sort, setSort] = useState('average');
   const [query, setQuery] = useState('');
@@ -167,11 +175,6 @@ export const ModelDemandPanel = memo(function ModelDemandPanel({
         setSaved({ key: queryKey, data: next });
         setFailure(null);
         setNow(Date.now() / 1000);
-        // Ranking changes must not replace the models being followed.
-        if (next.models.length)
-          setSelected(
-            (previous) => previous ?? next.models.slice(0, 3).map((m) => m.id),
-          );
       },
       onError: (error) => {
         setFailure({ key: queryKey, message: error.message });
@@ -207,7 +210,18 @@ export const ModelDemandPanel = memo(function ModelDemandPanel({
       .sort((a, b) => score(b) - score(a) || a.localeCompare(b))
       .map((id) => ({ id, live: live.get(id), saved: saved.get(id) }));
   }, [current, data, sort]);
-  const chosen = selected ?? emptySelection;
+  // The names the rest of Network uses, with the quantization where two variants share one.
+  const name = useMemo(() => distinctLabels(rows.map((r) => r.id)), [rows]);
+  const ranked = useMemo(() => (data?.models ?? []).map((m) => m.id), [data]);
+  const picks = useMemo(
+    () => (ranked.length ? defaultDemandPicks(ranked, hosting ?? []) : emptySelection),
+    [ranked, hosting],
+  );
+  // Ranking changes must not replace the models being followed: the default is kept once this
+  // Mac's models are known (until then it shows the top models and may still move to them).
+  // (Set during render, React's pattern for state that follows props: no extra effect pass.)
+  if (selected === null && hosting !== null && picks.length) setSelected(picks);
+  const chosen = selected ?? picks;
   const series = chosen.map((id, i) => ({
     key: `model${i}`,
     label: name(id),
@@ -230,22 +244,15 @@ export const ModelDemandPanel = memo(function ModelDemandPanel({
     return [...points.values()].sort((a, b) => a.at - b.at);
   }, [data, chosen, metric]);
   const leader = data?.models[0];
-  const busiest = [...current].sort(
-    (a, b) =>
-      b.active_requests +
-      b.queued_requests -
-      a.active_requests -
-      a.queued_requests,
-  )[0];
   const rising = data?.models
     .filter((m) => m.trendPercent != null && m.trendPercent > 0)
     .sort((a, b) => b.trendPercent! - a.trendPercent!)[0];
   const visible = rows.filter((m) =>
-    m.id.toLowerCase().includes(query.trim().toLowerCase()),
+    `${m.id} ${name(m.id)}`.toLowerCase().includes(query.trim().toLowerCase()),
   );
   function toggle(id: string) {
     setSelected((previous) => {
-      const ids = previous ?? [];
+      const ids = previous ?? chosen;
       return ids.includes(id)
         ? ids.filter((x) => x !== id)
         : ids.length < 6
@@ -256,16 +263,35 @@ export const ModelDemandPanel = memo(function ModelDemandPanel({
 
   return (
     <section className="panel model-demand-panel">
+      {/* Redesign pass 2: the title and the card's one period picker, then the answer. */}
       <div className="panel-heading">
         <div>
-          <div className="eyebrow">MODEL DEMAND</div>
-          <h2>Follow the demand, model by model.</h2>
+          <h2>Demand over time</h2>
         </div>
-        <TrendingUp size={22} className="muted" />
+        <RangePicker
+          value={range}
+          onChange={setRange}
+          label="Model demand date range"
+          presets={['1h', '4h', '8h', '24h', '7d', '30d']}
+        />
       </div>
-      <p className="footnote demand-intro">
-        Compare network load over time. Select up to six models below, or click
-        a model’s name to focus on it.
+      <p className="card-answer">
+        {leader && leader.averageLoad > 0 ? (
+          <>
+            <strong>{name(leader.id)}</strong> had the most requests in this
+            period
+            {rising && rising.id !== leader.id
+              ? `; ${name(rising.id)} grew most (${trend(rising)})`
+              : ''}
+            .
+          </>
+        ) : leader ? (
+          'No requests sampled in this period yet.'
+        ) : data ? (
+          'History fills in while BloomGauge runs.'
+        ) : (
+          'Loading…'
+        )}
       </p>
       <div className="chart-toolbar">
         <Choice
@@ -273,11 +299,6 @@ export const ModelDemandPanel = memo(function ModelDemandPanel({
           onChange={(value) => setMetric(value as Metric)}
           options={metrics}
           label="Model demand chart metric"
-        />
-        <RangePicker
-          value={range}
-          onChange={setRange}
-          label="Model demand date range"
         />
       </div>
       {error && (
@@ -289,288 +310,283 @@ export const ModelDemandPanel = memo(function ModelDemandPanel({
             : 'Retrying automatically.'}
         </output>
       )}
-      <div className="demand-highlights">
-        <div>
-          <span>Busiest {fresh ? 'now' : 'at last snapshot'}</span>
-          <strong>
-            {busiest && busiest.active_requests + busiest.queued_requests > 0
-              ? name(busiest.id)
-              : current.length
-                ? 'No active demand'
-                : 'Waiting for data'}
-          </strong>
-          <small>
-            {busiest
-              ? `${num(busiest.active_requests)} active · ${num(busiest.queued_requests)} queued`
-              : 'Capacity snapshots every ~30 seconds'}
-          </small>
-        </div>
-        <div>
-          <span>Most load in this range</span>
-          <strong>
-            {leader && leader.averageLoad > 0
-              ? name(leader.id)
-              : leader
-                ? 'No sampled demand'
-                : 'Waiting for history'}
-          </strong>
-          <small>
-            {leader
-              ? `${num(leader.averageLoad, 1)} average concurrent requests · ${num(leader.sharePercent, 1)}% of sampled load`
-              : 'Saved locally while the app is running'}
-          </small>
-        </div>
-        <div>
-          <span>Largest increase in this range</span>
-          <strong>
-            {rising
-              ? name(rising.id)
-              : data
-                ? 'No measured increase'
-                : 'Waiting for history'}
-          </strong>
-          <small>
-            {rising
-              ? `${trend(rising)} · second half vs first half`
-              : 'Requires at least 80% coverage in both halves'}
-          </small>
-        </div>
-      </div>
-      <div
-        className="demand-legend"
-        aria-label="Models on the comparison chart"
-      >
-        {chosen.map((id) => (
-          <Button
-            key={id}
-            variant="outline"
-            size="sm"
-            className="demand-chip"
-            aria-label={`Remove ${id} from comparison`}
-            onClick={() => toggle(id)}
-            title={id}
-          >
-            <span
-              className="demand-dot"
-              style={{ background: modelColor(id) }}
-            />
-            <span>{name(id)}</span>
-            <Check size={13} />
-          </Button>
-        ))}
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() =>
-            setSelected((data?.models ?? []).slice(0, 3).map((m) => m.id))
-          }
-          disabled={!data?.models.length}
+      {/* The chart's legend, then picking in the kit's one fold (redesign pass 2): every
+          model is a toggle there, with the table closed (polish 1.62). */}
+      {!!chosen.length && (
+        <p className="demand-legend-line" aria-label="Models on the chart">
+          {chosen.map((id) => (
+            <span key={id} title={id}>
+              <i
+                className="demand-dot"
+                style={{ background: modelColor(id) }}
+                aria-hidden="true"
+              />
+              {name(id)}
+            </span>
+          ))}
+        </p>
+      )}
+      <StdRows>
+        <FoldRow
+          label="Models on the chart"
+          line={`${chosen.length} of 6. Tap one to add or remove it`}
+          className="demand-pick-fold"
         >
-          Top 3 in range
-        </Button>
-        <span className="small muted">{chosen.length}/6 selected</span>
-      </div>
+          <div className="demand-legend">
+            {rows.map(({ id }) => {
+              const on = chosen.includes(id);
+              return (
+                <Button
+                  key={id}
+                  variant="outline"
+                  size="sm"
+                  className="demand-chip"
+                  aria-pressed={on}
+                  aria-label={on ? `Remove ${id} from comparison` : undefined}
+                  onClick={() => toggle(id)}
+                  disabled={!on && chosen.length >= 6}
+                  title={id}
+                >
+                  {on && (
+                    <span
+                      className="demand-dot"
+                      style={{ background: modelColor(id) }}
+                    />
+                  )}
+                  <span>{name(id)}</span>
+                  {on && <Check size={13} />}
+                </Button>
+              );
+            })}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                setSelected((data?.models ?? []).slice(0, 3).map((m) => m.id))
+              }
+              disabled={!data?.models.length}
+            >
+              Top 3 in range
+            </Button>
+          </div>
+        </FoldRow>
+      </StdRows>
       {chosen.length ? (
         <TimeChart
           key={`${queryKey}:${metric}:${chosen.join('|')}`}
           data={chart}
           series={series}
-          height={280}
+          height={mobile ? 220 : 280}
           unit={metric === 'share' ? '%' : ''}
+          reference={
+            metric === 'pressure'
+              ? { y: 1, label: '1 request per Mac serving' }
+              : undefined
+          }
         />
       ) : (
-        <div className="empty">
-          Select models below to compare their demand.
-        </div>
+        <div className="empty">Pick models above to compare their demand.</div>
       )}
+      {/* Two short sentences at most (spec §2.5); the rest is with the table. Load is defined
+          once on this screen, under Where the work is (Oct 30 pass). */}
       <p className="footnote demand-chart-note">
         {metric === 'pressure'
-          ? 'Active + queued requests divided by warm providers. No warm providers means this ratio is unavailable. '
+          ? 'The line marks Load 1.'
           : metric === 'share'
-            ? 'Each model’s share of all sampled network load in a chart bucket. Zero total demand has no percentage. '
+            ? 'Each model’s share of all network requests.'
             : metric === 'warm'
-              ? 'Warm providers are available supply for each model. '
-              : 'Requests are concurrent active or waiting work, not arrivals or completed jobs. '}
-        {data
-          ? `${num(data.bucketSeconds)}-second averages of observed readings; gaps have no samples. `
-          : 'Loading saved history… '}
-        {data?.coverageStart != null
-          ? `Model history begins ${date(data.coverageStart)}. `
-          : ''}
-        {paused
-          ? 'View paused.'
-          : `Capacity ${fresh ? 'updated' : 'last received'} ${age(capacity?.updatedAt, now)}.`}
+              ? 'Macs serving each model: supply ready for it.'
+              : 'Requests running or waiting at each moment, not arrivals or finished jobs.'}{' '}
+        Network demand doesn’t promise work or pay on your Mac.
       </p>
-      <div className="chart-toolbar demand-table-toolbar">
-        <Input
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          type="search"
-          aria-label="Search models"
-          placeholder="Find a model…"
-          className="demand-search"
-        />
-        <Choice
-          value={sort}
-          onChange={setSort}
-          label="Sort model demand"
-          options={[
-            { value: 'average', label: 'Sort: average load' },
-            { value: 'now', label: 'Sort: latest load' },
-            { value: 'queued', label: 'Sort: average queue' },
-            { value: 'trend', label: 'Sort: rising demand' },
-            { value: 'pressure', label: 'Sort: load / warm provider' },
-          ]}
-        />
-      </div>
-      <div className="network-table">
-        <Table className="model-demand-table">
-          <TableHeader>
-            <TableRow>
-              <TableHead>
-                <span className="sr-only">Compare</span>
-              </TableHead>
-              <TableHead>Model</TableHead>
-              <TableHead className="numeric">
-                {fresh ? 'Now' : 'Last snapshot'}
-              </TableHead>
-              <TableHead className="numeric">Average load</TableHead>
-              <TableHead className="numeric">Share of load</TableHead>
-              <TableHead className="numeric">Trend</TableHead>
-              <TableHead className="numeric">Load / warm</TableHead>
-              <TableHead className="numeric">Warm / routable</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {visible.map(({ id, live, saved }) => {
-              const colorIndex = chosen.indexOf(id);
-              return (
-                <TableRow key={id} data-selected={colorIndex >= 0}>
-                  <TableCell>
-                    <Checkbox
-                      checked={colorIndex >= 0}
-                      onCheckedChange={() => toggle(id)}
-                      disabled={colorIndex < 0 && chosen.length >= 6}
-                      aria-label={`Compare ${id}`}
-                    />
-                  </TableCell>
-                  <TableCell className="demand-model-cell">
-                    <button
-                      className="demand-focus"
-                      title={`View only ${id}`}
-                      onClick={() => setSelected([id])}
-                    >
-                      {colorIndex >= 0 && (
-                        <span
-                          className="demand-dot"
-                          style={{ background: modelColor(id) }}
-                        />
-                      )}
-                      {name(id)}
-                    </button>
-                    <small>
-                      {saved
-                        ? `${num(saved.coveragePercent)}% range coverage · ${num(saved.samples)} readings`
-                        : 'No readings in this range'}
-                    </small>
-                    <small className={live?.can_accept ? 'connected' : 'muted'}>
-                      {!live
-                        ? 'Absent from latest snapshot'
-                        : `${live.can_accept ? 'Accepting work' : live.ready ? 'At capacity' : 'Not ready'}${!fresh ? ' · last snapshot' : ''}`}
-                    </small>
-                  </TableCell>
-                  <TableCell className="numeric">
-                    <strong>
-                      {live
-                        ? num(live.active_requests + live.queued_requests)
-                        : '—'}
-                    </strong>
-                    <small>
-                      {live
-                        ? `${num(live.active_requests)} active / ${num(live.queued_requests)} queued`
-                        : 'No current reading'}
-                    </small>
-                  </TableCell>
-                  <TableCell className="numeric">
-                    <strong>{num(saved?.averageLoad, 1)}</strong>
-                    <small>
-                      {num(saved?.peakLoad)} peak ·{' '}
-                      {num(saved?.averageQueued, 1)} queued avg.
-                    </small>
-                  </TableCell>
-                  <TableCell className="numeric">
-                    <strong>
-                      {saved?.sharePercent != null
-                        ? `${num(saved.sharePercent, 1)}%`
-                        : '—'}
-                    </strong>
-                    <div className="demand-share-track">
-                      <span
-                        style={{
-                          width: `${saved?.sharePercent ?? 0}%`,
-                          background:
-                            colorIndex >= 0
-                              ? modelColor(id)
-                              : 'var(--c-657d99)',
-                        }}
-                      />
-                    </div>
-                  </TableCell>
-                  <TableCell className="numeric">
-                    <strong
-                      className={`demand-trend-${saved?.trendState ?? 'insufficient'}`}
-                    >
-                      {trend(saved)}
-                    </strong>
-                    {saved && saved.trendState !== 'insufficient' && (
-                      <small>
-                        {num(saved.firstHalfAverage, 1)} →{' '}
-                        {num(saved.lastHalfAverage, 1)} avg.
-                      </small>
-                    )}
-                  </TableCell>
-                  <TableCell className="numeric">
-                    <strong>{num(saved?.averagePressure, 2)}</strong>
-                    <small>
-                      {saved?.noWarmSamples
-                        ? `${num(saved.noWarmSamples)} readings without warm supply`
-                        : 'Range average'}
-                    </small>
-                  </TableCell>
-                  <TableCell className="numeric">
-                    <strong>
-                      {live
-                        ? `${num(live.warm_providers)} / ${num(live.routable_providers)}`
-                        : '—'}
-                    </strong>
-                    <small>
-                      {live
-                        ? `${num(live.aggregate_tps)} tok/s capacity`
-                        : 'No current reading'}
-                    </small>
-                  </TableCell>
-                </TableRow>
-              );
-            })}
-          </TableBody>
-        </Table>
-        {!visible.length && (
-          <div className="empty">
-            {query
-              ? 'No models match this search.'
-              : 'Waiting for model demand snapshots.'}
+      {/* The table is one fold away (redesign pass 2, spec §3 Fold): the kit's one fold. */}
+      <StdRows foot>
+        <FoldRow
+          label="All models"
+          line="Averages, share and trend for this period"
+          className="demand-table-fold"
+        >
+          <div className="chart-toolbar demand-table-toolbar">
+            <Input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              type="search"
+              aria-label="Search models"
+              placeholder="Find a model…"
+              className="demand-search"
+            />
+            <Choice
+              value={sort}
+              onChange={setSort}
+              label="Sort model demand"
+              options={[
+                { value: 'average', label: 'Sort: average requests' },
+                { value: 'now', label: 'Sort: requests now' },
+                { value: 'queued', label: 'Sort: average waiting' },
+                { value: 'trend', label: 'Sort: rising demand' },
+                { value: 'pressure', label: 'Sort: load per Mac serving' },
+              ]}
+            />
           </div>
-        )}
-      </div>
-      <p className="footnote">
-        {data && data.comparison.end > data.comparison.start
-          ? `Trend compares ${date(data.comparison.midpoint)}–${date(data.comparison.end)} with ${date(data.comparison.start)}–${date(data.comparison.midpoint)}. `
-          : ''}
-        Each half needs at least five minutes and 80% sampling coverage. Share
-        uses all models’ recorded load; missing data is excluded. Capacity is
-        advertised supply. Network demand does not guarantee traffic or earnings
-        on your Mac.
-      </p>
+          <div className="network-table">
+            <Table className="model-demand-table">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>
+                    <span className="sr-only">Compare</span>
+                  </TableHead>
+                  <TableHead>Model</TableHead>
+                  <TableHead className="numeric">
+                    {fresh ? 'Now' : 'Last snapshot'}
+                  </TableHead>
+                  <TableHead className="numeric">Average requests</TableHead>
+                  <TableHead className="numeric">Share</TableHead>
+                  <TableHead className="numeric">Trend</TableHead>
+                  <TableHead className="numeric">Load</TableHead>
+                  <TableHead className="numeric">Serving / connected</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {visible.map(({ id, live, saved }) => {
+                  const colorIndex = chosen.indexOf(id);
+                  return (
+                    <TableRow key={id} data-selected={colorIndex >= 0}>
+                      <TableCell>
+                        <Checkbox
+                          checked={colorIndex >= 0}
+                          onCheckedChange={() => toggle(id)}
+                          disabled={colorIndex < 0 && chosen.length >= 6}
+                          aria-label={`Compare ${id}`}
+                        />
+                      </TableCell>
+                      <TableCell className="demand-model-cell">
+                        <button
+                          className="demand-focus"
+                          title={`View only ${id}`}
+                          onClick={() => setSelected([id])}
+                        >
+                          {colorIndex >= 0 && (
+                            <span
+                              className="demand-dot"
+                              style={{ background: modelColor(id) }}
+                            />
+                          )}
+                          {name(id)}
+                        </button>
+                        <small>
+                          {saved
+                            ? `${num(saved.coveragePercent)}% range coverage · ${num(saved.samples)} readings`
+                            : 'No readings in this range'}
+                        </small>
+                        <small
+                          className={live?.can_accept ? 'connected' : 'muted'}
+                        >
+                          {!live
+                            ? 'Absent from latest snapshot'
+                            : `${live.can_accept ? 'Accepting work' : live.ready ? 'At capacity' : 'Not ready'}${!fresh ? ' · last snapshot' : ''}`}
+                        </small>
+                      </TableCell>
+                      <TableCell
+                        data-label={fresh ? 'Now' : 'Last snapshot'}
+                        className="numeric"
+                      >
+                        <strong>
+                          {live
+                            ? num(live.active_requests + live.queued_requests)
+                            : '—'}
+                        </strong>
+                        <small>
+                          {live
+                            ? `${num(live.active_requests)} running · ${num(live.queued_requests)} waiting`
+                            : 'No current reading'}
+                        </small>
+                      </TableCell>
+                      <TableCell
+                        data-label="Average requests"
+                        className="numeric"
+                      >
+                        <strong>{num(saved?.averageLoad, 1)}</strong>
+                        <small>
+                          {num(saved?.peakLoad)} peak ·{' '}
+                          {num(saved?.averageQueued, 1)} waiting avg.
+                        </small>
+                      </TableCell>
+                      <TableCell data-label="Share" className="numeric">
+                        <strong>
+                          {saved?.sharePercent != null
+                            ? `${num(saved.sharePercent, 1)}%`
+                            : '—'}
+                        </strong>
+                        <div className="demand-share-track">
+                          <span
+                            style={{
+                              width: `${saved?.sharePercent ?? 0}%`,
+                              background:
+                                colorIndex >= 0
+                                  ? modelColor(id)
+                                  : 'var(--c-657d99)',
+                            }}
+                          />
+                        </div>
+                      </TableCell>
+                      <TableCell data-label="Trend" className="numeric">
+                        <strong
+                          className={`demand-trend-${saved?.trendState ?? 'insufficient'}`}
+                        >
+                          {trend(saved)}
+                        </strong>
+                        {saved && saved.trendState !== 'insufficient' && (
+                          <small>
+                            {num(saved.firstHalfAverage, 1)} →{' '}
+                            {num(saved.lastHalfAverage, 1)} avg.
+                          </small>
+                        )}
+                      </TableCell>
+                      <TableCell data-label="Load" className="numeric">
+                        <strong>{num(saved?.averagePressure, 2)}</strong>
+                        <small>
+                          {saved?.noWarmSamples
+                            ? `${num(saved.noWarmSamples)} readings with no Mac serving it`
+                            : 'Range average'}
+                        </small>
+                      </TableCell>
+                      <TableCell
+                        data-label="Serving / connected"
+                        className="numeric"
+                      >
+                        <strong>
+                          {live
+                            ? `${num(live.warm_providers)} / ${num(live.routable_providers)}`
+                            : '—'}
+                        </strong>
+                        <small>
+                          {live
+                            ? `${live.aggregate_tps == null ? '—' : num(Math.round(live.aggregate_tps))} network tokens/s`
+                            : 'No current reading'}
+                        </small>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+            {!visible.length && (
+              <div className="empty">
+                {query
+                  ? 'No models match this search.'
+                  : 'Waiting for model demand snapshots.'}
+              </div>
+            )}
+          </div>
+          <p className="footnote">
+            {data && data.comparison.end > data.comparison.start
+              ? `Trend compares ${date(data.comparison.midpoint)} to ${date(data.comparison.end)} with ${date(data.comparison.start)} to ${date(data.comparison.midpoint)}. `
+              : ''}
+            Each half needs 80% coverage.
+          </p>
+        </FoldRow>
+        {more?.(range)}
+      </StdRows>
     </section>
   );
 });

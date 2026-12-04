@@ -320,7 +320,7 @@ class DiscoveryHTTPTests(unittest.TestCase):
         self.remote.config = {'enabled': True}
         headers = {'Content-Type': 'application/json', 'X-Bloom-Action': 'remote-access'}
 
-        def disable(_):
+        def disable(_, **options):
             self.remote.config = {'enabled': False}
             return {'enabled': False}
 

@@ -17,9 +17,8 @@ class PolicyUpdateTests(unittest.TestCase):
         test_optimizer.ControllerTests.setUp(self)
         self.o.state.update(
             mode='demand',
-            demandPolicy=policy({'minimumNetUsd': 0.05}),
+            demandPolicy=policy({'maxDowntimeMinutes': 45}),
             originalModel='original',
-            comboPlan={'status': 'queued'},
             demandProposal={'target': 'b', 'seconds': 180},
         )
         self.o.save()
@@ -48,14 +47,18 @@ class PolicyUpdateTests(unittest.TestCase):
                     self.o.state['demandPolicy'], {**before['demandPolicy'], **changes}
                 )
                 self.assertNotIn('demandProposal', self.o.state)
-                self.assertEqual(self.o.state['demandPolicy']['minimumNetUsd'], 0.05)
+                self.assertEqual(self.o.state['demandPolicy']['maxDowntimeMinutes'], 45)
                 self.o.runner.assert_not_called()
                 with self.assertRaises(ValueError):
                     self.o.control_action(body, source)
         restored = Optimizer(self.h, self.net, self.tmp.name, threading.Event(), Mock())
         self.assertEqual(restored.state['startedAt'], self.o.state['startedAt'])
         self.assertEqual(restored.state['originalModel'], 'original')
-        self.assertEqual(restored.state['demandPolicy'], self.o.state['demandPolicy'])
+        # The network evidence switch is retired: a restart always loads it off.
+        self.assertEqual(
+            restored.state['demandPolicy'],
+            {**self.o.state['demandPolicy'], 'managerExcursions': 0},
+        )
         events = self.h.db.execute(
             "SELECT detail FROM opt_events WHERE kind='demand-policy-updated'"
         ).fetchall()
@@ -65,7 +68,6 @@ class PolicyUpdateTests(unittest.TestCase):
     def test_paused_queued_or_switching_states_are_not_overwritten(self):
         for change in (
             {'mode': 'observe'},
-            {'mode': 'week'},
             {'requestedModel': 'b'},
             {'pending': {'model': 'b', 'kind': 'demand'}},
         ):
@@ -107,7 +109,7 @@ class PolicyUpdateTests(unittest.TestCase):
         for changes in (
             {},
             {'maxSwitchesPerDay': 49},
-            {'idleEscapeMinutes': 37},
+            {'maxDowntimeMinutes': 37},
             {'maxSwitchesPerDay': True},
             {'memoryHeadroomGB': 0},
             {'newField': 1},

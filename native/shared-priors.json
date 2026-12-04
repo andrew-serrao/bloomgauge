@@ -1,214 +1,2625 @@
 {
- "schema": 1,
- "method": "pressure-curve-v1",
- "builtAt": "2026-09-29",
- "sources": {
-  "andrew": {
-   "chip": "M5 Pro",
-   "models": 7
-  },
-  "optInMacs": 0
- },
- "models": {
-  "EigenLabs/Qwen3.8-27B-4bit-mtp": {
-   "level": 0.0764,
-   "exponent": 0.8371,
-   "range": [
-    0.0,
-    0.959
-   ],
-   "hours": 18.2,
-   "periods": 42,
-   "macs": 1,
-   "hardware": [
-    "M5 Pro|33-64"
-   ]
-  },
-  "Qwen3.5-9B": {
-   "level": 0.05502,
-   "exponent": 0.493,
-   "range": [
-    0.618,
-    1.063
-   ],
-   "hours": 15.1,
-   "periods": 41,
-   "macs": 1,
-   "hardware": [
-    "M5 Pro|33-64"
-   ]
-  },
-  "gemma-4-26b-qat-4bit": {
-   "level": 0.16691,
-   "exponent": 0.65,
-   "range": [
-    0.623,
-    1.236
-   ],
-   "hours": 280.7,
-   "periods": 627,
-   "macs": 1,
-   "hardware": [
-    "M5 Pro|33-64"
-   ]
-  },
-  "gpt-oss-20b": {
-   "level": 0.03263,
-   "exponent": 0.5214,
-   "range": [
-    0.589,
-    1.225
-   ],
-   "hours": 36.0,
-   "periods": 94,
-   "macs": 1,
-   "hardware": [
-    "M5 Pro|33-64"
-   ]
-  },
-  "nvidia-nemotron-3.5-lightning": {
-   "level": 0.08245,
-   "exponent": 0.7292,
-   "range": [
-    0.657,
-    0.869
-   ],
-   "hours": 5.5,
-   "periods": 15,
-   "macs": 1,
-   "hardware": [
-    "M5 Pro|33-64"
-   ]
-  },
-  "qwen3.5-35b-a3b": {
-   "level": 0.21125,
-   "exponent": 0.5884,
-   "range": [
-    0.684,
-    1.356
-   ],
-   "hours": 19.5,
-   "periods": 41,
-   "macs": 1,
-   "hardware": [
-    "M5 Pro|33-64"
-   ]
-  },
-  "qwen3.6-35b-a3b-vl-mtp-mxfp8": {
-   "level": 0.09847,
-   "exponent": 0.6345,
-   "range": [
-    0.397,
-    1.47
-   ],
-   "hours": 2.2,
-   "periods": 5,
-   "macs": 1,
-   "hardware": [
-    "M5 Pro|33-64"
-   ]
-  }
- },
+ "builtAt": "2026-10-20",
  "byHardware": {
-  "M5 Pro|33-64": {
-   "EigenLabs/Qwen3.8-27B-4bit-mtp": {
-    "level": 0.0764,
-    "exponent": 0.8371,
-    "range": [
-     0.0,
-     0.959
-    ],
-    "hours": 18.2,
-    "periods": 42,
-    "macs": 1,
+  "M1 Max|17-32": {
+   "gpt-oss-20b": {
+    "days": 19,
+    "exponent": 0.7,
     "hardware": [
-     "M5 Pro|33-64"
-    ]
-   },
+     "M1 Max|17-32"
+    ],
+    "hours": 1640.3,
+    "level": 0.0001402,
+    "levelCI": [
+     0.0001276,
+     0.0001592
+    ],
+    "macs": 5,
+    "macsPerWindow": 3.8,
+    "paysRarely": false,
+    "periods": 2603,
+    "pressureSpan": [
+     0.023,
+     3.86
+    ],
+    "range": [
+     0.809,
+     1.223
+    ],
+    "source": "public",
+    "thin": false
+   }
+  },
+  "M1 Max|33-64": {
    "Qwen3.5-9B": {
-    "level": 0.05502,
-    "exponent": 0.493,
-    "range": [
-     0.618,
-     1.063
-    ],
-    "hours": 15.1,
-    "periods": 41,
-    "macs": 1,
+    "days": 13,
+    "exponent": 0.6,
     "hardware": [
-     "M5 Pro|33-64"
-    ]
+     "M1 Max|33-64"
+    ],
+    "hours": 388.3,
+    "level": 0.0000177,
+    "levelCI": [
+     0.00000334,
+     0.00003135
+    ],
+    "macs": 3,
+    "macsPerWindow": 2.4,
+    "paysRarely": true,
+    "periods": 984,
+    "pressureSpan": [
+     0.009,
+     3.101
+    ],
+    "range": [
+     0,
+     1.543
+    ],
+    "source": "public",
+    "thin": true
    },
    "gemma-4-26b-qat-4bit": {
-    "level": 0.16691,
-    "exponent": 0.65,
-    "range": [
-     0.623,
-     1.236
-    ],
-    "hours": 280.7,
-    "periods": 627,
-    "macs": 1,
+    "days": 19,
+    "exponent": 0.95,
     "hardware": [
-     "M5 Pro|33-64"
-    ]
+     "M1 Max|33-64"
+    ],
+    "hours": 4322.8,
+    "level": 0.0009246,
+    "levelCI": [
+     0.0008359,
+     0.0010408
+    ],
+    "macs": 13,
+    "macsPerWindow": 9.9,
+    "paysRarely": false,
+    "periods": 2620,
+    "pressureSpan": [
+     0.05,
+     2.49
+    ],
+    "range": [
+     0.107,
+     1.228
+    ],
+    "source": "public",
+    "thin": false
    },
    "gpt-oss-20b": {
-    "level": 0.03263,
-    "exponent": 0.5214,
-    "range": [
-     0.589,
-     1.225
-    ],
-    "hours": 36.0,
-    "periods": 94,
-    "macs": 1,
+    "days": 19,
+    "exponent": 0.05,
     "hardware": [
-     "M5 Pro|33-64"
-    ]
-   },
-   "nvidia-nemotron-3.5-lightning": {
-    "level": 0.08245,
-    "exponent": 0.7292,
-    "range": [
-     0.657,
-     0.869
+     "M1 Max|33-64"
     ],
-    "hours": 5.5,
-    "periods": 15,
-    "macs": 1,
-    "hardware": [
-     "M5 Pro|33-64"
-    ]
+    "hours": 5727.8,
+    "level": 0.00017969,
+    "levelCI": [
+     0.00014469,
+     0.00019516
+    ],
+    "macs": 16,
+    "macsPerWindow": 13.1,
+    "paysRarely": false,
+    "periods": 2619,
+    "pressureSpan": [
+     0.023,
+     3.86
+    ],
+    "range": [
+     0.696,
+     1.347
+    ],
+    "source": "public",
+    "thin": false
    },
    "qwen3.5-35b-a3b": {
-    "level": 0.21125,
-    "exponent": 0.5884,
-    "range": [
-     0.684,
-     1.356
-    ],
-    "hours": 19.5,
-    "periods": 41,
-    "macs": 1,
+    "days": 11,
+    "exponent": 1.2,
     "hardware": [
-     "M5 Pro|33-64"
-    ]
+     "M1 Max|33-64"
+    ],
+    "hours": 384,
+    "level": 0.0006196,
+    "levelCI": [
+     0.0003105,
+     0.000712
+    ],
+    "macs": 4,
+    "macsPerWindow": 2.6,
+    "paysRarely": true,
+    "periods": 879,
+    "pressureSpan": [
+     0.001,
+     2.426
+    ],
+    "range": [
+     0,
+     1
+    ],
+    "source": "public",
+    "thin": false
    },
    "qwen3.6-35b-a3b-vl-mtp-mxfp8": {
-    "level": 0.09847,
-    "exponent": 0.6345,
-    "range": [
-     0.397,
-     1.47
+    "days": 19,
+    "exponent": 1.7,
+    "hardware": [
+     "M1 Max|33-64"
     ],
-    "hours": 2.2,
-    "periods": 5,
-    "macs": 1,
+    "hours": 9086.7,
+    "level": 0.026697,
+    "levelCI": [
+     0.0059228,
+     0.0419
+    ],
+    "macs": 25,
+    "macsPerWindow": 20.8,
+    "paysRarely": true,
+    "periods": 2620,
+    "pressureSpan": [
+     0.003,
+     0.929
+    ],
+    "range": [
+     0,
+     1
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "ternary-bonsai-2-27b": {
+    "days": 6,
+    "exponent": 0.8,
+    "hardware": [
+     "M1 Max|33-64"
+    ],
+    "hours": 11.5,
+    "level": 0.0003205,
+    "levelCI": [
+     0.0001845,
+     0.0003317
+    ],
+    "macs": 2,
+    "macsPerWindow": 2,
+    "paysRarely": false,
+    "periods": 34,
+    "pressureSpan": [
+     0,
+     0.586
+    ],
+    "range": [
+     0,
+     1.381
+    ],
+    "source": "public",
+    "thin": true
+   }
+  },
+  "M1 Pro|17-32": {
+   "Qwen3.5-9B": {
+    "days": 19,
+    "exponent": 0.85,
+    "hardware": [
+     "M1 Pro|17-32"
+    ],
+    "hours": 913,
+    "level": 0,
+    "levelCI": [
+     0,
+     0
+    ],
+    "macs": 3,
+    "macsPerWindow": 2.3,
+    "paysRarely": true,
+    "periods": 2354,
+    "pressureSpan": [
+     0.002,
+     3.101
+    ],
+    "range": [
+     0,
+     1.588
+    ],
+    "source": "public",
+    "thin": true
+   }
+  },
+  "M1 Ultra|33-64": {
+   "gemma-4-26b-qat-4bit": {
+    "days": 19,
+    "exponent": 0.75,
+    "hardware": [
+     "M1 Ultra|33-64"
+    ],
+    "hours": 980.8,
+    "level": 0.060309,
+    "levelCI": [
+     0.054501,
+     0.06971
+    ],
+    "macs": 4,
+    "macsPerWindow": 2.7,
+    "paysRarely": false,
+    "periods": 2141,
+    "pressureSpan": [
+     0.069,
+     2.49
+    ],
+    "range": [
+     0.164,
+     1.366
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "gpt-oss-20b": {
+    "days": 19,
+    "exponent": 0,
+    "hardware": [
+     "M1 Ultra|33-64"
+    ],
+    "hours": 1402.7,
+    "level": 0.001666,
+    "levelCI": [
+     0.0015382,
+     0.0018348
+    ],
+    "macs": 4,
+    "macsPerWindow": 3.2,
+    "paysRarely": false,
+    "periods": 2611,
+    "pressureSpan": [
+     0.023,
+     3.86
+    ],
+    "range": [
+     0.519,
+     1.389
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "qwen3.5-35b-a3b": {
+    "days": 1,
+    "exponent": 1.05,
+    "hardware": [
+     "M1 Ultra|33-64"
+    ],
+    "hours": 40,
+    "level": 0.086781,
+    "levelCI": null,
+    "macs": 3,
+    "macsPerWindow": 2.2,
+    "paysRarely": false,
+    "periods": 109,
+    "pressureSpan": [
+     0.034,
+     1.287
+    ],
+    "range": [
+     0.105,
+     1.145
+    ],
+    "source": "public",
+    "thin": true
+   },
+   "qwen3.6-35b-a3b-vl-mtp-mxfp8": {
+    "days": 18,
+    "exponent": 1.8,
+    "hardware": [
+     "M1 Ultra|33-64"
+    ],
+    "hours": 879.7,
+    "level": 0.047789,
+    "levelCI": [
+     0.0005544,
+     0.086416
+    ],
+    "macs": 3,
+    "macsPerWindow": 2.4,
+    "paysRarely": true,
+    "periods": 2219,
+    "pressureSpan": [
+     0.003,
+     0.929
+    ],
+    "range": [
+     0,
+     1
+    ],
+    "source": "public",
+    "thin": true
+   }
+  },
+  "M1 Ultra|65-128": {
+   "gemma-4-26b-qat-4bit": {
+    "days": 16,
+    "exponent": 0.35,
+    "hardware": [
+     "M1 Ultra|65-128"
+    ],
+    "hours": 652.5,
+    "level": 0.055723,
+    "levelCI": [
+     0.047964,
+     0.064805
+    ],
+    "macs": 3,
+    "macsPerWindow": 2.2,
+    "paysRarely": false,
+    "periods": 1763,
+    "pressureSpan": [
+     0.07,
+     2.49
+    ],
+    "range": [
+     0,
+     1.796
+    ],
+    "source": "public",
+    "thin": true
+   },
+   "qwen3.6-35b-a3b-vl-mtp-mxfp8": {
+    "days": 12,
+    "exponent": 1.9,
+    "hardware": [
+     "M1 Ultra|65-128"
+    ],
+    "hours": 527.8,
+    "level": 0.07313,
+    "levelCI": [
+     0.00011088,
+     0.1243
+    ],
+    "macs": 3,
+    "macsPerWindow": 2.1,
+    "paysRarely": true,
+    "periods": 1482,
+    "pressureSpan": [
+     0.013,
+     0.929
+    ],
+    "range": [
+     0,
+     1
+    ],
+    "source": "public",
+    "thin": true
+   }
+  },
+  "M2 Max|17-32": {
+   "Qwen3.5-9B": {
+    "days": 1,
+    "exponent": 0.3,
+    "hardware": [
+     "M2 Max|17-32"
+    ],
+    "hours": 28,
+    "level": 0.00045441,
+    "levelCI": null,
+    "macs": 2,
+    "macsPerWindow": 2,
+    "paysRarely": false,
+    "periods": 84,
+    "pressureSpan": [
+     0.285,
+     3.101
+    ],
+    "range": [
+     0.499,
+     1.265
+    ],
+    "source": "public",
+    "thin": true
+   },
+   "gpt-oss-20b": {
+    "days": 7,
+    "exponent": 0,
+    "hardware": [
+     "M2 Max|17-32"
+    ],
+    "hours": 247,
+    "level": 0.00026642,
+    "levelCI": [
+     0.00011066,
+     0.00026972
+    ],
+    "macs": 2,
+    "macsPerWindow": 2,
+    "paysRarely": false,
+    "periods": 741,
+    "pressureSpan": [
+     0.333,
+     2.697
+    ],
+    "range": [
+     0.672,
+     1.39
+    ],
+    "source": "public",
+    "thin": true
+   }
+  },
+  "M2 Max|33-64": {
+   "Qwen3.5-9B": {
+    "days": 11,
+    "exponent": 0.45,
+    "hardware": [
+     "M2 Max|33-64"
+    ],
+    "hours": 172.3,
+    "level": 0.00056749,
+    "levelCI": [
+     0.00032868,
+     0.00072413
+    ],
+    "macs": 3,
+    "macsPerWindow": 2.4,
+    "paysRarely": false,
+    "periods": 429,
+    "pressureSpan": [
+     0.005,
+     2.812
+    ],
+    "range": [
+     0,
+     1.059
+    ],
+    "source": "public",
+    "thin": true
+   },
+   "gemma-4-26b-qat-4bit": {
+    "days": 19,
+    "exponent": 0.85,
+    "hardware": [
+     "M2 Max|33-64"
+    ],
+    "hours": 928,
+    "level": 0.0014896,
+    "levelCI": [
+     0.001379,
+     0.0016272
+    ],
+    "macs": 4,
+    "macsPerWindow": 2.5,
+    "paysRarely": false,
+    "periods": 2231,
+    "pressureSpan": [
+     0.05,
+     2.49
+    ],
+    "range": [
+     0.199,
+     1.258
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "gpt-oss-20b": {
+    "days": 19,
+    "exponent": 0,
+    "hardware": [
+     "M2 Max|33-64"
+    ],
+    "hours": 2402.8,
+    "level": 0.00055352,
+    "levelCI": [
+     0.0004598,
+     0.0005819
+    ],
+    "macs": 7,
+    "macsPerWindow": 5.5,
+    "paysRarely": false,
+    "periods": 2615,
+    "pressureSpan": [
+     0.023,
+     3.86
+    ],
+    "range": [
+     0.685,
+     1.278
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "qwen3.6-35b-a3b-vl-mtp-mxfp8": {
+    "days": 19,
+    "exponent": 1.45,
+    "hardware": [
+     "M2 Max|33-64"
+    ],
+    "hours": 2535.8,
+    "level": 0.19567,
+    "levelCI": [
+     0.15985,
+     0.26033
+    ],
+    "macs": 9,
+    "macsPerWindow": 5.8,
+    "paysRarely": true,
+    "periods": 2616,
+    "pressureSpan": [
+     0.003,
+     0.929
+    ],
+    "range": [
+     0,
+     1.532
+    ],
+    "source": "public",
+    "thin": false
+   }
+  },
+  "M2 Max|65-128": {
+   "qwen3.6-35b-a3b-vl-mtp-mxfp8": {
+    "days": 19,
+    "exponent": 1.4,
+    "hardware": [
+     "M2 Max|65-128"
+    ],
+    "hours": 1233,
+    "level": 0.0017376,
+    "levelCI": [
+     0.0013681,
+     0.0024325
+    ],
+    "macs": 3,
+    "macsPerWindow": 2.9,
+    "paysRarely": false,
+    "periods": 2573,
+    "pressureSpan": [
+     0.003,
+     0.929
+    ],
+    "range": [
+     0,
+     0.164
+    ],
+    "source": "public",
+    "thin": true
+   }
+  },
+  "M2 Pro|17-32": {
+   "Qwen3.5-9B": {
+    "days": 16,
+    "exponent": 0.8,
+    "hardware": [
+     "M2 Pro|17-32"
+    ],
+    "hours": 593.7,
+    "level": 0.0064328,
+    "levelCI": [
+     0.0032032,
+     0.0093262
+    ],
+    "macs": 2,
+    "macsPerWindow": 2,
+    "paysRarely": false,
+    "periods": 1764,
+    "pressureSpan": [
+     0.003,
+     3.101
+    ],
+    "range": [
+     0,
+     0.226
+    ],
+    "source": "public",
+    "thin": true
+   },
+   "gpt-oss-20b": {
+    "days": 6,
+    "exponent": 1.5,
+    "hardware": [
+     "M2 Pro|17-32"
+    ],
+    "hours": 117.3,
+    "level": 0.0010362,
+    "levelCI": [
+     0.0006003,
+     0.0014825
+    ],
+    "macs": 2,
+    "macsPerWindow": 2.1,
+    "paysRarely": false,
+    "periods": 339,
+    "pressureSpan": [
+     0.168,
+     2.418
+    ],
+    "range": [
+     0,
+     1.038
+    ],
+    "source": "public",
+    "thin": true
+   }
+  },
+  "M2 Ultra|33-64": {
+   "Qwen3.5-9B": {
+    "days": 8,
+    "exponent": 0.1,
+    "hardware": [
+     "M2 Ultra|33-64"
+    ],
+    "hours": 117.5,
+    "level": 0.00091305,
+    "levelCI": [
+     0.00049125,
+     0.0010611
+    ],
+    "macs": 4,
+    "macsPerWindow": 3,
+    "paysRarely": false,
+    "periods": 233,
+    "pressureSpan": [
+     0.039,
+     3.101
+    ],
+    "range": [
+     0.276,
+     1.429
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "gemma-4-26b-qat-4bit": {
+    "days": 19,
+    "exponent": 0.65,
+    "hardware": [
+     "M2 Ultra|33-64"
+    ],
+    "hours": 1872.7,
+    "level": 0.0024837,
+    "levelCI": [
+     0.0022942,
+     0.0027861
+    ],
+    "macs": 6,
+    "macsPerWindow": 4.3,
+    "paysRarely": false,
+    "periods": 2615,
+    "pressureSpan": [
+     0.05,
+     2.49
+    ],
+    "range": [
+     0.342,
+     1.342
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "gpt-oss-20b": {
+    "days": 13,
+    "exponent": 0,
+    "hardware": [
+     "M2 Ultra|33-64"
+    ],
+    "hours": 580.8,
+    "level": 0.0004026,
+    "levelCI": [
+     0.0003618,
+     0.00043785
+    ],
+    "macs": 3,
+    "macsPerWindow": 2.3,
+    "paysRarely": false,
+    "periods": 1500,
+    "pressureSpan": [
+     0.168,
+     3.051
+    ],
+    "range": [
+     0.578,
+     1.407
+    ],
+    "source": "public",
+    "thin": true
+   },
+   "qwen3.6-35b-a3b-vl-mtp-mxfp8": {
+    "days": 19,
+    "exponent": 1.55,
+    "hardware": [
+     "M2 Ultra|33-64"
+    ],
+    "hours": 1532,
+    "level": 0.0050302,
+    "levelCI": [
+     0.003729,
+     0.0067731
+    ],
+    "macs": 5,
+    "macsPerWindow": 3.6,
+    "paysRarely": true,
+    "periods": 2568,
+    "pressureSpan": [
+     0.003,
+     0.929
+    ],
+    "range": [
+     0,
+     1.41
+    ],
+    "source": "public",
+    "thin": false
+   }
+  },
+  "M2 Ultra|over-128": {
+   "qwen3.6-35b-a3b-vl-mtp-mxfp8": {
+    "days": 15,
+    "exponent": 0.85,
+    "hardware": [
+     "M2 Ultra|over-128"
+    ],
+    "hours": 639.7,
+    "level": 0.0060849,
+    "levelCI": [
+     0.0046896,
+     0.0080538
+    ],
+    "macs": 2,
+    "macsPerWindow": 2,
+    "paysRarely": false,
+    "periods": 1903,
+    "pressureSpan": [
+     0.003,
+     0.929
+    ],
+    "range": [
+     0,
+     1.211
+    ],
+    "source": "public",
+    "thin": true
+   }
+  },
+  "M3 Max|33-64": {
+   "Qwen3.5-9B": {
+    "days": 19,
+    "exponent": 0.6,
+    "hardware": [
+     "M3 Max|33-64"
+    ],
+    "hours": 922,
+    "level": 0.020029,
+    "levelCI": [
+     0.014501,
+     0.024584
+    ],
+    "macs": 5,
+    "macsPerWindow": 3.2,
+    "paysRarely": false,
+    "periods": 1735,
+    "pressureSpan": [
+     0.006,
+     2.657
+    ],
+    "range": [
+     0.057,
+     1.205
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "gemma-4-26b-qat-4bit": {
+    "days": 19,
+    "exponent": 0.7,
+    "hardware": [
+     "M3 Max|33-64"
+    ],
+    "hours": 1665.7,
+    "level": 0.075823,
+    "levelCI": [
+     0.069526,
+     0.084416
+    ],
+    "macs": 6,
+    "macsPerWindow": 4.4,
+    "paysRarely": false,
+    "periods": 2272,
+    "pressureSpan": [
+     0.07,
+     2.49
+    ],
+    "range": [
+     0.313,
+     1.301
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "gpt-oss-20b": {
+    "days": 12,
+    "exponent": 1.15,
+    "hardware": [
+     "M3 Max|33-64"
+    ],
+    "hours": 250.8,
+    "level": 0.00079692,
+    "levelCI": [
+     0.00042804,
+     0.001051
+    ],
+    "macs": 3,
+    "macsPerWindow": 2.3,
+    "paysRarely": false,
+    "periods": 645,
+    "pressureSpan": [
+     0.205,
+     3.86
+    ],
+    "range": [
+     0.125,
+     1.491
+    ],
+    "source": "public",
+    "thin": true
+   },
+   "qwen3.6-35b-a3b-vl-mtp-mxfp8": {
+    "days": 13,
+    "exponent": 1.05,
+    "hardware": [
+     "M3 Max|33-64"
+    ],
+    "hours": 266.2,
+    "level": 0.22201,
+    "levelCI": [
+     0.16151,
+     0.54814
+    ],
+    "macs": 3,
+    "macsPerWindow": 2.2,
+    "paysRarely": false,
+    "periods": 729,
+    "pressureSpan": [
+     0.032,
+     0.929
+    ],
+    "range": [
+     0,
+     1.051
+    ],
+    "source": "public",
+    "thin": true
+   },
+   "ternary-bonsai-2-27b": {
+    "days": 5,
+    "exponent": 2,
+    "hardware": [
+     "M3 Max|33-64"
+    ],
+    "hours": 12,
+    "level": 0.022879,
+    "levelCI": [
+     0.020045,
+     0.083543
+    ],
+    "macs": 2,
+    "macsPerWindow": 2,
+    "paysRarely": false,
+    "periods": 36,
+    "pressureSpan": [
+     0.11,
+     0.449
+    ],
+    "range": [
+     0,
+     0.407
+    ],
+    "source": "public",
+    "thin": true
+   }
+  },
+  "M3 Max|65-128": {
+   "gemma-4-26b-qat-4bit": {
+    "days": 12,
+    "exponent": 0.45,
+    "hardware": [
+     "M3 Max|65-128"
+    ],
+    "hours": 434.5,
+    "level": 0.039017,
+    "levelCI": [
+     0.030669,
+     0.049501
+    ],
+    "macs": 3,
+    "macsPerWindow": 2.4,
+    "paysRarely": false,
+    "periods": 1108,
+    "pressureSpan": [
+     0.05,
+     1.532
+    ],
+    "range": [
+     0,
+     2.113
+    ],
+    "source": "public",
+    "thin": true
+   },
+   "qwen3.6-35b-a3b-vl-mtp-mxfp8": {
+    "days": 19,
+    "exponent": 1.25,
+    "hardware": [
+     "M3 Max|65-128"
+    ],
+    "hours": 2077.2,
+    "level": 0.27879,
+    "levelCI": [
+     0.18607,
+     0.44057
+    ],
+    "macs": 6,
+    "macsPerWindow": 4.8,
+    "paysRarely": false,
+    "periods": 2617,
+    "pressureSpan": [
+     0.003,
+     0.929
+    ],
+    "range": [
+     0,
+     0.334
+    ],
+    "source": "public",
+    "thin": false
+   }
+  },
+  "M3 Ultra|65-128": {
+   "gemma-4-26b-qat-4bit": {
+    "days": 18,
+    "exponent": 0.3,
+    "hardware": [
+     "M3 Ultra|65-128"
+    ],
+    "hours": 1668.8,
+    "level": 0.021488,
+    "levelCI": [
+     0.020644,
+     0.022554
+    ],
+    "macs": 7,
+    "macsPerWindow": 4.4,
+    "paysRarely": false,
+    "periods": 2264,
+    "pressureSpan": [
+     0.05,
+     2.49
+    ],
+    "range": [
+     0.625,
+     1.355
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "gpt-oss-20b": {
+    "days": 3,
+    "exponent": 0,
+    "hardware": [
+     "M3 Ultra|65-128"
+    ],
+    "hours": 25,
+    "level": 0.0019302,
+    "levelCI": [
+     0.00011752,
+     0.0019302
+    ],
+    "macs": 2,
+    "macsPerWindow": 2,
+    "paysRarely": false,
+    "periods": 75,
+    "pressureSpan": [
+     1.37,
+     2.501
+    ],
+    "range": [
+     0.256,
+     1.424
+    ],
+    "source": "public",
+    "thin": true
+   },
+   "qwen3.6-35b-a3b-vl-mtp-mxfp8": {
+    "days": 19,
+    "exponent": 0.85,
+    "hardware": [
+     "M3 Ultra|65-128"
+    ],
+    "hours": 4608.7,
+    "level": 0.0081474,
+    "levelCI": [
+     0.007332,
+     0.0098602
+    ],
+    "macs": 13,
+    "macsPerWindow": 10.6,
+    "paysRarely": false,
+    "periods": 2618,
+    "pressureSpan": [
+     0.003,
+     0.929
+    ],
+    "range": [
+     0,
+     1.328
+    ],
+    "source": "public",
+    "thin": false
+   }
+  },
+  "M3 Ultra|over-128": {
+   "gemma-4-26b-qat-4bit": {
+    "days": 19,
+    "exponent": 0.1,
+    "hardware": [
+     "M3 Ultra|over-128"
+    ],
+    "hours": 4610.7,
+    "level": 0.030508,
+    "levelCI": [
+     0.029048,
+     0.031231
+    ],
+    "macs": 13,
+    "macsPerWindow": 10.6,
+    "paysRarely": false,
+    "periods": 2620,
+    "pressureSpan": [
+     0.05,
+     2.49
+    ],
+    "range": [
+     0.81,
+     1.319
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "mimo-v2.6-flash-mopd": {
+    "days": 16,
+    "exponent": 0.85,
+    "hardware": [
+     "M3 Ultra|over-128"
+    ],
+    "hours": 1098.3,
+    "level": 0.009121,
+    "levelCI": [
+     0.007873,
+     0.013029
+    ],
+    "macs": 6,
+    "macsPerWindow": 3.7,
+    "paysRarely": false,
+    "periods": 1782,
+    "pressureSpan": [
+     0.021,
+     2.886
+    ],
+    "range": [
+     0.451,
+     1.339
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "qwen3.6-35b-a3b-vl-mtp-mxfp8": {
+    "days": 19,
+    "exponent": 0.65,
+    "hardware": [
+     "M3 Ultra|over-128"
+    ],
+    "hours": 3163.7,
+    "level": 0.088447,
+    "levelCI": [
+     0.071414,
+     0.10918
+    ],
+    "macs": 9,
+    "macsPerWindow": 7.2,
+    "paysRarely": false,
+    "periods": 2620,
+    "pressureSpan": [
+     0.003,
+     0.929
+    ],
+    "range": [
+     0,
+     1.511
+    ],
+    "source": "public",
+    "thin": false
+   }
+  },
+  "M4 Max|33-64": {
+   "Qwen3.5-9B": {
+    "days": 19,
+    "exponent": 0.5,
+    "hardware": [
+     "M4 Max|33-64"
+    ],
+    "hours": 2091.7,
+    "level": 0.0077957,
+    "levelCI": [
+     0.0061488,
+     0.0091814
+    ],
+    "macs": 7,
+    "macsPerWindow": 4.9,
+    "paysRarely": false,
+    "periods": 2577,
+    "pressureSpan": [
+     0.002,
+     3.101
+    ],
+    "range": [
+     0,
+     1.31
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "gemma-4-26b-qat-4bit": {
+    "days": 19,
+    "exponent": 0.7,
+    "hardware": [
+     "M4 Max|33-64"
+    ],
+    "hours": 5979.3,
+    "level": 0.0075433,
+    "levelCI": [
+     0.0068747,
+     0.0084008
+    ],
+    "macs": 17,
+    "macsPerWindow": 13.7,
+    "paysRarely": false,
+    "periods": 2620,
+    "pressureSpan": [
+     0.05,
+     2.49
+    ],
+    "range": [
+     0.172,
+     1.432
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "gpt-oss-20b": {
+    "days": 19,
+    "exponent": 0,
+    "hardware": [
+     "M4 Max|33-64"
+    ],
+    "hours": 2525.3,
+    "level": 0.0013435,
+    "levelCI": [
+     0.0012474,
+     0.0013867
+    ],
+    "macs": 7,
+    "macsPerWindow": 5.8,
+    "paysRarely": false,
+    "periods": 2618,
+    "pressureSpan": [
+     0.023,
+     3.86
+    ],
+    "range": [
+     0.613,
+     1.399
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "qwen3.5-35b-a3b": {
+    "days": 16,
+    "exponent": 0.9,
+    "hardware": [
+     "M4 Max|33-64"
+    ],
+    "hours": 583.7,
+    "level": 0.011222,
+    "levelCI": [
+     0.0073381,
+     0.013826
+    ],
+    "macs": 3,
+    "macsPerWindow": 2.3,
+    "paysRarely": false,
+    "periods": 1508,
+    "pressureSpan": [
+     0,
+     2.426
+    ],
+    "range": [
+     0,
+     0.814
+    ],
+    "source": "public",
+    "thin": true
+   },
+   "qwen3.6-35b-a3b-vl-mtp-mxfp8": {
+    "days": 19,
+    "exponent": 1.35,
+    "hardware": [
+     "M4 Max|33-64"
+    ],
+    "hours": 2899,
+    "level": 0.019999,
+    "levelCI": [
+     0.016008,
+     0.024063
+    ],
+    "macs": 8,
+    "macsPerWindow": 6.6,
+    "paysRarely": false,
+    "periods": 2620,
+    "pressureSpan": [
+     0.003,
+     0.929
+    ],
+    "range": [
+     0,
+     0.072
+    ],
+    "source": "public",
+    "thin": false
+   }
+  },
+  "M4 Max|65-128": {
+   "gemma-4-26b-qat-4bit": {
+    "days": 19,
+    "exponent": 0.2,
+    "hardware": [
+     "M4 Max|65-128"
+    ],
+    "hours": 2820.3,
+    "level": 0.0030472,
+    "levelCI": [
+     0.0029247,
+     0.0031848
+    ],
+    "macs": 9,
+    "macsPerWindow": 6.5,
+    "paysRarely": false,
+    "periods": 2620,
+    "pressureSpan": [
+     0.05,
+     2.49
+    ],
+    "range": [
+     0.56,
+     1.4
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "qwen3.5-35b-a3b": {
+    "days": 13,
+    "exponent": 0.65,
+    "hardware": [
+     "M4 Max|65-128"
+    ],
+    "hours": 300.5,
+    "level": 0.0055098,
+    "levelCI": [
+     0.00366,
+     0.0065806
+    ],
+    "macs": 3,
+    "macsPerWindow": 2.2,
+    "paysRarely": false,
+    "periods": 833,
+    "pressureSpan": [
+     0,
+     2.426
+    ],
+    "range": [
+     0,
+     1.422
+    ],
+    "source": "public",
+    "thin": true
+   },
+   "qwen3.6-35b-a3b-vl-mtp-mxfp8": {
+    "days": 19,
+    "exponent": 1.15,
+    "hardware": [
+     "M4 Max|65-128"
+    ],
+    "hours": 3710.8,
+    "level": 0.0023786,
+    "levelCI": [
+     0.0020161,
+     0.0030909
+    ],
+    "macs": 11,
+    "macsPerWindow": 8.5,
+    "paysRarely": false,
+    "periods": 2619,
+    "pressureSpan": [
+     0.003,
+     0.929
+    ],
+    "range": [
+     0,
+     0.398
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "ternary-bonsai-2-27b": {
+    "days": 2,
+    "exponent": 0.65,
+    "hardware": [
+     "M4 Max|65-128"
+    ],
+    "hours": 18.3,
+    "level": 0.00046645,
+    "levelCI": [
+     0.00039558,
+     0.00046645
+    ],
+    "macs": 2,
+    "macsPerWindow": 2,
+    "paysRarely": false,
+    "periods": 55,
+    "pressureSpan": [
+     0.11,
+     0.607
+    ],
+    "range": [
+     0,
+     1.384
+    ],
+    "source": "public",
+    "thin": true
+   }
+  },
+  "M4 Pro|33-64": {
+   "Qwen3.5-9B": {
+    "days": 16,
+    "exponent": 0.75,
+    "hardware": [
+     "M4 Pro|33-64"
+    ],
+    "hours": 746.2,
+    "level": 0.0023927,
+    "levelCI": [
+     0.0012489,
+     0.003689
+    ],
+    "macs": 3,
+    "macsPerWindow": 2.4,
+    "paysRarely": false,
+    "periods": 1833,
+    "pressureSpan": [
+     0.002,
+     3.101
+    ],
+    "range": [
+     0,
+     0.19
+    ],
+    "source": "public",
+    "thin": true
+   },
+   "gemma-4-26b-qat-4bit": {
+    "days": 19,
+    "exponent": 1.05,
+    "hardware": [
+     "M4 Pro|33-64"
+    ],
+    "hours": 6302.5,
+    "level": 0.0044309,
+    "levelCI": [
+     0.0040814,
+     0.0049657
+    ],
+    "macs": 18,
+    "macsPerWindow": 14.4,
+    "paysRarely": false,
+    "periods": 2620,
+    "pressureSpan": [
+     0.05,
+     2.49
+    ],
+    "range": [
+     0.141,
+     1.187
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "gpt-oss-20b": {
+    "days": 19,
+    "exponent": 0.3,
+    "hardware": [
+     "M4 Pro|33-64"
+    ],
+    "hours": 7085.3,
+    "level": 0.0038696,
+    "levelCI": [
+     0.0036382,
+     0.0041255
+    ],
+    "macs": 22,
+    "macsPerWindow": 16.2,
+    "paysRarely": false,
+    "periods": 2620,
+    "pressureSpan": [
+     0.023,
+     3.86
+    ],
+    "range": [
+     0.752,
+     1.251
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "nvidia-nemotron-3.5-lightning": {
+    "days": 2,
+    "exponent": 0.5,
+    "hardware": [
+     "M4 Pro|33-64"
+    ],
+    "hours": 27,
+    "level": 0.0012933,
+    "levelCI": [
+     0.00058176,
+     0.0014241
+    ],
+    "macs": 2,
+    "macsPerWindow": 2,
+    "paysRarely": false,
+    "periods": 81,
+    "pressureSpan": [
+     0.002,
+     1.07
+    ],
+    "range": [
+     0,
+     1.332
+    ],
+    "source": "public",
+    "thin": true
+   },
+   "qwen3.5-35b-a3b": {
+    "days": 2,
+    "exponent": 1.4,
+    "hardware": [
+     "M4 Pro|33-64"
+    ],
+    "hours": 22.2,
+    "level": 0.008685,
+    "levelCI": [
+     0.008685,
+     0.0086855
+    ],
+    "macs": 3,
+    "macsPerWindow": 2.3,
+    "paysRarely": false,
+    "periods": 58,
+    "pressureSpan": [
+     0.005,
+     1.287
+    ],
+    "range": [
+     0.025,
+     1.181
+    ],
+    "source": "public",
+    "thin": true
+   },
+   "qwen3.6-35b-a3b-vl-mtp-mxfp8": {
+    "days": 19,
+    "exponent": 1.75,
+    "hardware": [
+     "M4 Pro|33-64"
+    ],
+    "hours": 6306.3,
+    "level": 0.48632,
+    "levelCI": [
+     0.36497,
+     0.6451
+    ],
+    "macs": 18,
+    "macsPerWindow": 14.4,
+    "paysRarely": true,
+    "periods": 2619,
+    "pressureSpan": [
+     0.003,
+     0.929
+    ],
+    "range": [
+     0,
+     1
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "ternary-bonsai-2-27b": {
+    "days": 13,
+    "exponent": 0.8,
+    "hardware": [
+     "M4 Pro|33-64"
+    ],
+    "hours": 439.8,
+    "level": 0.00037926,
+    "levelCI": [
+     0.00022422,
+     0.00067721
+    ],
+    "macs": 2,
+    "macsPerWindow": 2,
+    "paysRarely": true,
+    "periods": 1311,
+    "pressureSpan": [
+     0,
+     0.966
+    ],
+    "range": [
+     0,
+     1
+    ],
+    "source": "public",
+    "thin": true
+   }
+  },
+  "M4|17-32": {
+   "Qwen3.5-9B": {
+    "days": 16,
+    "exponent": 0.85,
+    "hardware": [
+     "M4|17-32"
+    ],
+    "hours": 475,
+    "level": 0.0063976,
+    "levelCI": [
+     0.0023619,
+     0.011387
+    ],
+    "macs": 3,
+    "macsPerWindow": 2.2,
+    "paysRarely": false,
+    "periods": 1279,
+    "pressureSpan": [
+     0.003,
+     2.638
+    ],
+    "range": [
+     0,
+     0.053
+    ],
+    "source": "public",
+    "thin": true
+   },
+   "gpt-oss-20b": {
+    "days": 19,
+    "exponent": 1,
+    "hardware": [
+     "M4|17-32"
+    ],
+    "hours": 2266,
+    "level": 0.0041701,
+    "levelCI": [
+     0.0034303,
+     0.0050126
+    ],
+    "macs": 7,
+    "macsPerWindow": 5.2,
+    "paysRarely": false,
+    "periods": 2618,
+    "pressureSpan": [
+     0.023,
+     3.86
+    ],
+    "range": [
+     0.787,
+     1.202
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "ternary-bonsai-2-27b": {
+    "days": 3,
+    "exponent": 0.35,
+    "hardware": [
+     "M4|17-32"
+    ],
+    "hours": 109.3,
+    "level": 0.00001497,
+    "levelCI": [
+     0.00000499,
+     0.0000499
+    ],
+    "macs": 2,
+    "macsPerWindow": 2,
+    "paysRarely": true,
+    "periods": 328,
+    "pressureSpan": [
+     0,
+     0.966
+    ],
+    "range": [
+     0,
+     1
+    ],
+    "source": "public",
+    "thin": true
+   }
+  },
+  "M5 Max|33-64": {
+   "EigenLabs/Qwen3.8-27B-4bit-mtp": {
+    "days": 5,
+    "exponent": 1.4,
+    "hardware": [
+     "M5 Max|33-64"
+    ],
+    "hours": 754.8,
+    "level": 0.71286,
+    "levelCI": [
+     0.60388,
+     0.9289
+    ],
+    "macs": 12,
+    "macsPerWindow": 8,
+    "paysRarely": true,
+    "periods": 563,
+    "pressureSpan": [
+     0.024,
+     0.734
+    ],
+    "range": [
+     0,
+     1.592
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "Qwen3.5-9B": {
+    "days": 2,
+    "exponent": 0,
+    "hardware": [
+     "M5 Max|33-64"
+    ],
+    "hours": 12.7,
+    "level": 0.11949,
+    "levelCI": [
+     0.09563,
+     0.12058
+    ],
+    "macs": 3,
+    "macsPerWindow": 2.2,
+    "paysRarely": false,
+    "periods": 35,
+    "pressureSpan": [
+     0.065,
+     2.366
+    ],
+    "range": [
+     0.141,
+     1.313
+    ],
+    "source": "public",
+    "thin": true
+   },
+   "gemma-4-26b-qat-4bit": {
+    "days": 5,
+    "exponent": 0.65,
+    "hardware": [
+     "M5 Max|33-64"
+    ],
+    "hours": 1819.5,
+    "level": 0.34097,
+    "levelCI": [
+     0.3169,
+     0.39498
+    ],
+    "macs": 21,
+    "macsPerWindow": 19.4,
+    "paysRarely": false,
+    "periods": 563,
+    "pressureSpan": [
+     0.07,
+     1.123
+    ],
+    "range": [
+     0.607,
+     1.274
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "gpt-oss-20b": {
+    "days": 3,
+    "exponent": 0.5,
+    "hardware": [
+     "M5 Max|33-64"
+    ],
+    "hours": 105.3,
+    "level": 0.032648,
+    "levelCI": [
+     0.025399,
+     0.042952
+    ],
+    "macs": 3,
+    "macsPerWindow": 2.2,
+    "paysRarely": false,
+    "periods": 286,
+    "pressureSpan": [
+     1.138,
+     2.812
+    ],
+    "range": [
+     0.702,
+     1.334
+    ],
+    "source": "public",
+    "thin": true
+   },
+   "qwen3.6-35b-a3b-vl-mtp-mxfp8": {
+    "days": 5,
+    "exponent": 1.6,
+    "hardware": [
+     "M5 Max|33-64"
+    ],
+    "hours": 445.2,
+    "level": 0.66671,
+    "levelCI": [
+     0.48386,
+     1.065
+    ],
+    "macs": 6,
+    "macsPerWindow": 4.7,
+    "paysRarely": true,
+    "periods": 563,
+    "pressureSpan": [
+     0.003,
+     0.099
+    ],
+    "range": [
+     0,
+     1.31
+    ],
+    "source": "public",
+    "thin": false
+   }
+  },
+  "M5 Max|65-128": {
+   "EigenLabs/Qwen3.8-27B-4bit-mtp": {
+    "days": 5,
+    "exponent": 0.9,
+    "hardware": [
+     "M5 Max|65-128"
+    ],
+    "hours": 976.3,
+    "level": 0.15281,
+    "levelCI": [
+     0.13393,
+     0.17282
+    ],
+    "macs": 13,
+    "macsPerWindow": 10.4,
+    "paysRarely": false,
+    "periods": 563,
+    "pressureSpan": [
+     0.024,
+     0.734
+    ],
+    "range": [
+     0,
+     1.276
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "gemma-4-26b-qat-4bit": {
+    "days": 5,
+    "exponent": 0.15,
+    "hardware": [
+     "M5 Max|65-128"
+    ],
+    "hours": 1365.8,
+    "level": 0.14636,
+    "levelCI": [
+     0.13965,
+     0.1532
+    ],
+    "macs": 17,
+    "macsPerWindow": 14.6,
+    "paysRarely": false,
+    "periods": 563,
+    "pressureSpan": [
+     0.07,
+     1.123
+    ],
+    "range": [
+     0.707,
+     1.328
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "qwen3.5-35b-a3b": {
+    "days": 3,
+    "exponent": 0.5,
+    "hardware": [
+     "M5 Max|65-128"
+    ],
+    "hours": 16.3,
+    "level": 0.13555,
+    "levelCI": [
+     0.089944,
+     0.22187
+    ],
+    "macs": 3,
+    "macsPerWindow": 2.2,
+    "paysRarely": false,
+    "periods": 45,
+    "pressureSpan": [
+     0.007,
+     0.228
+    ],
+    "range": [
+     0.032,
+     1.252
+    ],
+    "source": "public",
+    "thin": true
+   },
+   "qwen3.6-35b-a3b-vl-mtp-mxfp8": {
+    "days": 5,
+    "exponent": 1.2,
+    "hardware": [
+     "M5 Max|65-128"
+    ],
+    "hours": 337,
+    "level": 2.0292,
+    "levelCI": [
+     0.36266,
+     3.1848
+    ],
+    "macs": 5,
+    "macsPerWindow": 3.6,
+    "paysRarely": false,
+    "periods": 563,
+    "pressureSpan": [
+     0.003,
+     0.099
+    ],
+    "range": [
+     0,
+     1.147
+    ],
+    "source": "public",
+    "thin": false
+   }
+  },
+  "M5 Pro|33-64": {
+   "EigenLabs/Qwen3.8-27B-4bit-mtp": {
+    "days": 5,
+    "exponent": 1.75,
     "hardware": [
      "M5 Pro|33-64"
-    ]
+    ],
+    "hours": 371.3,
+    "level": 0.084816,
+    "levelCI": [
+     0.045647,
+     0.11077
+    ],
+    "macs": 5,
+    "macsPerWindow": 4,
+    "paysRarely": true,
+    "periods": 561,
+    "pressureSpan": [
+     0.024,
+     0.734
+    ],
+    "range": [
+     0,
+     1
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "Qwen3.5-9B": {
+    "days": 5,
+    "exponent": 0.2,
+    "hardware": [
+     "M5 Pro|33-64"
+    ],
+    "hours": 307.8,
+    "level": 0.022268,
+    "levelCI": [
+     0.016914,
+     0.025147
+    ],
+    "macs": 5,
+    "macsPerWindow": 3.4,
+    "paysRarely": false,
+    "periods": 551,
+    "pressureSpan": [
+     0.024,
+     3.101
+    ],
+    "range": [
+     0.339,
+     1.375
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "gemma-4-26b-qat-4bit": {
+    "days": 5,
+    "exponent": 0.9,
+    "hardware": [
+     "M5 Pro|33-64"
+    ],
+    "hours": 1546.3,
+    "level": 0.063651,
+    "levelCI": [
+     0.060721,
+     0.072835
+    ],
+    "macs": 18,
+    "macsPerWindow": 16.5,
+    "paysRarely": false,
+    "periods": 563,
+    "pressureSpan": [
+     0.07,
+     1.123
+    ],
+    "range": [
+     0.21,
+     1.29
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "gpt-oss-20b": {
+    "days": 5,
+    "exponent": 0.25,
+    "hardware": [
+     "M5 Pro|33-64"
+    ],
+    "hours": 444.8,
+    "level": 0.0061862,
+    "levelCI": [
+     0.0049778,
+     0.0072886
+    ],
+    "macs": 6,
+    "macsPerWindow": 4.8,
+    "paysRarely": false,
+    "periods": 561,
+    "pressureSpan": [
+     0.897,
+     2.812
+    ],
+    "range": [
+     0.423,
+     1.483
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "qwen3.6-35b-a3b-vl-mtp-mxfp8": {
+    "days": 5,
+    "exponent": 1.8,
+    "hardware": [
+     "M5 Pro|33-64"
+    ],
+    "hours": 568.8,
+    "level": 0.097753,
+    "levelCI": [
+     0.051643,
+     0.16538
+    ],
+    "macs": 8,
+    "macsPerWindow": 6.1,
+    "paysRarely": true,
+    "periods": 563,
+    "pressureSpan": [
+     0.003,
+     0.099
+    ],
+    "range": [
+     0,
+     1
+    ],
+    "source": "public",
+    "thin": false
+   }
+  },
+  "M5 Ultra|65-128": {
+   "gemma-4-26b-qat-4bit": {
+    "days": 5,
+    "exponent": 0.2,
+    "hardware": [
+     "M5 Ultra|65-128"
+    ],
+    "hours": 275,
+    "level": 0.28703,
+    "levelCI": [
+     0.27089,
+     0.33537
+    ],
+    "macs": 5,
+    "macsPerWindow": 3.3,
+    "paysRarely": false,
+    "periods": 497,
+    "pressureSpan": [
+     0.07,
+     1.123
+    ],
+    "range": [
+     0.795,
+     1.178
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "qwen3.6-35b-a3b-vl-mtp-mxfp8": {
+    "days": 5,
+    "exponent": 1.45,
+    "hardware": [
+     "M5 Ultra|65-128"
+    ],
+    "hours": 188.2,
+    "level": 6.2299,
+    "levelCI": [
+     2.1544,
+     12.127
+    ],
+    "macs": 2,
+    "macsPerWindow": 2,
+    "paysRarely": false,
+    "periods": 560,
+    "pressureSpan": [
+     0.003,
+     0.099
+    ],
+    "range": [
+     0,
+     1.033
+    ],
+    "source": "public",
+    "thin": true
+   }
+  },
+  "M5 Ultra|over-128": {
+   "EigenLabs/Qwen3.8-27B-4bit-mtp": {
+    "days": 4,
+    "exponent": 0.35,
+    "hardware": [
+     "M5 Ultra|over-128"
+    ],
+    "hours": 190.3,
+    "level": 0.39098,
+    "levelCI": [
+     0.34001,
+     0.49723
+    ],
+    "macs": 4,
+    "macsPerWindow": 3,
+    "paysRarely": false,
+    "periods": 386,
+    "pressureSpan": [
+     0.025,
+     0.729
+    ],
+    "range": [
+     0.052,
+     1.522
+    ],
+    "source": "public",
+    "thin": false
+   },
+   "gemma-4-26b-qat-4bit": {
+    "days": 4,
+    "exponent": 0.15,
+    "hardware": [
+     "M5 Ultra|over-128"
+    ],
+    "hours": 164.7,
+    "level": 0.28642,
+    "levelCI": [
+     0.27443,
+     0.3153
+    ],
+    "macs": 3,
+    "macsPerWindow": 2.5,
+    "paysRarely": false,
+    "periods": 395,
+    "pressureSpan": [
+     0.07,
+     1.123
+    ],
+    "range": [
+     0.73,
+     1.389
+    ],
+    "source": "public",
+    "thin": true
+   },
+   "mimo-v2.6-flash-mopd": {
+    "days": 5,
+    "exponent": 0.6,
+    "hardware": [
+     "M5 Ultra|over-128"
+    ],
+    "hours": 197.8,
+    "level": 0.11444,
+    "levelCI": [
+     0.10074,
+     0.1269
+    ],
+    "macs": 3,
+    "macsPerWindow": 2.3,
+    "paysRarely": false,
+    "periods": 523,
+    "pressureSpan": [
+     0.318,
+     2.455
+    ],
+    "range": [
+     0.727,
+     1.229
+    ],
+    "source": "public",
+    "thin": true
+   }
+  },
+  "M5|17-32": {
+   "Qwen3.5-9B": {
+    "days": 8,
+    "exponent": 0.45,
+    "hardware": [
+     "M5|17-32"
+    ],
+    "hours": 195.7,
+    "level": 0.013929,
+    "levelCI": [
+     0.011723,
+     0.019048
+    ],
+    "macs": 2,
+    "macsPerWindow": 2,
+    "paysRarely": false,
+    "periods": 587,
+    "pressureSpan": [
+     0.006,
+     3.101
+    ],
+    "range": [
+     0.132,
+     1.459
+    ],
+    "source": "public",
+    "thin": true
+   }
+  },
+  "M6|17-32": {
+   "Qwen3.5-9B": {
+    "days": 6,
+    "exponent": 0.25,
+    "hardware": [
+     "M6|17-32"
+    ],
+    "hours": 195.7,
+    "level": 0.0049843,
+    "levelCI": [
+     0.0040058,
+     0.006109
+    ],
+    "macs": 3,
+    "macsPerWindow": 2.2,
+    "paysRarely": false,
+    "periods": 524,
+    "pressureSpan": [
+     0.002,
+     0.931
+    ],
+    "range": [
+     0,
+     1.628
+    ],
+    "source": "public",
+    "thin": true
    }
   }
+ },
+ "macsByHardware": {
+  "M1 Max|17-32": 5,
+  "M1 Max|33-64": 25,
+  "M1 Pro|17-32": 3,
+  "M1 Ultra|33-64": 4,
+  "M1 Ultra|65-128": 3,
+  "M2 Max|17-32": 2,
+  "M2 Max|33-64": 9,
+  "M2 Max|65-128": 3,
+  "M2 Pro|17-32": 2,
+  "M2 Ultra|33-64": 6,
+  "M2 Ultra|over-128": 2,
+  "M3 Max|33-64": 6,
+  "M3 Max|65-128": 6,
+  "M3 Ultra|65-128": 13,
+  "M3 Ultra|over-128": 13,
+  "M4 Max|33-64": 17,
+  "M4 Max|65-128": 11,
+  "M4 Pro|33-64": 22,
+  "M4|17-32": 7,
+  "M5 Max|33-64": 21,
+  "M5 Max|65-128": 17,
+  "M5 Pro|33-64": 18,
+  "M5 Ultra|65-128": 5,
+  "M5 Ultra|over-128": 4,
+  "M5|17-32": 2,
+  "M6|17-32": 3
+ },
+ "method": "pressure-curve-v1",
+ "models": {
+  "EigenLabs/Qwen3.8-27B-4bit-mtp": {
+   "days": 19,
+   "exponent": 0.55,
+   "hardware": [
+    "M5 Max|33-64",
+    "M5 Max|65-128",
+    "M5 Pro|33-64",
+    "M5 Ultra|over-128"
+   ],
+   "hours": 12163.5,
+   "level": 0.13974,
+   "levelCI": [
+    0.13227,
+    0.15638
+   ],
+   "macs": 35,
+   "macsPerWindow": 27.9,
+   "paysRarely": false,
+   "periods": 2620,
+   "pressureSpan": [
+    0,
+    1.632
+   ],
+   "range": [
+    0,
+    1.461
+   ],
+   "source": "public",
+   "thin": false
+  },
+  "EigenLabs/Ternary-Bonsai-2-9B-MLX-2bit": {
+   "days": 5,
+   "exponent": 2,
+   "hardware": [],
+   "hours": 292.3,
+   "level": 0.055294,
+   "levelCI": [
+    0.027225,
+    0.12552
+   ],
+   "macs": 4,
+   "macsPerWindow": 3.2,
+   "paysRarely": true,
+   "periods": 555,
+   "pressureSpan": [
+    0.003,
+    0.184
+   ],
+   "range": [
+    0,
+    1
+   ],
+   "source": "public",
+   "thin": true
+  },
+  "Qwen3.5-9B": {
+   "days": 19,
+   "exponent": 0.55,
+   "hardware": [
+    "M1 Max|33-64",
+    "M1 Pro|17-32",
+    "M2 Max|17-32",
+    "M2 Max|33-64",
+    "M2 Pro|17-32",
+    "M2 Ultra|33-64",
+    "M3 Max|33-64",
+    "M4 Max|33-64",
+    "M4 Pro|33-64",
+    "M4|17-32",
+    "M5 Max|33-64",
+    "M5 Pro|33-64",
+    "M5|17-32",
+    "M6|17-32"
+   ],
+   "hours": 9618.3,
+   "level": 0.010247,
+   "levelCI": [
+    0.0077317,
+    0.01282
+   ],
+   "macs": 32,
+   "macsPerWindow": 22,
+   "paysRarely": false,
+   "periods": 2620,
+   "pressureSpan": [
+    0.002,
+    3.101
+   ],
+   "range": [
+    0,
+    1.114
+   ],
+   "source": "public",
+   "thin": false
+  },
+  "gemma-4-26b-qat-4bit": {
+   "days": 19,
+   "exponent": 0.4,
+   "hardware": [
+    "M1 Max|33-64",
+    "M1 Ultra|33-64",
+    "M1 Ultra|65-128",
+    "M2 Max|33-64",
+    "M2 Ultra|33-64",
+    "M3 Max|33-64",
+    "M3 Max|65-128",
+    "M3 Ultra|65-128",
+    "M3 Ultra|over-128",
+    "M4 Max|33-64",
+    "M4 Max|65-128",
+    "M4 Pro|33-64",
+    "M5 Max|33-64",
+    "M5 Max|65-128",
+    "M5 Pro|33-64",
+    "M5 Ultra|65-128",
+    "M5 Ultra|over-128"
+   ],
+   "hours": 52303.2,
+   "level": 0.07236,
+   "levelCI": [
+    0.068338,
+    0.077095
+   ],
+   "macs": 144,
+   "macsPerWindow": 119.8,
+   "paysRarely": false,
+   "periods": 2620,
+   "pressureSpan": [
+    0.05,
+    2.49
+   ],
+   "range": [
+    0.155,
+    1.567
+   ],
+   "source": "public",
+   "thin": false
+  },
+  "gpt-oss-20b": {
+   "days": 19,
+   "exponent": 0.15,
+   "hardware": [
+    "M1 Max|17-32",
+    "M1 Max|33-64",
+    "M1 Ultra|33-64",
+    "M2 Max|17-32",
+    "M2 Max|33-64",
+    "M2 Pro|17-32",
+    "M2 Ultra|33-64",
+    "M3 Max|33-64",
+    "M3 Ultra|65-128",
+    "M4 Max|33-64",
+    "M4 Pro|33-64",
+    "M4|17-32",
+    "M5 Max|33-64",
+    "M5 Pro|33-64"
+   ],
+   "hours": 28274.5,
+   "level": 0.0019253,
+   "levelCI": [
+    0.0016687,
+    0.0020523
+   ],
+   "macs": 74,
+   "macsPerWindow": 64.8,
+   "paysRarely": false,
+   "periods": 2620,
+   "pressureSpan": [
+    0.023,
+    3.86
+   ],
+   "range": [
+    0.682,
+    1.327
+   ],
+   "source": "public",
+   "thin": false
+  },
+  "mimo-v2.6-flash-mopd": {
+   "days": 19,
+   "exponent": 0.75,
+   "hardware": [
+    "M3 Ultra|over-128",
+    "M5 Ultra|over-128"
+   ],
+   "hours": 1917.2,
+   "level": 0.033333,
+   "levelCI": [
+    0.028159,
+    0.045289
+   ],
+   "macs": 8,
+   "macsPerWindow": 4.4,
+   "paysRarely": false,
+   "periods": 2599,
+   "pressureSpan": [
+    0.021,
+    3.045
+   ],
+   "range": [
+    0.481,
+    1.374
+   ],
+   "source": "public",
+   "thin": false
+  },
+  "nvidia-nemotron-3.5-lightning": {
+   "days": 9,
+   "exponent": 0.55,
+   "hardware": [
+    "M4 Pro|33-64"
+   ],
+   "hours": 121.3,
+   "level": 0.01259,
+   "levelCI": [
+    0.011098,
+    0.015838
+   ],
+   "macs": 5,
+   "macsPerWindow": 2.9,
+   "paysRarely": false,
+   "periods": 254,
+   "pressureSpan": [
+    0,
+    1.528
+   ],
+   "range": [
+    0,
+    1.453
+   ],
+   "source": "public",
+   "thin": false
+  },
+  "qwen3.5-35b-a3b": {
+   "days": 19,
+   "exponent": 0.6,
+   "hardware": [
+    "M1 Max|33-64",
+    "M1 Ultra|33-64",
+    "M4 Max|33-64",
+    "M4 Max|65-128",
+    "M4 Pro|33-64",
+    "M5 Max|33-64",
+    "M5 Max|65-128"
+   ],
+   "hours": 2857,
+   "level": 0.094521,
+   "levelCI": [
+    0.077689,
+    0.10454
+   ],
+   "macs": 10,
+   "macsPerWindow": 6.8,
+   "paysRarely": false,
+   "periods": 2533,
+   "pressureSpan": [
+    0,
+    2.426
+   ],
+   "range": [
+    0,
+    0.994
+   ],
+   "source": "public",
+   "thin": false
+  },
+  "qwen3.6-35b-a3b-vl-mtp-mxfp8": {
+   "days": 19,
+   "exponent": 0.9,
+   "hardware": [
+    "M1 Max|33-64",
+    "M1 Ultra|33-64",
+    "M1 Ultra|65-128",
+    "M2 Max|33-64",
+    "M2 Max|65-128",
+    "M2 Ultra|33-64",
+    "M2 Ultra|over-128",
+    "M3 Max|33-64",
+    "M3 Max|65-128",
+    "M3 Ultra|65-128",
+    "M3 Ultra|over-128",
+    "M4 Max|33-64",
+    "M4 Max|65-128",
+    "M4 Pro|33-64",
+    "M5 Max|33-64",
+    "M5 Max|65-128",
+    "M5 Pro|33-64",
+    "M5 Ultra|65-128"
+   ],
+   "hours": 47384.3,
+   "level": 0.22739,
+   "levelCI": [
+    0.20489,
+    0.25861
+   ],
+   "macs": 119,
+   "macsPerWindow": 108.5,
+   "paysRarely": false,
+   "periods": 2620,
+   "pressureSpan": [
+    0.003,
+    0.929
+   ],
+   "range": [
+    0,
+    0.192
+   ],
+   "source": "public",
+   "thin": false
+  },
+  "ternary-bonsai-2-27b": {
+   "days": 19,
+   "exponent": 0.7,
+   "hardware": [
+    "M1 Max|33-64",
+    "M3 Max|33-64",
+    "M4 Max|65-128",
+    "M4 Pro|33-64",
+    "M4|17-32"
+   ],
+   "hours": 2110,
+   "level": 0.0072854,
+   "levelCI": [
+    0.0062125,
+    0.0090818
+   ],
+   "macs": 7,
+   "macsPerWindow": 4.8,
+   "paysRarely": true,
+   "periods": 2614,
+   "pressureSpan": [
+    0,
+    0.966
+   ],
+   "range": [
+    0,
+    1.336
+   ],
+   "source": "public",
+   "thin": false
+  }
+ },
+ "schema": 1,
+ "sources": {
+  "andrew": null,
+  "keptFromOld": [],
+  "m5Split": "M5 Pro/Max/Ultra rows use only poll windows from 2026-10-15T20:03Z (Darkbloom 0.9.22, 8 concurrent requests per paged slot); every other row uses the whole poll",
+  "m5SplitAt": 1792094580,
+  "optInMacs": 0,
+  "public": "BK Strategy Lab public_priors.py: Darkbloom /v1/stats poll, loaded Macs only, list price, request pay only",
+  "since": 0,
+  "thinModels": [
+   "EigenLabs/Ternary-Bonsai-2-9B-MLX-2bit"
+  ],
+  "until": null,
+  "rescaled": "levels multiplied by the post-change to pre-change pay ratios of the hosted network view (pay since 2026-10-25T20:00:00Z); tools/shared-priors-rescale.mjs"
  }
 }

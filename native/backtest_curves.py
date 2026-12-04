@@ -2,7 +2,7 @@
 matched estimator on history, or print the live shadow scores.
 
 Always run it on a copy, never the live database:
-  sqlite3 "file:$HOME/Library/Application Support/Bloom Dashboard/history.sqlite3?mode=ro" ".backup /tmp/bloom.sqlite3"
+  sqlite3 "file:$HOME/Library/Application Support/Bloom Dashboard Beta/history.sqlite3?mode=ro" ".backup /tmp/bloom.sqlite3"
   python3 native/backtest_curves.py /tmp/bloom.sqlite3 --days 16      # walk-forward backtest
   python3 native/backtest_curves.py /tmp/bloom.sqlite3 --live          # the journal's own scores
 

@@ -333,11 +333,11 @@ class DemandAlertTests(unittest.TestCase):
             self.h.db.execute('SELECT COUNT(*) FROM demand_alert_events').fetchone()[0], 30
         )
 
-    def test_contextual_baseline_excludes_weekday_spike_history(self):
-        for day in ('05', '06', '12'):
+    def test_contextual_baseline_excludes_other_hours_history(self):
+        for day in ('08', '10', '12'):
             start = datetime.fromisoformat(f'2026-09-{day}T01:00:00-04:00').timestamp()
             self.samples(start, 80, load=1)
-        self.samples(NOW - 2 * 86400, 240, load=9)
+        self.samples(NOW - 2 * 86400 + 4 * 3600, 240, load=9)
         self.recent(load=3)
         row = self.scan()['models'][0]
         self.assertEqual(row['baselineScope'], 'daytype_hour')
@@ -346,27 +346,36 @@ class DemandAlertTests(unittest.TestCase):
         self.assertEqual(row['loadRatio'], 3)
 
     def test_usual_is_the_median_so_one_busy_day_does_not_raise_it(self):
-        # Three quiet weekend nights and one busy one; the mean would be 3.
-        for day, load in (('05', 1), ('06', 1), ('12', 1), ('13', 9)):
-            start = datetime.fromisoformat(f'2026-09-{day}T00:00:00-04:00').timestamp()
+        # Three quiet days and one busy one at this hour; the mean would be 3.
+        for day, load in (('07', 1), ('08', 1), ('10', 1), ('11', 9)):
+            start = datetime.fromisoformat(f'2026-09-{day}T01:00:00-04:00').timestamp()
             self.samples(start, 120, load=load)
         a = usual_levels(self.h.db, ['a'], NOW)['a']
         self.assertEqual(a['baselineScope'], 'daytype_hour')
         self.assertEqual((a['baselineLoad'], a['baselinePressure']), (1, 0.25))
         self.assertEqual((a['baselineHours'], a['baselineDays']), (4, 4))
 
-    def test_usual_counts_only_this_time_of_day(self):
-        # 01:30: 00:00-02:59 counts; 22:00 and 04:00 do not.
-        for day in ('05', '06', '12'):
-            for hour, load in (('00', 1), ('02', 3), ('04', 9)):
+    def test_usual_counts_only_this_hour_of_the_last_7_days(self):
+        # The app's usual (lib/model-load.ts): 01:30 reads 01:00-01:59 of the last 7 days. The hours
+        # either side, weekends and weekdays alike, and days older than a week do not count.
+        for day in ('08', '10', '12'):
+            for hour, load in (('00', 1), ('01', 3), ('02', 9)):
                 start = datetime.fromisoformat(f'2026-09-{day}T{hour}:00:00-04:00').timestamp()
-                self.samples(start, 60, load=load)
-            start = datetime.fromisoformat(f'2026-09-{day}T22:00:00-04:00').timestamp()
-            self.samples(start, 60, load=9)
+                self.samples(start, 120, load=load)
+        start = datetime.fromisoformat('2026-09-03T01:00:00-04:00').timestamp()
+        self.samples(start, 120, load=50)
         a = usual_levels(self.h.db, ['a'], NOW)['a']
         self.assertEqual((a['baselineScope'], a['baselineDays']), ('daytype_hour', 3))
         self.assertEqual(a['baselineHours'], 3)
-        self.assertEqual(a['baselineLoad'], 2)  # median of 180 ones and 180 threes
+        self.assertEqual(a['baselineLoad'], 3)
+
+    def test_usual_leaves_out_the_hour_in_progress(self):
+        for day in ('08', '10', '12'):
+            start = datetime.fromisoformat(f'2026-09-{day}T01:00:00-04:00').timestamp()
+            self.samples(start, 120, load=1)
+        self.samples(NOW - 29 * 60, 58, load=90)  # today 01:01-01:30
+        a = usual_levels(self.h.db, ['a'], NOW)['a']
+        self.assertEqual((a['baselineLoad'], a['baselineHours']), (1, 3))
 
     def test_usual_falls_back_to_all_hours_median_while_learning(self):
         self.samples(NOW - 6 * 3600, 240, load=4)
@@ -380,11 +389,11 @@ class DemandAlertTests(unittest.TestCase):
         for at in (
             '2026-11-01T01:00:00-04:00',
             '2026-11-01T01:00:00-05:00',
-            '2026-10-25T01:00:00-04:00',
-            '2026-10-18T01:00:00-04:00',
+            '2026-10-27T01:00:00-04:00',
+            '2026-10-28T01:00:00-04:00',
         ):
             self.samples(datetime.fromisoformat(at).timestamp(), 120)
-        now = datetime.fromisoformat('2026-11-08T01:30:00-05:00').timestamp()
+        now = datetime.fromisoformat('2026-11-02T01:30:00-05:00').timestamp()
         self.recent(now)
         row = self.scan(now)['models'][0]
         self.assertEqual(row['baselineScope'], 'daytype_hour')

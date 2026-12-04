@@ -1,0 +1,140 @@
+/* Overview's live CPU, GPU and power graph (live-load.tsx), under the pulse meter. One
+   Activity Monitor style surface with the three overlaid; the canvas uses its border colour
+   for the grid and reads each series colour from its --load-* property. */
+.live-load {
+  --load-cpu: var(--c-a995ff);
+  --load-gpu: var(--c-87b9ff);
+  --load-watts: var(--c-f3c57e);
+  --load-ttft: var(--c-82efb5);
+  display: grid;
+  gap: 8px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--card);
+}
+.live-load-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 500;
+}
+.live-load-legend span {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.live-load-legend i {
+  align-self: center;
+  width: 10px;
+  height: 3px;
+  border-radius: 2px;
+}
+.live-load-legend strong {
+  font-size: 17px;
+  line-height: 22px;
+  font-weight: 600;
+}
+.live-load .is-cpu i {
+  background: var(--load-cpu);
+}
+.live-load .is-cpu strong {
+  color: var(--load-cpu);
+}
+.live-load .is-gpu i {
+  background: var(--load-gpu);
+}
+.live-load .is-gpu strong {
+  color: var(--load-gpu);
+}
+.live-load .is-watts i {
+  background: var(--load-watts);
+}
+.live-load .is-watts strong {
+  color: var(--load-watts);
+}
+.live-load-plot {
+  display: block;
+  width: 100%;
+  height: 120px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--c-0a0d12);
+}
+.live-load small {
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+@media (max-width: 680px) {
+  .live-load-plot {
+    height: 96px;
+  }
+}
+
+/* The first-token row (first-token.tsx): this Mac's number, the network's estimate, 3 hours. */
+.first-token {
+  display: grid;
+  grid-template-columns: 1fr 120px;
+  gap: 6px 14px;
+  align-items: center;
+  margin-top: 2px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-strong);
+}
+.first-token-read {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 10px;
+  min-width: 0;
+}
+.first-token-read span {
+  flex-basis: 100%;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 500;
+}
+.first-token-read strong {
+  color: var(--load-ttft);
+  font-size: 17px;
+  line-height: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.first-token-read strong.is-net {
+  color: var(--muted-foreground);
+}
+.first-token-read em {
+  color: var(--muted-foreground);
+  font-style: normal;
+  font-size: 12px;
+}
+.first-token-read b {
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.first-token svg {
+  display: block;
+  width: 120px;
+  height: 30px;
+  fill: none;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+.first-token .line-mac {
+  stroke: var(--load-ttft);
+}
+.first-token .line-net {
+  stroke: var(--muted-foreground);
+  stroke-width: 1;
+  stroke-dasharray: 3 2;
+}
+.first-token .line-net-solid {
+  stroke: var(--muted-foreground);
+}
+.first-token small {
+  grid-column: 1 / -1;
+}

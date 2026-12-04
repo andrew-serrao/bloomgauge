@@ -1,0 +1,152 @@
+{
+ "version": "stub-1",
+ "builtAt": "2026-10-03T16:00:00-05:00",
+ "note": "Test fixture in the shape agreed with BK Strategy Lab for normal-quiet-v1.json (Oct 3, with the peersLoaded, family: and bandwidth additions). Numbers are made up for tests; never bundled.",
+ "demandBins": [
+  0,
+  0.1,
+  0.3,
+  1,
+  3
+ ],
+ "models": {
+  "EigenLabs/Qwen3.8-27B-4bit-mtp": {
+   "*": {
+    "1": {
+     "p50Min": 11,
+     "p90Min": 70,
+     "p95Min": 90,
+     "p99Min": 120,
+     "noJob15": 0.4,
+     "noJob30": 0.25,
+     "noJob60": 0.1,
+     "minPerRequest": 2.5,
+     "macHours": 400,
+     "macs": 30,
+     "thin": false,
+     "belowResolution": false
+    },
+    "2": {
+     "p50Min": 7,
+     "p90Min": 30,
+     "p95Min": 40,
+     "p99Min": 70,
+     "noJob15": 0.3,
+     "noJob30": 0.1,
+     "noJob60": 0.02,
+     "minPerRequest": 2.0,
+     "macHours": 900,
+     "macs": 60,
+     "thin": false,
+     "belowResolution": false
+    },
+    "3": {
+     "p50Min": 5,
+     "p90Min": 20,
+     "p95Min": 30,
+     "p99Min": 50,
+     "noJob15": 0.2,
+     "noJob30": 0.05,
+     "noJob60": 0.01,
+     "minPerRequest": 2.0,
+     "macHours": 1200,
+     "macs": 80,
+     "thin": false,
+     "belowResolution": false,
+     "bandwidthGBs": 600,
+     "peersLoaded": {
+      "median": 20,
+      "p10": 12
+     }
+    },
+    "4": {
+     "p50Min": 4,
+     "p90Min": 12,
+     "p95Min": 16,
+     "p99Min": 30,
+     "noJob15": 0.1,
+     "noJob30": 0.02,
+     "noJob60": 0.0,
+     "minPerRequest": 1.5,
+     "macHours": 20,
+     "macs": 3,
+     "thin": true,
+     "belowResolution": false
+    }
+   },
+   "M3 Max|128": {
+    "3": {
+     "p50Min": 6,
+     "p90Min": 25,
+     "p95Min": 35,
+     "p99Min": 55,
+     "noJob15": 0.25,
+     "noJob30": 0.06,
+     "noJob60": 0.01,
+     "minPerRequest": 1.9,
+     "macHours": 150,
+     "macs": 9,
+     "thin": false,
+     "belowResolution": false,
+     "peersLoaded": {
+      "median": 9,
+      "p10": 6
+     }
+    }
+   },
+   "family:M5|33-64": {
+    "3": {
+     "p50Min": 6,
+     "p90Min": 24,
+     "p95Min": 33,
+     "p99Min": 52,
+     "noJob15": 0.22,
+     "noJob30": 0.05,
+     "noJob60": 0.01,
+     "minPerRequest": 1.9,
+     "bandwidthGBs": 307,
+     "macHours": 300,
+     "macs": 15,
+     "thin": false,
+     "belowResolution": false,
+     "peersLoaded": {
+      "median": 5,
+      "p10": 3
+     }
+    }
+   },
+   "family:M1|17-32": {
+    "3": {
+     "p50Min": 6,
+     "p90Min": 24,
+     "p95Min": 33,
+     "macHours": 20,
+     "macs": 2,
+     "thin": true,
+     "peersLoaded": {
+      "median": 2,
+      "p10": 1
+     }
+    }
+   }
+  },
+  "gemma-4-26b-qat-4bit": {
+   "*": {
+    "1": {
+     "p50Min": 4,
+     "p90Min": 9,
+     "p95Min": 12,
+     "p99Min": 30,
+     "noJob15": 0.05,
+     "noJob30": 0.01,
+     "noJob60": 0.0,
+     "minPerRequest": 0.4,
+     "macHours": 5000,
+     "macs": 300,
+     "thin": false,
+     "belowResolution": true
+    }
+   }
+  }
+ }
+}

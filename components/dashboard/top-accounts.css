@@ -1,0 +1,107 @@
+/* More > Network fleet, the Top accounts block (1.62). Theme tokens only: --foreground,
+   --muted-foreground, --card, --border, and --c-a995ff for the focus ring. */
+
+.top-accounts .panel-heading {
+  margin-bottom: 8px;
+}
+.top-accounts .panel-heading h2 {
+  font-size: 17px;
+}
+.top-accounts .analysis-compare-note a {
+  color: var(--foreground);
+  text-underline-offset: 3px;
+}
+.top-accounts-filter {
+  display: block;
+  max-width: 320px;
+  margin: 0 0 8px;
+}
+.top-accounts-filter input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 14px;
+}
+.top-accounts-filter input:focus-visible,
+.top-accounts-more:focus-visible {
+  outline: 2px solid var(--c-a995ff);
+  outline-offset: 1px;
+}
+.top-accounts-scroll {
+  max-width: 760px;
+  overflow-x: auto;
+}
+.top-accounts-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+.top-accounts-table th,
+.top-accounts-table td {
+  padding: 8px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  font-weight: 400;
+  white-space: nowrap;
+}
+.top-accounts-table thead th {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.top-accounts-table tbody th {
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.top-accounts-table thead th:first-child {
+  text-align: right;
+}
+.top-accounts-table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.top-accounts-table td:first-child {
+  color: var(--muted-foreground);
+}
+.top-accounts-table td:nth-child(3) {
+  font-weight: 600;
+}
+.top-accounts-more {
+  min-height: 44px;
+  margin: 8px 0 2px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 14px;
+  cursor: pointer;
+}
+@media (max-width: 480px) {
+  .top-accounts-table {
+    font-size: 14px;
+  }
+  .top-accounts-table th,
+  .top-accounts-table td {
+    padding: 8px 4px;
+  }
+  /* The name gives way first (it ellipsizes), so the table fits a 390 px phone with no
+     sideways scroll (redesign pass 2). */
+  .top-accounts-table tbody th {
+    width: 100%;
+    max-width: 0;
+  }
+  .top-accounts-table th:first-child,
+  .top-accounts-table td:first-child {
+    padding-left: 0;
+  }
+  .top-accounts-table th:last-child,
+  .top-accounts-table td:last-child {
+    padding-right: 0;
+  }
+}

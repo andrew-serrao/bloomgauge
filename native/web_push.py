@@ -29,8 +29,17 @@ import warnings
 
 
 MAX_SUBSCRIPTIONS = 8
-SCREENS = ('overview', 'test', 'demand')  # screens a notification may open (push-sw.js)
+SCREENS = ('overview', 'now', 'demand')  # screens a notification may open (push-sw.js)
+# Screen ids from earlier builds a saved payload may still carry (lib/legacy-screens).
+LEGACY_SCREENS = {'test': 'now'}
 MAX_TOTAL_SUBSCRIPTIONS = 32
+
+
+def screen_for(value):
+    """A screen id of any age as the dashboard names it now (unknown ids pass through)."""
+    return LEGACY_SCREENS.get(value, value)
+
+
 PUSH_REASONS = frozenset(
     (
         'BadTtl',
@@ -86,6 +95,10 @@ def validate_contact(value):
             ):
                 raise ValueError()
             host = parsed.hostname or ''
+            # py_vapid (_check_sub) accepts only a bare https origin: a path, a trailing
+            # slash, a port or a query made every push fail (BK Guardian, Sep 29). The site
+            # is the contact; keep only its origin (stored values are fixed on load too).
+            value = 'https://' + host.lower()
         else:
             raise ValueError()
         if (
@@ -406,7 +419,7 @@ class WebPush:
                             for k, limit in [('title', 100), ('body', 240)]
                         )
                         or set(item['payload']) - {'title', 'body', 'tag', 'screen'}
-                        or item['payload'].get('screen', 'test') not in SCREENS
+                        or screen_for(item['payload'].get('screen', 'now')) not in SCREENS
                     ):
                         raise ValueError()
             else:
@@ -651,7 +664,7 @@ class WebPush:
 
     def enqueue_notice(self, account, event_id, title, body, screen=None):
         """A one-off notice (e.g. work stopped arriving), same delivery as switches.
-        screen: the dashboard screen a tap opens (push-sw.js allow-list; default test)."""
+        screen: the dashboard screen a tap opens (push-sw.js allow-list; default Control → Now)."""
         if not account or not isinstance(event_id, (str, int)) or len(str(event_id)) > 256:
             return False
         if (
@@ -668,6 +681,7 @@ class WebPush:
             'body': body.strip()[:240],
             'tag': 'bloom-switch-' + key[:24],
         }
+        screen = screen_for(screen)
         if screen in SCREENS:
             payload['screen'] = screen
         return self.enqueue_payload(account, key, payload)

@@ -1,12 +1,21 @@
-"""Timestamp pairing, sample sufficiency and optimizer integration."""
+"""Timestamp pairing, sample sufficiency and what the display view shows from them."""
 
 import unittest
 from datetime import datetime
 from history import History
 from optimizer_store import OptimizerStore
-from demand_baselines import network_minutes, conditional, report, summary, periods
-from demand_optimizer import estimate, decide, policy
-from test_demand_optimizer import candidate, summary as forecast
+from demand_baselines import (
+    WORTH_EDGES,
+    COMPARE_EDGES,
+    compare,
+    network_minutes,
+    conditional,
+    report,
+    summary,
+    periods,
+)
+from demand_optimizer import estimate, view, policy
+from test_fixtures_demand import candidate, summary as forecast
 
 NOW = datetime(2026, 9, 14, 12, 0).timestamp()
 SIGNAL = {
@@ -108,6 +117,30 @@ class PairingTests(unittest.TestCase):
         self.assertEqual(s['active'], 8)
         self.assertEqual(s['warm'], 5)
         self.assertEqual(s['busyPercent'], 50)
+
+    def test_report_says_when_paired_history_is_enough_to_compare(self):
+        # Slack, Oct 1: a new install's Demand & earnings looked empty. The panel shows
+        # "this fills in" until the history meets repeatable(): 2 h, 4 periods, 2 dates.
+        def block(start, minutes=30):
+            for i in range(minutes):
+                at = start + i * 60
+                self.warm(at)
+                self.net(at + 5)
+                self.net(at + 35)
+
+        yesterday = NOW - 86400 - 3 * 3600
+        block(yesterday)
+        block(yesterday + 3600)
+        block(self.at - 3 * 3600)
+        self.assertFalse(self.get()['repeatable'])  # 1.5 h in three periods
+        block(self.at - 2 * 3600)
+        report_ = self.get()
+        self.assertTrue(report_['repeatable'])
+        self.assertEqual(len(report_['periods']), 4)
+        # A range holding one date of it is not enough on its own.
+        self.assertFalse(
+            report(self.s, 'owner', 'mac', NOW - 6 * 3600, NOW, NOW, {'a': SIGNAL})['repeatable']
+        )
 
     def test_sparse_and_missing_network_are_unknown_not_zero(self):
         self.warm()
@@ -326,12 +359,12 @@ class ConditionalTests(unittest.TestCase):
             self.assertIsNone(c['usdPerHour'])
             self.assertFalse(c['forecastUsable'])
 
-    def test_repeated_matched_paid_gain_can_qualify_without_unrelated_hours(self):
+    def test_repeated_matched_paid_gain_shows_a_gain_without_unrelated_hours(self):
         rows = self.many()
         c = self.cond(rows)
         e = evidence(rows)
         predicted = estimate(e, network(rows), SIGNAL, NOW, condition=c)
-        decision = decide(
+        shown = view(
             [candidate('a'), candidate('b')],
             'a',
             {'a': forecast(0.1), 'b': predicted},
@@ -340,13 +373,15 @@ class ConditionalTests(unittest.TestCase):
             policy(),
             NOW,
         )
-        self.assertEqual(decision['target'], 'b')
-        self.assertEqual(decision['kind'], 'earnings')
-        # One short jackpot cannot support the same action.
+        self.assertGreater(
+            next(r for r in shown['opportunities'] if r['model'] == 'b')['netGainUsd'], 0
+        )
+        # One short jackpot is no forecast, so no gain is shown.
         short = rows[:20]
         c = self.cond(short)
         predicted = estimate(evidence(short), network(short), SIGNAL, NOW, condition=c)
-        decision = decide(
+        self.assertFalse(predicted['forecastUsable'])
+        shown = view(
             [candidate('a'), candidate('b')],
             'a',
             {'a': forecast(0.1), 'b': predicted},
@@ -355,7 +390,9 @@ class ConditionalTests(unittest.TestCase):
             policy(),
             NOW,
         )
-        self.assertIsNone(decision['target'])
+        self.assertIsNone(
+            next(r for r in shown['opportunities'] if r['model'] == 'b')['netGainUsd']
+        )
 
     def test_two_thin_exact_weekdays_do_not_discard_repeated_daytype_evidence(self):
         rows = self.many() + [
@@ -365,64 +402,6 @@ class ConditionalTests(unittest.TestCase):
         self.assertEqual(c['scope'], 'daytype_time')
         self.assertTrue(c['forecastUsable'])
         self.assertGreaterEqual(c['days'], 3)
-
-    def test_neutral_new_model_remains_a_trial_candidate_with_compared_history(self):
-        from demand_optimizer import sustained_demand
-        from test_demand_optimizer import NOW as TEST_NOW
-
-        rows = [candidate('a'), candidate('new')]
-        for r in rows:
-            r['signal']['sustained'] = {'qualified': True, 'pressure': 2}
-            r['conditional'] = self.cond([])
-        d = decide(
-            rows,
-            'a',
-            {'a': forecast(0.15), 'new': None},
-            [],
-            [],
-            policy(),
-            TEST_NOW,
-            activity={'fresh': True, 'idleSeconds': 1200},
-        )
-        self.assertIsNone(d['target'])
-        # Comparative trials require a fresh covered incumbent benchmark.
-        # A historical estimate alone cannot authorize the experiment.
-        rows[0]['earningsTarget'] = {
-            'ready': False,
-            'rate': 0,
-            'fastRate': 0,
-            'asOf': TEST_NOW - 120,
-            'warmMinutes': 30,
-            'usdPerHour': 0.12,
-            'productiveFloor': 0.09,
-            'livePaid': {'fresh': True, 'rate': 0},
-            'highEarnings': {'active': False},
-        }
-        d = decide(
-            rows,
-            'a',
-            {'a': forecast(0.15), 'new': None},
-            [],
-            [],
-            policy(),
-            TEST_NOW,
-            activity={'fresh': True, 'idleSeconds': 1200},
-        )
-        self.assertEqual(d['target'], 'new')
-        self.assertEqual(d['kind'], 'explore')
-        self.assertIsNone(d['opportunities'][0]['netGainUsd'])
-
-    def test_historical_trial_adjustments_share_one_cap(self):
-        rows = [candidate('a'), candidate('b')]
-        rows[1]['conditional'] = {'usable': True, 'weight': 100}
-        for r in rows:
-            r['signal'].update(sustained={'qualified': True, 'pressure': 2}, pressureRatio=1)
-        d = decide(
-            rows, 'a', {}, [], [], policy(), NOW, activity={'fresh': True, 'idleSeconds': 1200}
-        )
-        b = next(r for r in d['opportunities'] if r['model'] == 'b')
-        self.assertEqual(b['historyWeight'], 1.2)
-        self.assertEqual(b['pressureScore'], 2.4)
 
     def test_display_periods_bounded_but_preserve_all_matched_seconds(self):
         rows = [sample(NOW - i * 3600) for i in range(900)]
@@ -436,6 +415,192 @@ class ConditionalTests(unittest.TestCase):
         p = periods(rows, step)
         self.assertLessEqual(len(p), 602)
         self.assertAlmostEqual(sum(r['hours'] for r in p), 15)
+
+
+# Whole half-hours, six hours before NOW: a period is keyed on the epoch, not the local clock.
+BASE = int(NOW) // 1800 * 1800 - 6 * 3600
+
+
+class CompareTests(unittest.TestCase):
+    """Analysis > Compare by load, Your Mac: half-hours and pay per load bin, many models, one call."""
+
+    def setUp(self):
+        self.h = History(':memory:')
+        self.s = OptimizerStore(self.h)
+        self.s.identity('mac', 'provider')
+        self.h.db.execute('INSERT INTO opt_coverage VALUES(?,?,?)', ('owner', 0, NOW))
+        self.credits = 0
+
+    def tearDown(self):
+        self.h.close()
+
+    def half_hour(
+        self, slot, model='a', load=0.5, micro=5000, minutes=30, net=True, device='mac', warm=4
+    ):
+        """One 30-minute period `slot` half-hours after BASE: warm minutes paired with network
+        readings at `load` (active requests per warm Mac), each minute paid `micro` micro-USD."""
+        for i in range(minutes):
+            at = BASE + slot * 1800 + i * 60
+            self.h.db.execute(
+                'INSERT INTO opt_ready_minutes VALUES(?,?,?,?,?,?,?,?)',
+                ('owner', device, at, model, 60, 2, 120, 30),
+            )
+            if net:
+                for offset in (5, 35):
+                    self.h.db.execute(
+                        'INSERT OR REPLACE INTO opt_network VALUES(?,?,?,?,?,?)',
+                        (at + offset, model, load * warm, 0, warm, 10),
+                    )
+            if micro and device == 'mac':
+                self.credits += 1
+                self.h.db.execute(
+                    'INSERT INTO opt_credits VALUES(?,?,?,?,?,?,?)',
+                    ('owner', self.credits, 'provider', at + 30, model, micro, 120),
+                )
+
+    def get(self, start=0, end=NOW, now=NOW):
+        return compare(self.s, 'owner', 'mac', start, end, now)
+
+    def test_counts_half_hours_and_pay_per_load_bin_for_each_model_in_one_call(self):
+        for slot in (0, 1, 2):
+            self.half_hour(slot, 'a', load=0.5)  # 0.5 to 0.75, $0.30 an hour
+        self.half_hour(3, 'a', load=0.05, micro=0)  # under 0.1, paid nothing
+        self.half_hour(4, 'b', load=1.25, micro=10000)
+        self.half_hour(5, 'b', load=1.25, micro=10000)
+        r = self.get()
+        self.assertEqual(sorted(r['models']), ['a', 'b'])
+        a = r['models']['a']['bins']
+        self.assertEqual(len(a), 8)
+        self.assertEqual(a[3], [3, 0.3])
+        self.assertEqual(a[0], [1, 0.0])  # a real $0, not a missing number
+        self.assertEqual([a[i] for i in (1, 2, 4, 5, 6, 7)], [[0, None]] * 6)
+        self.assertEqual(r['models']['b']['bins'][5], [2, 0.6])
+        # Pay per unit of load per warm hour over every half-hour, which fills thin rows: a paid
+        # $0.45 over 1.5 h at 0.5 and 0.5 h at 0.05; b $0.60 over 1 h at 1.25.
+        self.assertAlmostEqual(r['models']['a']['perLevel'], 0.45 / 0.775, places=5)
+        self.assertAlmostEqual(r['models']['b']['perLevel'], 0.48, places=5)
+        self.assertEqual(r['edges'], list(COMPARE_EDGES))
+        self.assertEqual((r['at'], r['from'], r['to']), (NOW, 0, NOW))
+        self.assertEqual(
+            r['scope'], 'This Mac · settled inference credits · solo models · local time'
+        )
+
+    def level(self, hour, usd, model='a', loaded=10, res=3600):
+        """One network-file hour where `model`'s demand is worth `usd` list dollars per loaded Mac
+        (input tokens only, at PRICES' $0.08 per million)."""
+        import network_supply_demand
+
+        network_supply_demand.ensure(self.h.db)
+        tokens = usd * loaded * 1e12 / 80000
+        self.h.db.execute(
+            'INSERT OR REPLACE INTO network_supply_demand(model,hour,res,requests,served,'
+            'input_tokens,output_tokens,loaded) VALUES(?,?,?,?,?,?,?,?)',
+            (model, hour, res, 100, 100, tokens, 0, loaded),
+        )
+
+    def test_the_same_half_hours_by_demand_per_mac(self):
+        # Andrew (Oct 27): request load ignores request size; demand per Mac prices the tokens.
+        prices = {'prices': [{'model': 'a', 'input_price': 80000, 'output_price': 130000}]}
+        first = BASE // 3600 * 3600
+        for i in range(-30, 7):
+            self.level(first + i * 3600, 0.015)  # 1.5 cents per Mac-hour: 1 to 2 cents
+        self.level(first + 3600, 0.05)  # the second hour: 4 to 8 cents
+        for slot in range(4):
+            self.half_hour(slot, 'a', load=0.5)
+        r = compare(self.s, 'owner', 'mac', 0, NOW, NOW, prices)
+        w = r['worth']
+        self.assertEqual(w['edges'], list(WORTH_EDGES))
+        bins = w['models']['a']['bins']
+        busy = [h for h in range(4) if (BASE + h * 1800) // 3600 * 3600 == first + 3600]
+        self.assertEqual(bins[5], [len(busy), 0.3])
+        self.assertEqual(bins[3], [4 - len(busy), 0.3])
+        self.assertAlmostEqual(
+            w['models']['a']['perLevel'],
+            0.6 / (0.5 * (0.05 * len(busy) + 0.015 * (4 - len(busy)))),
+            places=4,
+        )
+        # Request load's bins are unchanged beside it.
+        self.assertEqual(r['models']['a']['bins'][3], [4, 0.3])
+        # Now: the newest complete hour; usual: 5th to 95th percentile of the week's hours.
+        self.assertEqual(w['models']['a']['now'], {'usd': 0.015, 'at': first + 5 * 3600})
+        self.assertEqual(w['models']['a']['usual']['lo'], 0.015)
+        self.assertGreaterEqual(w['models']['a']['usual']['hours'], 24)
+        # A share of a 6-hour bucket is not an hour of its own.
+        self.level(first + 3600, 0.05, res=21600)
+        r = compare(self.s, 'owner', 'mac', 0, NOW, NOW, prices)
+        self.assertEqual(r['worth']['models']['a']['bins'][5], [0, None])
+        # Without prices or the file, no 'worth': the page keeps request load.
+        self.assertNotIn('worth', compare(self.s, 'owner', 'mac', 0, NOW, NOW))
+        self.assertNotIn('worth', compare(self.s, 'owner', 'mac', 0, NOW, NOW, {'prices': []}))
+
+    def test_a_deliberate_pause_never_sets_a_band(self):
+        # Pause on battery (and any owner stop) logs user-stop/user-resume: those minutes are out.
+        for slot in range(4):
+            self.half_hour(slot, 'a', load=0.5)
+        self.h.db.execute(
+            'INSERT INTO opt_events(account,device,at,kind,model,detail) VALUES(?,?,?,?,?,?)',
+            ('owner', 'mac', BASE + 1800, 'user-stop', 'a', 'battery'),
+        )
+        self.h.db.execute(
+            'INSERT INTO opt_events(account,device,at,kind,model,detail) VALUES(?,?,?,?,?,?)',
+            ('owner', 'mac', BASE + 3 * 1800, 'user-resume', 'a', 'battery'),
+        )
+        self.assertEqual(self.get()['models']['a']['bins'][3], [2, 0.3])
+
+    def test_a_new_model_is_compared_under_its_own_id_with_nothing_to_register(self):
+        # Ternary Bonsai 2 9B on launch day (Oct 15): any id the credits carry gets its row.
+        nine = 'EigenLabs/Ternary-Bonsai-2-9B-MLX-2bit'
+        self.half_hour(0, nine, load=0.5, micro=2500)  # $0.075 per half-hour: $0.15 an hour
+        self.half_hour(1, nine, load=0.5, micro=2500)
+        self.half_hour(2, 'a', load=0.5)
+        r = self.get()
+        self.assertEqual(sorted(r['models']), sorted(['a', nine]))
+        self.assertEqual(r['models'][nine]['bins'][3], [2, 0.15])
+
+    def test_a_bin_is_the_paid_credits_over_the_warm_seconds_of_its_half_hours(self):
+        self.half_hour(0, load=0.3, micro=5000)  # $0.15 in the half-hour
+        self.half_hour(1, load=0.4, micro=10000)  # $0.30
+        self.half_hour(2, load=0.4, minutes=15, micro=10000)  # $0.15 in 15 minutes
+        self.assertEqual(
+            self.get()['models']['a']['bins'][2], [3, 0.48]
+        )  # $0.60 over 1.25 warm hours
+
+    def test_load_on_an_edge_belongs_to_the_bin_it_starts(self):
+        for slot, load in enumerate((0.0999, 0.1, 0.25, 0.75, 1.5, 2, 7.5)):
+            self.half_hour(slot, load=load, warm=8)
+        counts = [n for n, _ in self.get()['models']['a']['bins']]
+        self.assertEqual(counts, [1, 1, 1, 0, 1, 0, 1, 2])
+
+    def test_a_half_hour_needs_fifteen_warm_minutes_and_paired_network_readings(self):
+        self.half_hour(0, minutes=14)
+        self.half_hour(1, net=False)
+        self.assertEqual(self.get()['models'], {})
+        self.half_hour(2, minutes=15)
+        self.assertEqual(self.get()['models']['a']['bins'][3][0], 1)
+
+    def test_pairs_other_devices_and_the_future_are_left_out(self):
+        pair = __import__('model_combinations').selection_key(['a', 'b'])
+        self.half_hour(0, pair)
+        self.half_hour(1, 'c', device='other')
+        self.half_hour(int((NOW - BASE) // 1800) + 4, 'd')  # not settled yet
+        self.assertEqual(self.get()['models'], {})
+        # The range limits what counts.
+        self.half_hour(2)
+        self.assertEqual(self.get(start=BASE + 3 * 1800)['models'], {})
+        self.assertEqual(self.get(end=BASE + 3 * 1800 + 120)['models']['a']['bins'][3][0], 1)
+
+    def test_no_history_is_an_empty_comparison_and_a_bad_range_is_refused(self):
+        r = self.get()
+        self.assertEqual((r['models'], r['edges']), ({}, list(COMPARE_EDGES)))
+        for args in ((-1, NOW, NOW), (20, 10, NOW), (0, float('inf'), NOW), (0, NOW, float('nan'))):
+            with self.assertRaises(ValueError):
+                self.get(*args)
+
+    def test_the_bins_are_the_model_demand_bars(self):
+        import network_view
+
+        self.assertEqual(COMPARE_EDGES, tuple(network_view.ZONE_EDGES))
+        self.assertEqual(len(COMPARE_EDGES), network_view.ZONE_BINS)
 
 
 if __name__ == '__main__':
@@ -455,20 +620,54 @@ class BaselineHTTPTests(unittest.TestCase):
     def test_owner_only_reads_are_scoped_and_never_accept_identity_from_query(self):
         c = self.local.RequestHandlerClass.collector
         c.optimizer.live = {'account': 'current-owner', 'device': 'this-mac'}
-        c.optimizer.demand_auto.alerts.snapshot = Mock(return_value={'models': []})
+        c.optimizer.demand_auto.alerts.current = Mock(return_value={'models': []})
         path = '/api/optimizer/baselines?from=0&to=200&account=foreign&device=foreign&model=a'
         with patch('demand_baselines.report', return_value={'models': []}) as fn:
             for server, headers in ((self.local, {}), (self.phone, self.headers)):
                 with self.read(server, path, headers) as response:
-                    self.assertEqual(json.load(response), {'models': []})
+                    value = json.load(response)
+                # Display only: this Mac's starting curves ride along (b52).
+                self.assertIsInstance(value.pop('startingCurves'), dict)
+                self.assertEqual(value, {'models': []})
                 args = fn.call_args.args
                 self.assertEqual(args[1:5], ('current-owner', 'this-mac', 0, 200))
+                # The scan's fresh current reading, never another identity's.
+                self.assertEqual(
+                    c.optimizer.demand_auto.alerts.current.call_args.args[:2],
+                    ('current-owner', 'this-mac'),
+                )
                 self.assertEqual(args[-1], 'a')
             self.denied(self.phone, path)
             self.denied(
                 self.phone, path, {**self.headers, 'Tailscale-User-Login': 'foreign@example.com'}
             )
             self.denied(self.phone, path, {**self.headers, 'Origin': 'https://foreign.example'})
+
+    def test_compare_reads_the_current_owner_only_and_not_the_one_model_report(self):
+        c = self.local.RequestHandlerClass.collector
+        c.account = 'current-owner'
+        c.optimizer.live = {'account': 'current-owner', 'device': 'this-mac'}
+        path = '/api/optimizer/baselines?view=compare&from=0&to=200&account=foreign&device=foreign'
+        with (
+            patch('demand_baselines.compare', return_value={'models': {}}) as fn,
+            patch('demand_baselines.report') as one,
+        ):
+            for server, headers in ((self.local, {}), (self.phone, self.headers)):
+                with self.read(server, path, headers) as response:
+                    self.assertEqual(json.load(response), {'models': {}})
+                self.assertEqual(fn.call_args.args[1:5], ('current-owner', 'this-mac', 0, 200))
+            one.assert_not_called()
+            self.denied(self.phone, path)
+            self.denied(self.phone, path, {**self.headers, 'Origin': 'https://foreign.example'})
+            # Another account's history is never read for this one.
+            c.optimizer.live = {'account': 'old', 'device': 'old-mac'}
+            with self.read(self.local, path) as response:
+                json.load(response)
+            self.assertEqual(fn.call_args.args[1:3], ('', ''))
+        for q in ('from=-1', 'from=20&to=10', 'to=inf'):
+            with self.assertRaises(urllib.error.HTTPError) as ex:
+                self.read(self.local, '/api/optimizer/baselines?view=compare&' + q)
+            self.assertEqual(ex.exception.code, 400)
 
     def test_ranges_are_bounded_and_empty_is_valid(self):
         for server, headers in ((self.local, {}), (self.phone, self.headers)):

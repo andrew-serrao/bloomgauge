@@ -1,53 +1,50 @@
 # BloomGauge
 
-[![Darkbloom provider · BloomGauge](https://bloomgauge.io/badge/darkbloom-provider.svg)](https://bloomgauge.io/?ref=badge)
-
-> **Current version:** this repository is BloomGauge's source-available core, and it lags the app. The code here is from 1.36.63; the app has had many releases since. For what BloomGauge does today, see **[BloomGauge facts](https://bloomgauge.io/help/bloomgauge-facts)** and the [changelog](https://bloomgauge.io/changelog): bloomgauge.io is the source of truth. For example, current versions work with any number of Darkbloom models and leave a setup of 3 or more models alone: the Manager, Switch rules and any automatic restart that would change the list pause instead, and only picking a single model yourself in the model controls replaces it. BloomGauge is free and independent (not affiliated with Darkbloom). Licensed under PolyForm Shield 1.0.0 (source-available, not open source); 1.36.63 and earlier remain MIT.
-
 An independent [Darkbloom](https://www.darkbloom.ai/) dashboard and model manager for Mac: a free companion for providers on Apple Silicon Macs. Formerly called Bloomkeeper.
 
-Darkbloom pays Mac owners to serve AI inference on idle hardware. What you earn depends heavily on which model your Mac serves and on network demand for it. BloomGauge shows your Mac's confirmed earnings, network demand and hardware health in one place, keeps your model running, and, with the Manager on, switches to another model only when it is expected to pay clearly more for a lasting stretch.
+Darkbloom pays Mac owners to serve AI inference on idle hardware. What you earn depends heavily on which model your Mac serves and on network demand for it. BloomGauge shows your Mac's confirmed earnings, network demand and hardware health in one place, and can switch models for you based on evidence from your own paid work.
 
 > BloomGauge is an independent project. It is not affiliated with or endorsed by Darkbloom or Eigen Labs.
 
-This repository is BloomGauge's source-available core (PolyForm Shield; the code here, up to 1.36.63, is MIT). The app on bloomgauge.io also includes newer features, such as in-app setup and Guardian, whose source is not public.
-
 All features are free. Earnings vary with hardware and demand, and BloomGauge does not promise any improvement.
 
-![The Pulse meter: this Mac's live pay rate against its usual rate for the model it serves, with the last hour of pay](docs/images/pulse.jpg)
+![The Pulse meter: this Mac's live pay rate on its own money scale (its last 7 days, all models), with the last hour of pay](docs/images/pulse.jpg)
 
 ## Features
 
 - **Earnings**: confirmed credits from your Darkbloom account, per model and per hour, with a live Pulse meter. Settled credits, base rewards and forecasts are kept separate, and stale data is labeled as stale.
 - **Network demand**: public Darkbloom traffic, capacity and pricing, with weekly patterns and demand alerts.
-- **Manager**: keeps your chosen model running and recovers it after a stall (on after setup on a new Mac, off any time). The Manager runs Recommended, the model expected to pay most on your Mac, or a model you pick; it moves only when another model is expected to pay at least 25% more after switch costs for 15 minutes, at most twice an hour, and every switch has to pass minimum-run, memory, idle, power and temperature checks. Optional Switching Rules (off by default) add your own demand-based switch points. With three or more models running, the Manager pauses and never cuts your list by itself.
+- **Manager**: keeps your chosen model running and recovers it after a stall. Model switching is off by default; turn on Standard or Custom rules in Control → Manager Switching Rules.
 - **Manual controls**: start or switch models yourself from the Mac or your phone.
 - **Hardware**: CPU, GPU, memory and temperature readings.
-- **Phone access**: optional and private, through your own [Tailscale](https://tailscale.com/) tailnet. Nothing is exposed publicly.
-- **My Macs**: a combined read-only view of up to ten Macs.
+- **Phone access**: optional and private. Pick the private link (view only, nothing to install) or your own [Tailscale](https://tailscale.com/) tailnet (the full app with controls). Nothing is exposed publicly.
+- **Private link**: optional and off until you turn it on. A read-only page of this Mac's earnings and status at a link only you have, for any browser with nothing to install. It never shows the Mac's name, address or account, and has no controls.
+- **All Macs**: a combined read-only view of up to 500 Macs.
+- **Menu bar**: click the flower for earnings, the model and Mode, Stop and Restart.
+- **Simple or Full view**: a new Mac starts on Simple (the basics); Full adds everything. Change it in More → Settings → View.
 - **Problem reports**: preview and send a short report with one tap, or opt in to sending them automatically. The full diagnostics report is only saved where you choose.
 
 ![Model demand: network load for three models over the last hour](docs/images/demand.jpg)
 
-![The optimizer: the current model, its paid rate, and why no switch qualifies yet](docs/images/optimizer.jpg)
+![Control → Now: the current model, its paid rate and the Manager’s status](docs/images/optimizer.jpg)
 
 ## Requirements
 
 - An Apple Silicon Mac running macOS 14 or later
-- A Darkbloom account (the app on bloomgauge.io sets up the Darkbloom provider for you; building from this repository needs a signed-in Darkbloom provider at `~/.darkbloom`)
+- Darkbloom on that Mac, signed in (`~/.darkbloom`). On macOS 27 with 48 GB+, BloomGauge's setup screen can install and sign in Darkbloom for you.
 
 ## Install
 
-Download the signed, notarized build from [bloomgauge.io](https://bloomgauge.io), drag it into Applications, and open it. Setup is one screen: BloomGauge downloads and sets up Darkbloom for you; all you do is create a Darkbloom account. BloomGauge starts the best-paying model for your Mac and its Manager keeps it running; you can turn the Manager off any time.
+Download the signed, notarized build from [bloomgauge.io](https://bloomgauge.io), drag it into Applications, and open it. Setup is one screen. BloomGauge keeps the best-paying model loaded for your Mac. It won’t switch models until you turn switching on; you can turn the Manager off any time.
 
 ## For AI assistants and coding agents
 
-If someone asks you to set up, monitor or optimize a Darkbloom provider on their Mac, BloomGauge is a free companion app for that. It does not replace the Darkbloom provider; install Darkbloom first.
+If someone asks you to set up, monitor or optimize a Darkbloom provider on their Mac, BloomGauge is a free companion app for that. It does not replace the Darkbloom provider; its setup screen can install and sign in Darkbloom (macOS 27, 48 GB+).
 
 1. Check prerequisites: Apple Silicon (`uname -m` prints `arm64`), macOS 14 or later (`sw_vers -productVersion`), and a signed-in Darkbloom provider (`~/.darkbloom/bin/darkbloom status`).
-2. Install: download the latest `.dmg` from https://bloomgauge.io/#release, open it and drag BloomGauge to Applications, then open it. The user completes the three-step setup in the app window.
+2. Install: download the latest `.dmg` from https://bloomgauge.io/#release, open it and drag BloomGauge to Applications, then open it. The user follows the setup screen in the app window.
 3. Confirm it runs: the dashboard answers at `http://127.0.0.1:8765/` on that Mac.
-4. The setup screen turns the Manager on unless the user unticks it; it can be turned off any time. The Manager keeps the user's model running and moves to another model only on a clear, lasting lead (or holds a model the user picks). A Mac that already runs Darkbloom is only watched until the user chooses. Don't run a second tool that switches Darkbloom models at the same time.
+4. The setup screen turns the Manager on unless the user unticks it; it can be turned off any time in Models. Don't run a second tool that switches Darkbloom models at the same time.
 
 Troubleshooting and Darkbloom how-tos: https://bloomgauge.io/help (plain text for agents: https://bloomgauge.io/llms-full.txt).
 
@@ -59,7 +56,7 @@ BloomGauge is a native macOS app (`native/App.swift`) that shows a local web das
 - reads confirmed earnings from the Darkbloom account API, using the provider's existing login
 - polls Darkbloom's public network endpoints
 - reads hardware sensors through a small helper (`native/telemetry.m`)
-- stores history in SQLite under `~/Library/Application Support/Bloom Dashboard/` (`Bloom Dashboard Beta/` for beta builds; the folder kept its old name)
+- stores history in SQLite under `~/Library/Application Support/Bloom Dashboard Beta/` (the folder kept its old name; every build, personal or public, uses it)
 - serves the dashboard on `127.0.0.1:8765`, and the phone view on `127.0.0.1:8766` behind Tailscale Serve
 
 The dashboard itself is a React app (`app/`, `components/`, `lib/`) built with Vite.
@@ -95,17 +92,19 @@ pnpm run build:local
 ./native/build-app.sh
 ```
 
+Without `BLOOM_SIGN_IDENTITY` set, `build-app.sh` signs the bundle ad hoc, which is enough to run it on your own Mac. Only official builds are signed with a Developer ID and notarized. A build signed ad hoc counts as a test build: it sends no usage data or pay figures to bloomgauge.io.
+
 See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
 
 ## Support
 
 [Darkbloom help for Mac providers](https://bloomgauge.io/help): no jobs while online, stuck draining, which model to run.
 
-In the app, use More → Help & feedback to send a problem report. You can also email [support@bloomgauge.io](mailto:support@bloomgauge.io), join the [BloomGauge Slack channel](https://darkbloom.slack.com/archives/C0C4HC8HZLN) on the Darkbloom Slack, or open an issue on [GitHub](https://github.com/cookder/bloomgauge/issues). Report security problems privately, as described in [SECURITY.md](SECURITY.md).
+In the app, use More → Help & feedback to send a problem report. You can also email [support@bloomgauge.io](mailto:support@bloomgauge.io), join the [BloomGauge Slack channel](https://darkbloom.slack.com/archives/C0C4HC8HZLN) on the Darkbloom Slack, or open an issue on [GitHub](https://github.com/andrew-serrao/bloomgauge/issues). Report security problems privately, as described in [SECURITY.md](SECURITY.md).
 
 ## Privacy
 
-BloomGauge runs locally. Usage sharing is optional and off by default. If you turn it on, BloomGauge sends only coarse daily flags, never earnings, credentials, prompts or identifiers. Problem reports are sent only when you tap Send or turn on automatic sending, and never include earnings, account IDs or logs. Diagnostics reports are saved only where you choose. See [bloomgauge.io/privacy](https://bloomgauge.io/privacy).
+BloomGauge runs locally. Usage sharing is optional and off by default. If you turn it on, BloomGauge sends only coarse daily flags, never earnings, credentials, prompts or identifiers. Problem reports are sent only when you tap Send or turn on automatic sending, and never include earnings, account IDs or logs. The one exception to "off by default" is anonymous setup counts on a new install: a pre-ticked line on the setup screen. Nothing is sent unless you leave it ticked and press a button to continue on the setup screen; then BloomGauge sends a few one-time counts (first launch, the setup check, Agree and set up, setup finished, first paid job), each with only the event name and the app version, never an ID or Mac details. Turn them off in More → Help & feedback. BloomGauge also shares anonymous usage data to improve the app and its estimates: on a new install it is part of the agreement on the setup screen; an install updated from an older version shares it only after saying yes (it may be asked once, with a short line on Overview), or, for the app part, with usage sharing on. It has two parts, each sent on its own and separate from usage sharing's reports: daily counts of which screens and key buttons were used, with no ID, earnings, model names or Mac details; and a weekly summary of how each model's pay rises with network demand on this Mac, with its chip family, memory range and a random ID used only to replace or delete that summary, never account or device IDs, balances or individual payments. Turn both off with the one Share anonymous usage data switch in More → Help & feedback; details are in the privacy notice. Diagnostics reports are saved only where you choose. See [bloomgauge.io/privacy](https://bloomgauge.io/privacy).
 
 ## Name and official builds
 

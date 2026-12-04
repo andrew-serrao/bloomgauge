@@ -1,4 +1,5 @@
 import type { SupportContext, ValidationSource } from './support-issues';
+import { onRefreshRequest } from './refresh-signal';
 
 /**
  * The server answered, but a response validator rejected it: a version mismatch or a
@@ -19,6 +20,9 @@ type PollOptions<T> = {
   onError: (error: Error) => void;
   intervalMs: number;
   timeoutMs?: number;
+  /** After a failure, try again this soon (doubling, at most intervalMs) instead of backing
+   * off from intervalMs: for a once-a-minute read whose miss leaves a card short of data. */
+  retryMs?: number;
   repeat?: boolean;
   issueContext?: SupportContext;
 };
@@ -26,6 +30,8 @@ type PollOptions<T> = {
 /** One request at a time, including across slow connections and retries.
  * Disposing an old query prevents every later result from committing, even
  * when a transport finishes after abort (common when a phone reconnects).
+ * A live (repeating) poller also answers the app-wide "refresh now" signal
+ * (lib/refresh-signal): it drops any wait or in-flight request and polls at once.
  */
 export function startChartPolling<T>({
   load,
@@ -33,6 +39,7 @@ export function startChartPolling<T>({
   onError,
   intervalMs,
   timeoutMs = 15000,
+  retryMs,
   repeat = true,
   issueContext = 'unknown',
 }: PollOptions<T>): () => void {
@@ -45,13 +52,24 @@ export function startChartPolling<T>({
   let timer: ReturnType<typeof setTimeout> | undefined;
   let deadline: ReturnType<typeof setTimeout> | undefined;
   let controller: AbortController | undefined;
+  // "Refresh now" callers waiting for the next poll to settle.
+  let waiting: ((ok: boolean | null) => void)[] = [];
+  const answer = (ok: boolean | null) => {
+    const callers = waiting;
+    waiting = [];
+    for (const resolve of callers) resolve(ok);
+  };
 
   async function poll() {
     const request = new AbortController();
     controller = request;
+    // A refresh can replace this request; only the newest one may commit or reschedule.
+    const current = () => !stopped && controller === request;
+    let ok = false;
+    let own: ReturnType<typeof setTimeout> | undefined;
     try {
       const timeout = new Promise<never>((_, reject) => {
-        deadline = setTimeout(() => {
+        deadline = own = setTimeout(() => {
           // Reject first so the useful timeout message wins over AbortError.
           reject(
             new Error(
@@ -64,14 +82,15 @@ export function startChartPolling<T>({
         }, timeoutMs);
       });
       const value = await Promise.race([load(request.signal), timeout]);
-      if (!stopped) {
+      if (current()) {
         failures = 0;
         streak = 0;
         failedSince = null;
         onValue(value);
+        ok = true;
       }
     } catch (error) {
-      if (!stopped) {
+      if (current()) {
         failures++;
         const issue: {
           category: 'validation' | 'connection';
@@ -110,22 +129,44 @@ export function startChartPolling<T>({
         );
       }
     } finally {
-      clearTimeout(deadline);
-      if (!stopped && repeat) {
-        const delay = Math.min(
-          intervalMs * 2 ** Math.min(failures, 4),
-          Math.max(intervalMs, 30000),
-        );
-        timer = setTimeout(poll, delay);
+      clearTimeout(own);
+      if (current()) {
+        answer(ok);
+        if (repeat) {
+          const delay =
+            failures && retryMs != null
+              ? Math.min(retryMs * 2 ** Math.min(failures - 1, 4), intervalMs)
+              : Math.min(
+                  intervalMs * 2 ** Math.min(failures, 4),
+                  Math.max(intervalMs, 30000),
+                );
+          timer = setTimeout(poll, delay);
+        }
       }
     }
   }
 
+  const unsubscribe = repeat
+    ? onRefreshRequest(
+        () =>
+          new Promise<boolean | null>((resolve) => {
+            if (stopped) return resolve(null);
+            waiting.push(resolve);
+            clearTimeout(timer);
+            // The superseded request is ignored when it settles (see current());
+            // its own deadline still fires, so a transport that ignores abort ends.
+            controller?.abort();
+            void poll();
+          }),
+      )
+    : undefined;
   void poll();
   return () => {
     stopped = true;
+    unsubscribe?.();
     clearTimeout(timer);
     clearTimeout(deadline);
     controller?.abort();
+    answer(null);
   };
 }

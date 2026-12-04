@@ -1,19 +1,39 @@
 'use client';
 import { pausedReason } from '@/lib/optimizer-manager';
-import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react';
 import { Activity, ArrowLeftRight, ChevronDown, Sparkles } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Choice, age, money, num, shortModel } from './shared';
-import { TrafficPulse } from './traffic-pulse';
 import { PulseHourlyBars } from './pulse-hourly-bars';
 import { PulseDayOutlook } from './pulse-day-outlook';
 import type { Monitor } from './widgets';
 import { useAppNavigation } from './app-navigation';
 import { PulseRunIndicator } from './pulse-run-indicator';
+import { ModelLines } from './model-lines';
+import { PulseWindowChoice } from './pulse-window-choice';
+import { AutopilotCard } from './autopilot-card';
 import type { RunSession } from '@/lib/pulse-run-status';
+import { InfoTip } from './info-tip';
+import { modelLoadNow, useDemandHistory } from './demand-history';
+import { useHourlyLoads } from './use-hourly-loads';
+import { pressureText } from '@/lib/pay-zones';
+import { timesUsual } from '@/lib/glossary';
+import { HeroTrafficMeter, useHeroTraffic } from './hero-meters';
+import { HeroPaceGraph, HeroTokensGraph, useHeroPace } from './hero-pace';
 import type { TrafficPulseData } from '@/lib/traffic-pulse';
 import type { Forecast } from './forecast';
 import { modelColor } from '@/lib/model-earnings';
+import { readServingNow, servingTitle } from '@/lib/serving-now';
+import { StuckRequest } from './stuck-request';
+import { StatusLight } from './status-light';
+import { useLiveStatus } from './use-live-status';
 import { usePageVisible } from '@/lib/use-page-visibility';
 import { earningsTone, earningsToneLabel } from '@/lib/daily-earnings';
 import { useEarningsTiers } from './daily-earnings';
@@ -24,19 +44,61 @@ import {
   paceCents,
   paceUnitKey,
   pulseComparison,
-  pulseDial,
   pulseBenchmarkView,
   pulseDemandView,
+  pulseLoadTitle,
   pulseReference,
+  PULSE_LOAD_TOP,
+  pulseSettled,
+  pulseRateText,
+  pulseWindowAbout,
+  pulseWindowKey,
+  pulseWindowTag,
+  pulseWindowText,
   readPaceUnit,
+  readPulseWindow,
+  savePulseWindow,
   type EarningsPulseData,
   type PaceUnit,
   type PulseCursor,
+  type PulseWindow,
 } from '@/lib/earnings-pulse';
+import {
+  normalLine,
+  pulseRuler,
+  readPulseRuler,
+  rulerAbout,
+  rulerDial,
+  type PulseRuler,
+} from '@/lib/pulse-ruler';
+import { pulseLearning } from '@/lib/pulse-learning';
+import { ratioText } from '@/lib/glossary';
+
+/** The ¢/h dial's arc from `from` to `to` (0…1 of its top): the track's own circle. */
+function arcPath(from: number, to: number) {
+  const at = (f: number) => {
+    const angle = Math.PI * (1 - f);
+    return `${(150 + Math.cos(angle) * 118).toFixed(2)} ${(142 - Math.sin(angle) * 118).toFixed(2)}`;
+  };
+  return `M ${at(from)} A 118 118 0 0 1 ${at(to)}`;
+}
+
+/** The status light above the model (Andrew Oct 21): the one status, explained on hover. */
+function LiveStatusLight({
+  serving,
+  at,
+  active,
+}: {
+  serving: unknown;
+  at?: number;
+  active: boolean;
+}) {
+  const status = useLiveStatus({ active, serving, at });
+  return <StatusLight compact status={status} />;
+}
 
 export function EarningsPulse({
   pulse,
-  traffic,
   paused,
   active: viewActive = true,
   connected,
@@ -47,8 +109,17 @@ export function EarningsPulse({
   session,
   monitor,
   at,
+  serving,
+  settingUp = false,
+  device,
+  extra,
+  traffic,
+  tracking,
 }: {
+  /** The snapshot's provider.tracking: per-model lines and Re-check (59). */
+  tracking?: unknown;
   pulse?: EarningsPulseData;
+  /** The snapshot's traffic reading (More → Activity's): the hero's second meter. */
   traffic?: TrafficPulseData;
   paused: boolean;
   active?: boolean;
@@ -61,6 +132,14 @@ export function EarningsPulse({
   session?: RunSession | null;
   monitor?: Monitor;
   at?: number;
+  /** The snapshot's provider.servingNow (native/serving_now.py): a request in flight now. */
+  serving?: unknown;
+  /** The Darkbloom setup card shows: "Not serving yet", not an alarm. */
+  settingUp?: boolean;
+  /** "This Mac · Apple M5 Pro": the hero's header carries it on Overview. */
+  device?: string;
+  /** A card shown under the Dollars per hour bars (1.64: Your earning days). */
+  extra?: ReactNode;
 }) {
   const navigation = useAppNavigation();
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -68,8 +147,24 @@ export function EarningsPulse({
   const [creditSort, setCreditSort] = useState('newest');
   const [creditLimit, setCreditLimit] = useState('5');
   const detailsId = useId();
-  // BloomGauge's pace everywhere is the 5-minute confirmed window; 60 s is an optional instant view.
-  const [windowSeconds, setWindowSeconds] = useState('300');
+  // BloomGauge's pace everywhere is the steady 30-minute confirmed window (JMe, Oct 3: five
+  // minutes read 3× his hour when long requests finished together). Shorter or longer windows
+  // are a per-device choice, set by the small control under the meter (Andrew, Oct 7; 1.62
+  // polish: Pulse settings no longer repeat it).
+  const [windowSeconds, setWindowSeconds] = useState<PulseWindow>(() => {
+    try {
+      return readPulseWindow(localStorage.getItem(pulseWindowKey));
+    } catch {
+      return readPulseWindow(null);
+    }
+  });
+  const choosePulseWindow = (value: string) => {
+    let storage: Storage | null = null;
+    try {
+      storage = localStorage;
+    } catch {}
+    setWindowSeconds(savePulseWindow(value, storage));
+  };
   const [comparisonMode, setComparisonMode] = useState('history');
   const [referenceUsd, setReferenceUsd] = useState('');
   const [paceUnit, setPaceUnit] = useState<PaceUnit>(() => {
@@ -88,7 +183,15 @@ export function EarningsPulse({
   };
   const pace = (n: number | null | undefined) =>
     paceUnit === 'cents' ? paceCents(n) : money(n);
+  // The hour graph's right-hand ticks: whole cents ("20¢"), not "20.00¢".
+  const paceTick = (n: number) =>
+    paceUnit === 'cents'
+      ? `${num(n * 100, Number.isInteger(Math.round(n * 1000) / 10) ? 0 : 1)}¢`
+      : money(n);
   const visible = usePageVisible();
+  // The hour graph's two lines (Andrew, Oct 6 round 3): the tokens meter's readings and
+  // the 60 s pace, both kept here so the gauges and the one graph read the same points.
+  const trafficMeter = useHeroTraffic(traffic, paused, viewActive && visible, connected);
   const [bursts, setBursts] = useState<ReturnType<typeof creditBursts>>([]);
   const cursor = useRef<PulseCursor | null>(null);
   useEffect(() => {
@@ -109,49 +212,117 @@ export function EarningsPulse({
   const window = pulse?.windows[windowSeconds];
   const active = connected && pulse?.status === 'live';
   const rate = active ? window?.ratePerHour : null;
+  // The model's own history is no longer the meter's scale (beta 57); it still tells the Load
+  // line whether low pay with usual load points at routing (pulseDemandView), and a typed
+  // reference still gives the line under the meter its ×.
   const historical = pulse?.baseline?.ratePerHour;
   const basis = pulseReference(comparisonMode, historical, referenceUsd);
   const reference = basis.value;
-  const useHistory = basis.source === 'history';
-  const historyScope = pulse?.baseline?.scope;
-  const seasonal =
-    !!historyScope &&
-    ['weekday_hour', 'daytype_hour', 'hour'].includes(historyScope);
-  const historyLabel =
-    historyScope === 'weekday_hour'
-      ? 'same day & time'
-      : historyScope === 'daytype_hour'
-        ? `${(pulse?.baseline?.localWeekday ?? 0) >= 5 ? 'weekend' : 'weekday'} & time`
-        : historyScope === 'hour'
-          ? 'same time of day'
-          : 'all model hours';
+  // A long window early in a session holds a few minutes: no word until it settles.
+  const settled = pulseSettled(windowSeconds, window?.seconds);
   const comparison =
-    reference == null ? null : pulseComparison(rate, reference);
-  const dialKey = `${pulse?.streamId}:${pulse?.sessionId}:${reference}:${windowSeconds}`;
-  const dialRange = useRef({ key: dialKey, scale: 4 });
-  const dial = pulseDial(
-    comparison?.ratio,
-    dialRange.current.key === dialKey ? dialRange.current.scale : 4,
+    reference == null || !settled ? null : pulseComparison(rate, reference);
+  const windowText = pulseWindowText(windowSeconds, window);
+  // Now ¢/h is the 30 minutes everywhere; another window labels the number with itself
+  // ("per hour · 5 min", the chip's words), never "Now".
+  const windowTag = pulseWindowTag(windowSeconds);
+  // One money ruler for the whole Mac (Andrew, Oct 7): this Mac's own last 7 days, every model,
+  // the same for every model, hour and window (lib/pulse-ruler). The words read the live levels,
+  // as Model demand does; the top is held for the session and the day, so a 10-minute refresh
+  // of the ruler never moves the scale under the needle.
+  const liveRuler = pulseRuler(pulse?.ruler);
+  const topKey = `${pulse?.sessionId ?? ''}:${new Date((pulse?.at ?? 0) * 1000).toDateString()}:${liveRuler.source}`;
+  const [heldTop, setHeldTop] = useState(() => ({ key: topKey, top: liveRuler.top }));
+  if (heldTop.key !== topKey) setHeldTop({ key: topKey, top: liveRuler.top });
+  const ruler: PulseRuler = {
+    ...liveRuler,
+    top: heldTop.key === topKey ? heldTop.top : liveRuler.top,
+  };
+  // The hour graph's ¢/h line runs to the same top, with the same 'avg'.
+  const paceLine = useHeroPace(
+    pulse,
+    paused,
+    viewActive && visible,
+    connected,
+    ruler.top,
+    ruler.avg,
   );
-  dialRange.current = { key: dialKey, scale: dial.scale };
+  // The needle, its color and word depend only on the ¢/h against the ruler, never on time of
+  // day; above the top it stays at the end with a ▲ and the number stays exact. Without a
+  // ruler yet the meter shares the graph's own top and has no word.
+  const dial = rulerDial(rate, { ...ruler, top: paceLine.scale }, settled);
+  // Time of day is words only (Andrew, Oct 7): "2.3× normal for 5 PM", or a typed reference's ×.
+  const lineUnder = (mobile: boolean) =>
+    comparisonMode === 'reference'
+      ? comparison
+        ? `${ratioText(comparison.ratio)} ${mobile ? 'reference' : 'your reference'}`
+        : null
+      : settled
+        ? normalLine(rate, pulse?.ruler, mobile)
+        : null;
+  const underDesktop = lineUnder(false);
+  const underMobile = lineUnder(true);
+  // One color for the needle and the big number: the hour graph's ¢ line (PULSE_COLOR).
   const color = dial.color;
-  // No rating without a reference; never a routing hint from a typed reference.
-  const rating =
-    comparison || rate == null
-      ? dial.label
-      : comparisonMode !== 'history'
-        ? 'Enter a reference'
-        : historical == null
-          ? 'Building a baseline'
-          : 'No paid baseline yet';
+  // A long request pays only when it finishes: while one runs, a $0 pace says so instead of
+  // reading as stuck (benb, Oct 2).
+  const working = active && !rate ? readServingNow(serving) : null;
+  // The word: Quiet, Fair, Good, Great or On fire on this Mac's own scale (Model demand's
+  // words); none while a long window settles or before the Mac has a scale.
+  const rating = working
+    ? servingTitle(working, at ?? pulse?.at ?? working.since)
+    : rate == null
+      ? 'Waiting'
+      : (dial.label ??
+        (!settled ? 'Settling in' : 'Learning your Mac’s scale'));
+  const zoneChip = !working && rate != null && dial.label ? dial.chip : null;
+  // Where the word's scale comes from and when it becomes this Mac's own: chips while it is
+  // learning (lib/pulse-learning), none once the Mac has its own scale.
+  const learning = pulseLearning({
+    ruler,
+    known: readPulseRuler(pulse?.ruler)?.gemma != null,
+    live: rate != null && !working,
+    settled,
+    warmSeconds: window?.seconds,
+    rated: !!zoneChip,
+  });
+  // Load for the serving model: the Model demand card's own reading (same history, same
+  // usual at this hour), so Overview shows one Load number (glossary, Andrew Oct 6). A pair has
+  // no single Load, as before.
+  const loadModel = pulse?.models.length === 1 ? pulse.models[0] : null;
+  const loadOn = !!loadModel && connected && viewActive && visible;
+  const loadDay = useDemandHistory(loadModel ? '24h' : null, 60000, paused, loadOn);
+  const loadWeek = useDemandHistory(
+    loadModel ? '7d' : null,
+    30 * 60000,
+    paused,
+    loadOn,
+  );
+  // Until this Mac has a week of its own readings, the usual at this hour comes from the
+  // network's hourly series (the one Model demand reads, shared with it), so "× usual" shows
+  // from the first minute (lib/model-load.ts). A Mac with its own week goes by its own.
+  const hourly = useHourlyLoads(paused, loadOn);
+  const loadNow = connected
+    ? modelLoadNow(loadDay.data, loadWeek.data, loadModel, hourly)
+    : null;
   const demand = connected
     ? pulseDemandView(
-        pulse?.demand,
-        dial.scale,
+        loadNow,
+        PULSE_LOAD_TOP,
         basis.routing ? comparison?.ratio : null,
-        pulse?.at ?? 0,
+        at ?? pulse?.at ?? Date.now() / 1000,
       )
     : null;
+  // "Load 0.14 · 0.5× usual" (glossary: Load and ×usual, the card's number format).
+  const loadText = demand ? `Load ${pressureText(demand.load)}` : '';
+  const usualText =
+    demand?.ratio != null ? timesUsual(demand.ratio) : null;
+  const loadHint =
+    demand?.hint === 'routing'
+      ? `Load is ${usualText}, but pay is low. Work may not be reaching this Mac.`
+      : demand?.hint === 'low'
+        ? `Load is ${usualText}, which explains the lower ¢/h.`
+        : null;
   const peers = connected
     ? pulseBenchmarkView(pulse?.peers, pulse?.at ?? 0, pulse?.models ?? [])
     : null;
@@ -179,31 +350,26 @@ export function EarningsPulse({
           ? `Statistics paused · ${pausedReason(pulse.detail) ?? (pulse.reporting && !pulse.reporting.counting ? pausedReason(pulse.reporting.detail) : null) ?? 'model not ready'}`
           : pulse?.status === 'unmatched'
             ? 'Matching this Mac'
-            : rate == null
-              ? 'Building a pace reading'
-              : rate === 0
-                ? 'No credits in this window'
-                : 'Credits flowing';
+            : working
+              ? 'Paid when it finishes'
+              : rate == null
+                ? 'Building a ¢/h reading'
+                : rate === 0
+                  ? 'No credits in this window'
+                  : 'Credits flowing';
   return (
     <section
       className={`panel earnings-pulse-panel${detailsOpen ? ' pulse-expanded' : ''}`}
       aria-label="Live earnings pulse"
     >
-      <div className="panel-heading">
+      <div className="panel-heading pulse-hero-heading">
         <div>
           <div className="eyebrow">EARNINGS / PULSE</div>
-          <h2 className="pulse-desktop-copy">
-            Watch the little credits add up.
-          </h2>
+          {device && <span className="pulse-hero-device">{device}</span>}
         </div>
+        {/* 1.62 polish: no corner balance or Model controls link here. The glance above has
+            Balance and its own link to Control → Now. */}
       </div>
-      <button
-        type="button"
-        className="pulse-controller-link"
-        onClick={() => navigation.navigate('switch')}
-      >
-        Model controls · Start, stop & choose models →
-      </button>
       <PulseRunIndicator
         session={session}
         active={viewActive && visible}
@@ -211,6 +377,8 @@ export function EarningsPulse({
         connected={connected}
         reporting={pulse?.reporting}
       />
+      {connected && <ModelLines tracking={tracking} />}
+      <AutopilotCard compact />
       <div className="pulse-layout with-hourly">
         <div
           className="pulse-instrument"
@@ -249,12 +417,23 @@ export function EarningsPulse({
               </span>
             )}
           </div>
-          <div className="pulse-meter">
+          {/* One row above both dials (1.63, JMe Oct 22): who is serving is the Mac's, not the
+              ¢/h dial's, so the two dials start on the same line. The one status first, a dot
+              and a line in a fixed slot so nothing shifts; its explanation shows on hover or
+              tap (1.62.2, Andrew Oct 21). */}
+          <div className="pulse-now">
+            <LiveStatusLight
+              serving={serving}
+              at={at ?? pulse?.at}
+              active={viewActive && visible}
+            />
             <p
               className={`pulse-serving${pulse?.models.length ? '' : ' is-empty'}`}
               aria-live="polite"
             >
-              <span className="pulse-serving-label">
+              {/* The status light beside this already says Serving; the visible label repeated it
+                  ("Serving SERVING Gemma"), so it is for screen readers only (Andrew, Nov 2). */}
+              <span className="sr-only">
                 {pulse?.models.length === 2 ? 'Serving pair' : 'Serving'}
               </span>
               {pulse?.models.length ? (
@@ -271,15 +450,19 @@ export function EarningsPulse({
                 <strong>{connected ? 'No model serving' : 'Checking…'}</strong>
               )}
             </p>
+          </div>
+          <div className="pulse-meter">
             <svg
               className="pulse-gauge"
               viewBox="0 0 300 172"
               role="img"
               aria-label={
                 (rate == null
-                  ? 'Earnings pace unavailable'
-                  : `Confirmed earnings pace ${pace(rate)} per hour; ${comparison ? `${num(comparison.ratio * 100)} percent of reference` : rating.toLowerCase()}`) +
-                (demand ? `. ${demand.label}` : '')
+                  ? 'Now unavailable'
+                  : `${pulseRateText(windowSeconds, pace(rate))}; ${rating.toLowerCase()} on a 0 to ${paceTick(paceLine.scale)} scale${dial.over ? ', past its end' : ''}${underDesktop ? `; ${underDesktop}` : ''}`) +
+                (demand
+                  ? `. ${loadText}${usualText ? ` · ${usualText}` : ''}`
+                  : '')
               }
             >
               {demand && (
@@ -299,17 +482,42 @@ export function EarningsPulse({
                   )}
                 </>
               )}
-              <path
-                className="pulse-arc-track"
-                d="M 32 142 A 118 118 0 0 1 268 142"
-                pathLength="100"
-              />
-              <path
-                className="pulse-arc-value"
-                d="M 32 142 A 118 118 0 0 1 268 142"
-                pathLength="100"
-                strokeDasharray={`${dial.fraction * 100} 100`}
-              />
+              {/* The arc is Model demand's zone bar, curved (Andrew, Oct 7 19:1x: the colours
+                  "should match"): each zone's range on this Mac's scale in the bar's own
+                  segment colours; the needle marks the reading. Before the Mac has a scale,
+                  the plain track. */}
+              {dial.bands.length ? (
+                <g className="pulse-zone-arc">
+                  {dial.bands.map((band) => (
+                    <path
+                      key={band.zone}
+                      className="pulse-zone-band"
+                      data-zone={band.zone}
+                      d={arcPath(band.from, band.to)}
+                      style={{ stroke: band.color }}
+                    />
+                  ))}
+                  {/* Round ends, as the bar's: half a stroke past each end. */}
+                  <circle
+                    cx="32"
+                    cy="142"
+                    r="5"
+                    style={{ fill: dial.bands[0].color }}
+                  />
+                  <circle
+                    cx="268"
+                    cy="142"
+                    r="5"
+                    style={{ fill: dial.bands[dial.bands.length - 1].color }}
+                  />
+                </g>
+              ) : (
+                <path
+                  className="pulse-arc-track"
+                  d="M 32 142 A 118 118 0 0 1 268 142"
+                  pathLength="100"
+                />
+              )}
               {Array.from({ length: 21 }, (_, i) => {
                 const angle = Math.PI - (i / 20) * Math.PI;
                 return (
@@ -333,21 +541,56 @@ export function EarningsPulse({
                   transform: `rotate(${dial.fraction * 180}deg)`,
                 }}
               />
+              {/* This Mac's average warm hour on the same scale (beta 57): a small tick
+                  across the arc; its word only where it can't meet the middle label. */}
+              {dial.avg != null && (
+                <g className="pulse-avg">
+                  <line
+                    x1={150 + Math.cos(Math.PI * (1 - dial.avg)) * 108}
+                    y1={142 - Math.sin(Math.PI * (1 - dial.avg)) * 108}
+                    x2={150 + Math.cos(Math.PI * (1 - dial.avg)) * 128}
+                    y2={142 - Math.sin(Math.PI * (1 - dial.avg)) * 128}
+                    className="pulse-avg-tick"
+                  />
+                  {Math.abs(dial.avg - 0.5) > 0.12 && (
+                    <text
+                      x={150 + Math.cos(Math.PI * (1 - dial.avg)) * 74}
+                      y={146 - Math.sin(Math.PI * (1 - dial.avg)) * 74}
+                      textAnchor="middle"
+                      className="pulse-avg-mark"
+                    >
+                      avg
+                    </text>
+                  )}
+                </g>
+              )}
               <circle cx="150" cy="142" r="6" fill="currentColor" />
               <text x="30" y="167" textAnchor="middle">
                 0
               </text>
+              {/* One money scale for the whole Mac (Andrew, Oct 7): ¢ ticks, the same for
+                  every model, hour and window. */}
               <text
                 x="150"
                 y="75"
                 textAnchor="middle"
                 className="pulse-reference-mark"
               >
-                {num(dial.scale / 2)}×
+                {paceTick(paceLine.scale / 2)}
               </text>
               <text x="267" y="167" textAnchor="middle">
-                {num(dial.scale)}×
+                {paceTick(paceLine.scale)}
               </text>
+              {dial.over && (
+                <text
+                  x="268"
+                  y="118"
+                  textAnchor="middle"
+                  className="pulse-gauge-over"
+                >
+                  ▲
+                </text>
+              )}
             </svg>
             <button
               type="button"
@@ -356,92 +599,139 @@ export function EarningsPulse({
                 choosePaceUnit(paceUnit === 'cents' ? 'dollars' : 'cents')
               }
               title={`Show in ${paceUnit === 'cents' ? 'dollars' : 'cents'} per hour`}
-              aria-label={`${rate == null ? 'Pace unavailable' : `${pace(rate)} per hour`}. Show in ${paceUnit === 'cents' ? 'dollars' : 'cents'}`}
+              aria-label={`${rate == null ? 'Now unavailable' : pulseRateText(windowSeconds, pace(rate))}. Show in ${paceUnit === 'cents' ? 'dollars' : 'cents'}`}
             >
               <strong>{rate == null ? '—' : pace(rate)}</strong>
               <span>
-                per hour
+                per hour{windowTag ? ` · ${windowTag}` : ''}
                 <ArrowLeftRight size={14} aria-hidden="true" />
               </span>
             </button>
-            <p className="pulse-intensity" style={{ color }}>
-              {rating}
+            {/* The word in Model demand's chip; On fire in Great's chip with its own word. Any
+                other state (waiting, settling in, a request running) stays plain text. */}
+            <p className={`pulse-intensity${zoneChip ? '' : ' is-state'}`}>
+              {zoneChip ? (
+                <span
+                  className="pay-zone-chip"
+                  data-zone={zoneChip}
+                  data-pulse-zone={dial.zone ?? undefined}
+                >
+                  {rating}
+                </span>
+              ) : (
+                rating
+              )}
             </p>
+            {learning.length > 0 && (
+              <div className="pulse-scale-chips">
+                {learning.map((chip) => (
+                  <span
+                    key={chip.id}
+                    className="pulse-scale-chip"
+                    data-kind={chip.kind}
+                  >
+                    {chip.text}
+                  </span>
+                ))}
+              </div>
+            )}
+            {/* Time of day as words only (Andrew, Oct 7): "2.3× normal for 5 PM". */}
+            <div className="pulse-comparison pulse-comparison-meter">
+              <span className="pulse-desktop-copy">
+                {underDesktop ?? (windowTag ? `${windowTag} avg` : 'Now')}
+              </span>
+              <span className="pulse-mobile-copy">
+                {underMobile ?? (windowTag ? `${windowTag} avg` : 'Now')}
+              </span>
+              {/* Everything that explained the pace is one tap away (TRIM-UI). */}
+              <InfoTip label="About Now ¢/h" className="align-start">
+                <p>{pulseWindowAbout(windowSeconds)}</p>
+                <p>
+                  {windowText.desktop}
+                  {window && window.seconds > 0
+                    ? ` · through ${new Date(window.end * 1000).toLocaleTimeString()}`
+                    : ''}
+                  . Confirmed inference credits only; Darkbloom pays a request
+                  when it finishes.
+                </p>
+                <p>{rulerAbout(ruler, pace)}</p>
+                {loadHint && <p>{loadHint}</p>}
+                {peers && (
+                  <p data-tone={peers.tone} className="pulse-peers">
+                    Macs like yours
+                    {peers.percentile && (
+                      <>
+                        : <strong>{peers.percentile}</strong>
+                      </>
+                    )}{' '}
+                    · {peers.requests} ({peers.peers})
+                    {peers.usdPerHour != null &&
+                      peers.peerUsdPerHour != null && (
+                        <span>
+                          {' '}
+                          · ≈{pace(peers.usdPerHour)} vs{' '}
+                          {pace(peers.peerUsdPerHour)}/h
+                        </span>
+                      )}
+                    {peers.title ? `. ${peers.title}` : ''}
+                  </p>
+                )}
+                <p>
+                  {pulse?.sessionId ? `Session ${pulse.sessionId} · ` : ''}
+                  All models + rewards ·{' '}
+                  {paused
+                    ? 'view paused'
+                    : `${connected && earningsStatus === 'ok' ? 'synced' : 'saved'} ${age(earningsUpdatedAt, pulse?.at ?? Date.now() / 1000)}`}
+                  {hourEstimateReady && tiers
+                    ? `. This hour: ${earningsToneLabel[hourTone]} on this Mac’s daily scale (good ≈${money(tiers.green / 24)}, great ≈${money(tiers.purple / 24)}, outstanding ≈${money(tiers.gold / 24)} per hour).`
+                    : ''}
+                </p>
+              </InfoTip>
+            </div>
+            {/* Which window Now ¢/h averages, one tap to change (Andrew, Oct 7): the small
+                "30 min avg" label under the meter is the control. */}
+            <PulseWindowChoice
+              value={windowSeconds}
+              onChange={choosePulseWindow}
+            />
             {demand && (
               <p
                 className="pulse-demand"
-                title="Requests per warm provider for this model across the network, compared with its average over the last 7 days. Outer arc; same scale as the needle."
+                title={pulseLoadTitle(loadNow?.usualFrom)}
               >
                 <span className="pulse-demand-swatch" aria-hidden="true" />
-                {demand.label}
-                <small> · {demand.detail}</small>
+                {loadText}
+                {usualText && <small> · {usualText}</small>}
               </p>
-            )}
-            {demand?.hint && (
-              <p className="small muted pulse-demand-hint">{demand.hint}</p>
             )}
           </div>
+          {/* Each dial has its own plot (1.63, JMe Oct 22): the ¢/h dial and its $/h line, then the
+              tokens dial and its tokens line. Wide, the dial sits left of its plot; on a phone the
+              two dials share a row and the plots follow in the same order (globals.css). Both
+              plots read the same 60 minutes. Andrew, Oct 6 round 3 had one overlaid graph under
+              both dials. */}
+          <HeroPaceGraph
+            traffic={trafficMeter}
+            pace={paceLine}
+            format={paceTick}
+            caption={paceUnit === 'cents' ? '¢ per hour' : '$ per hour'}
+          />
+          {/* The second dial, on every screen (Andrew, Oct 6 round 2: the phone left half the
+              card empty): the tokens-per-hour gauge. */}
+          <div className="pulse-side">
+            <HeroTrafficMeter meter={trafficMeter} />
+          </div>
+          <HeroTokensGraph traffic={trafficMeter} />
           <div className="pulse-instrument-details">
-            <p className="small muted pulse-reading-note">{state}</p>
-            <p className="pulse-comparison">
-              <span className="pulse-desktop-copy">
-                {comparison
-                  ? `${num(comparison.ratio, 2)}× ${useHistory ? (seasonal ? 'time-adjusted model average' : 'this model’s historical average') : 'reference pace'}`
-                  : 'Confirmed-credit pace'}
-              </span>
-              <span className="pulse-mobile-copy">
-                {comparison
-                  ? `${num(comparison.ratio, 2)}× ${useHistory ? 'model average' : 'reference'}`
-                  : 'Confirmed pace'}
-              </span>
+            {/* Andrew (Oct 6): no reading row above the gauge; the gauge is the $/h, the pill
+                the model. The one small line keeps the serving state; Today is the glance's
+                tile above the Pulse (1.62 polish). */}
+            <p className="small muted pulse-reading-note">
+              {settingUp ? 'Not serving yet' : state}
             </p>
-            {useHistory && (
-              <p
-                className="small muted pulse-baseline-scope"
-                title={pulse?.baseline?.detail}
-              >
-                {historyLabel} · {num(pulse?.baseline?.hours, 1)}h
-                {seasonal ? ` / ${pulse?.baseline?.days ?? 0} days` : ''}
-              </p>
-            )}
-            <p className="small muted pulse-desktop-copy">
-              {windowSeconds === '60' ? '60-second' : '5-minute'} confirmed
-              window
-              {window && window.seconds < Number(windowSeconds)
-                ? ` · ${num(window.seconds)} warm seconds covered`
-                : ''}
-              {window && window.seconds > 0
-                ? ` · through ${new Date(window.end * 1000).toLocaleTimeString()}`
-                : ''}
-            </p>
-            <p className="small muted pulse-mobile-copy">
-              {windowSeconds === '60' ? '60s' : '5m'} window
-              {window && window.seconds > 0
-                ? ` · ${num(window.seconds)}s warm`
-                : ''}
-            </p>
-            {peers && (
-              <p
-                className="small pulse-peers"
-                data-tone={peers.tone}
-                title={peers.title}
-              >
-                Macs like yours
-                {peers.percentile && (
-                  <>
-                    : <strong>{peers.percentile}</strong>
-                  </>
-                )}{' '}
-                · {peers.requests} ({peers.peers})
-                {peers.usdPerHour != null && peers.peerUsdPerHour != null && (
-                  <span className="muted">
-                    {' '}
-                    · ≈{pace(peers.usdPerHour)} vs {pace(peers.peerUsdPerHour)}
-                    /h
-                  </span>
-                )}
-              </p>
-            )}
+            {/* Not tied to `working`: that is off whenever the pace is above 0, and a request can be
+                stuck with pay from earlier in the half hour. It shows itself only at 12 min. */}
+            {active && <StuckRequest serving={serving} />}
             <div
               className="pulse-session-total"
               role="button"
@@ -458,15 +748,7 @@ export function EarningsPulse({
                 }
               }}
             >
-              <span className="small muted">
-                {pulse?.sessionId
-                  ? `Session ${pulse.sessionId}`
-                  : 'Current session'}{' '}
-                <span className="pulse-desktop-copy">
-                  · confirmed inference credits
-                </span>
-                <span className="pulse-mobile-copy"> · inference</span>
-              </span>
+              <span className="small muted">Session</span>
               <strong
                 key={`${pulse?.sessionId}:${pulse?.sessionMicroUsd}`}
                 className={
@@ -475,20 +757,18 @@ export function EarningsPulse({
                     : ''
                 }
               >
+                {/* The one money format, not 6 decimals (QA, Oct 30: "$0.617800"). */}
                 {money(
                   pulse?.sessionMicroUsd == null
                     ? null
                     : pulse.sessionMicroUsd / 1e6,
-                  6,
                 )}
               </strong>
-              <span className="small muted">
-                {pulse?.models.map(shortModel).join(' + ') ||
-                  'Waiting for a verified model session'}
-              </span>
             </div>
           </div>
         </div>
+        {/* 1.62.1: the Dollars per hour bars are back beside the gauges (JMe, Oct 21: "lost the
+            earnings plot"); Earnings detail keeps its chart too. End of day sits beside the total. */}
         <PulseHourlyBars
           monitor={monitor}
           forecast={forecast}
@@ -496,6 +776,7 @@ export function EarningsPulse({
           paused={paused}
           active={viewActive && visible}
           connected={connected}
+          extra={extra}
           today={
             <PulseDayOutlook
               active={viewActive && visible}
@@ -545,11 +826,7 @@ export function EarningsPulse({
             </div>
           ))}
           {!recent.length && (
-            <p className="small muted">
-              {active
-                ? 'New paid credits will appear here as Darkbloom posts them.'
-                : 'Waiting for fresh, matched credits from this Mac.'}
-            </p>
+            <p className="small muted">{active ? 'None yet' : 'Waiting'}</p>
           )}
         </div>
         <p className="footnote">
@@ -557,47 +834,12 @@ export function EarningsPulse({
           <button
             type="button"
             className="text-link"
-            onClick={() => navigation.navigate('credits')}
+            onClick={() => navigation.navigate('charts#credits')}
           >
             Explore saved credit history →
           </button>
         </p>
       </div>
-      <div className="pulse-hour-summary">
-        <div>
-          <span>This hour · confirmed</span>
-          <strong>{money(forecast?.earnings.actual)}</strong>
-        </div>
-        <div className="pulse-hour-estimate">
-          <span>Hour-end estimate</span>
-          <strong className="earnings-tone" data-tone={hourTone}>
-            {hourEstimateReady
-              ? `≈${money(forecast?.earnings.projected)}`
-              : '—'}
-          </strong>
-          {hourEstimateReady && tiers && (
-            <small
-              className="hour-estimate-rating earnings-tone"
-              data-tone={hourTone}
-              title={`Same colors as this Mac’s daily earnings, scaled to one hour: good ≈${money(tiers.green / 24)}, great ≈${money(tiers.purple / 24)}, outstanding ≈${money(tiers.gold / 24)}.`}
-            >
-              {earningsToneLabel[hourTone]} pace · daily scale
-            </small>
-          )}
-        </div>
-        <p>
-          All models + rewards ·{' '}
-          {paused
-            ? 'View paused'
-            : `${connected && earningsStatus === 'ok' ? 'Synced' : 'Saved'} ${age(earningsUpdatedAt, pulse?.at ?? Date.now() / 1000)}`}
-        </p>
-      </div>
-      <TrafficPulse
-        traffic={traffic}
-        paused={paused}
-        active={viewActive && visible}
-        connected={connected}
-      />
       <div className="pulse-disclosures">
         <button
           type="button"
@@ -625,31 +867,15 @@ export function EarningsPulse({
         id={`${detailsId}-settings`}
         hidden={!detailsOpen}
       >
+        {/* 1.62 polish: the window is the 1 min · 5 min · 30 min · 1 h choice under the
+            number, and tapping the number switches ¢ and $, so only the comparison is here. */}
         <div className="chart-toolbar pulse-controls">
           <Choice
-            label="Pulse rolling window"
-            value={windowSeconds}
-            onChange={setWindowSeconds}
-            options={[
-              { value: '300', label: 'Last 5 minutes' },
-              { value: '60', label: 'Last 60 seconds' },
-            ]}
-          />
-          <Choice
-            label="Show pace in"
-            value={paceUnit}
-            onChange={choosePaceUnit}
-            options={[
-              { value: 'cents', label: 'Cents per hour · 20.53¢' },
-              { value: 'dollars', label: 'Dollars per hour · $0.21' },
-            ]}
-          />
-          <Choice
-            label="Compare earnings pulse with"
+            label="Compare ¢/h with"
             value={comparisonMode}
             onChange={setComparisonMode}
             options={[
-              { value: 'history', label: 'Model history · adjusts for time' },
+              { value: 'history', label: 'Normal at this hour · all models' },
               { value: 'reference', label: 'Custom reference' },
             ]}
           />
@@ -671,27 +897,19 @@ export function EarningsPulse({
         <p className="footnote pulse-method">
           <Activity size={14} />
           <span>
-            {useHistory
-              ? `Current-model history: ${money(reference)}/hour across ${num(pulse?.baseline?.hours, 1)} verified warm hours for ${pulse?.models.map(shortModel).join(' + ') || 'these models'}. ${pulse?.baseline?.detail ?? 'Uses the past 30 days and excludes this session. Ready idle time is included; other models are excluded.'} ${seasonal ? `Total matched history remains ${num(pulse?.baseline?.totalHours, 1)} warm hours. ` : ''}`
-              : comparisonMode === 'history'
-                ? `No rating yet. ${historical == null ? 'Building a baseline: it needs 30 minutes of settled warm time on these models, and this session counts after 10 minutes.' : 'The recorded average for these models is zero.'}`
-                : reference == null
-                  ? 'Enter a reference to rate the pace.'
-                  : `Reference: ${money(reference)}/hour.`}{' '}
-            One-second display; Darkbloom confirms credits in batches with a
-            roughly 20-second API cache. Updated{' '}
-            {age(pulse?.updatedAt, pulse?.at ?? Date.now() / 1000)}. Meter uses
-            credit timestamps within verified warm intervals. Cold time,
-            warm-ups and base rewards are excluded from pace; confirmed earnings
-            remain recorded. The hourly bars show confirmed dollars per clock
-            hour, all models and base rewards, over 6 hours to 7 days, with the
-            total for that span (the first bar is the whole clock hour); Charts
-            has every range. Today’s end-of-day estimate is Your earning days’
-            for all models.
+            {comparisonMode === 'reference'
+              ? reference == null
+                ? 'Enter a reference for the line under the meter.'
+                : `The line under the meter uses your reference: ${money(reference)}/hour.`
+              : ''}{' '}
+            Darkbloom pays a request when it finishes, so short windows jump; 30
+            min is the steady ¢/h. Cold time, warm-ups and base rewards are left
+            out of Now ¢/h but still count as earned. Updated{' '}
+            {age(pulse?.updatedAt, pulse?.at ?? Date.now() / 1000)}.
             {forecast && (
               <span className="pulse-mobile-copy">
                 {' '}
-                Hour-end estimate: {forecast.earnings.detail}
+                This hour: {forecast.earnings.detail}
               </span>
             )}
           </span>

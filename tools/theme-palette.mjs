@@ -27,12 +27,15 @@ export const themedFiles = [
   'components/dashboard/earnings-outlook.tsx',
   'components/dashboard/earnings-pulse.tsx',
   'components/dashboard/forecast.tsx',
+  'components/dashboard/guardian-why.css',
+  'components/dashboard/guardian-why.tsx',
   'components/dashboard/model-demand.tsx',
   'components/dashboard/model-history.tsx',
   'components/dashboard/model-research.tsx',
   'components/dashboard/network-contributions.tsx',
   'components/dashboard/operating-history.tsx',
   'components/dashboard/optimizer-tab.tsx',
+  'components/dashboard/power-widgets.tsx',
   'components/dashboard/rate-trend.tsx',
   'components/dashboard/shared.tsx',
   'components/dashboard/traffic-pulse.tsx',
@@ -64,6 +67,22 @@ export const lightOverrides = {
   a995ff: '6a4fd8', // violet
   b49cff: '6a4fd8',
   '07130c': 'ffffff', // text on the green accent
+  // Model identity colours (lib/model-earnings.ts): the dataviz skill's validated light steps.
+  '199e70': '1baf7a', // aqua
+  d95926: 'eb6834', // orange
+  '3987e5': '2a78d6', // blue
+  c98500: 'eda100', // yellow
+  '9085e9': '4a3aa7', // violet
+  e66767: 'e34948', // red
+  '008300': '008300', // green
+  d55181: 'e87ba4', // magenta
+  // Pay-zone shades (Model demand card): one green ramp, checked as ordinal on each card
+  // surface (dataviz validator), with a clear lightness step between zones (OKLCH L dark
+  // 0.43 / 0.62 / 0.81, light 0.75 / 0.59 / 0.44; adjacent zones >= ~1.8:1 apart).
+  '275c43': '72c39b', // fair
+  '309c6e': '239365', // good
+  '5fdda3': '086241', // great
+  '0a1f15': '0a1f15', // text on the good shade, both themes
 };
 
 // -- colour maths (OKLab, https://bottosson.github.io/posts/oklab/) --
@@ -149,7 +168,13 @@ export function lightColour(token) {
   } else {
     // Surfaces, borders and text: flip lightness.
     light = Math.min(0.995, Math.max(0.2, 0.995 - (L - 0.19) * 1.14));
-    chroma = light > 0.85 ? Math.min(C * 0.6, 0.02) : C;
+    // Light surfaces stay near neutral (a faint cool grey, not pale blue); borders keep a little.
+    chroma =
+      light > 0.85
+        ? Math.min(C * 0.6, 0.008)
+        : light > 0.65
+          ? Math.min(C, 0.03)
+          : C;
   }
   return oklchToRgb([light, chroma, h]).map(hex2).join('') + alphaHex;
 }

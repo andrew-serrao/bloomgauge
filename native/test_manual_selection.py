@@ -126,6 +126,63 @@ class SelectionTests(unittest.TestCase):
             self.p.inspect()['options'], self.p.inspect()['environment']
         )
 
+    def test_rows_say_whether_a_model_is_downloaded_and_retired(self):
+        """B27: the picker hides retired models that aren't on this Mac (and haven't earned
+        here lately), so each row carries both facts. Only `active: false` means retired."""
+        self.o.catalog.append({'id': 'old', 'active': False, 'min_ram_gb': 16})
+        self.o.catalog.append({'id': 'new', 'active': True, 'min_ram_gb': 16})
+        self.o.catalog.append({'id': 'unclear', 'min_ram_gb': 16})
+        for remote in (False, True):
+            rows = {r['id']: r for r in self.o.manual_snapshot(remote)['models']}
+            self.assertEqual((rows['b']['downloaded'], rows['b']['retired']), (True, False))
+            self.assertEqual((rows['old']['downloaded'], rows['old']['retired']), (False, True))
+            self.assertEqual((rows['new']['downloaded'], rows['new']['retired']), (False, False))
+            self.assertFalse(rows['unclear']['retired'])
+
+    def sized(self, model, total_bytes, min_ram):
+        """Give a downloaded catalog model a real model's file size (Darkbloom's catalog)."""
+        spec = next((c for c in self.o.catalog if c['id'] == model), None)
+        if spec is None:
+            spec = {'id': model, 'active': True}
+            self.o.catalog.append(spec)
+            self.o.local.append({'id': model, 'size_bytes': 1000, 'template_render_ok': True})
+        spec.update(min_ram_gb=min_ram, total_size_bytes=total_bytes, size_gb=total_bytes / 1e9)
+        disk = next(d for d in self.o.local if d['id'] == model)
+        disk['estimated_memory_gb'] = round(total_bytes / 2**30 * 1.2, 1)
+
+    def test_a_model_darkbloom_serves_here_is_never_too_big_for_this_mac(self):
+        # 24 GB with too little free now: GPT-OSS's size never has room to load by model_fit's
+        # rule, yet 'a' is what Darkbloom advertises and has loaded here, so the old wording.
+        self.o.live['hardware'].update(memoryTotalGB=24, memoryAvailableGB=2)
+        self.o.live['provider']['memoryGB'] = 0
+        for model in ('a', 'b'):
+            self.sized(model, 12104215835, 24)
+        a, b = self.row('a'), self.row('b')
+        self.assertFalse(b['canSwitch'])
+        self.assertIn('Too big for this Mac', b['switchReason'])
+        # 'a' serves alone here: never short of memory for itself (QA b6324f57 #7, Oct 30).
+        self.assertNotIn('memory', (a['switchReason'] or '').lower())
+        self.assertFalse(a['memoryShortOnly'])
+        # Advertised only (not loaded yet) counts too.
+        self.raw['warm_models'] = []
+        self.o.raw = copy.deepcopy(self.raw)
+        self.assertNotIn('Too big', self.row('a')['switchReason'] or '')
+
+    def test_a_raised_reserve_never_makes_a_model_too_big_for_this_mac(self):
+        # 48 GB, memory_reserve_gb = 8: Gemma 4 26B (37.8 GB needed) fits by Darkbloom's default
+        # reserve (ceiling 39.2), so never "Too big"; the live budget still fails in its words.
+        toml = self.o.home / '.config/darkbloom/provider.toml'
+        toml.parent.mkdir(parents=True, exist_ok=True)
+        toml.write_text('[provider]\nmemory_reserve_gb = 8\n')
+        self.o.live['hardware'].update(memoryTotalGB=48, memoryAvailableGB=20)
+        self.o.live['provider']['memoryGB'] = 0
+        self.sized('gemma-4-26b', 27986040506, 36)
+        row = self.row('gemma-4-26b')
+        self.assertFalse(row['canSwitch'])
+        self.assertEqual(row['loadBudget']['reserveGB'], 8)  # the live check: configured
+        self.assertNotIn('Too big', row['switchReason'])
+        self.assertIn('Close other workloads', row['switchReason'])
+
     def test_stopped_stale_provider_can_start_selected_b_directly(self):
         self.stopped()
         self.o.state['mode'] = 'demand'
@@ -155,17 +212,24 @@ class SelectionTests(unittest.TestCase):
         self.assertIn('--idle-timeout', calls[0])
         self.assertNotIn('--no-auth', calls[0])
 
-    def test_phone_can_start_configured_selection_but_cannot_change_endpoint(self):
+    def test_phone_can_prepare_the_endpoint_as_the_mac_does(self):
+        # 1.60 (Andrew, Oct 14: Prepare is one of JMe's phone items): the owner's phone sets up
+        # the local endpoint with the same single start the Mac's Prepare sends, nothing more.
         self.stopped(endpoint=False)
-        self.assertFalse(self.row(remote=True)['canStart'])
-        with self.assertRaisesRegex(ValueError, 'on the Mac'):
-            self.admit(source='phone')
-        self.assertEqual(self.provider_calls(), [])
-        self.args.append('--local-endpoint')
-        self.write_plist()
+        self.assertTrue(self.row(remote=True)['canStart'])
         self.admit(source='phone')
         self.run_worker()
-        self.assertEqual(len(self.provider_calls()), 1)
+        calls = self.provider_calls()
+        self.assertEqual(len(calls), 1)
+        self.assertIn('--local-endpoint', calls[0])
+        self.assertNotIn('--no-auth', calls[0])
+        self.assertEqual(calls[0][-1], 'b')
+
+    def test_an_unknown_source_still_cannot_change_the_endpoint(self):
+        self.stopped(endpoint=False)
+        with self.assertRaises(ValueError):
+            self.admit(source='browser')
+        self.assertEqual(self.provider_calls(), [])
 
     def test_no_commands_or_false_ready_from_stopped_snapshot(self):
         self.stopped()
@@ -452,6 +516,60 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(self.o.state['mode'], 'observe')
         self.assertEqual(self.o.state['manualResult']['status'], 'unchanged')
         self.assertEqual(self.provider_calls(), [])
+
+    def test_a_readiness_check_names_itself_and_refuses_as_busy(self):
+        # B26: the rows said "…or cancel the queued switch first" with no queued switch.
+        import manager
+
+        class Alive:
+            def is_alive(self):
+                return True
+
+        self.o.warmup_worker = Alive()
+        view = self.o.manual_snapshot()
+        reason = 'BloomGauge is checking that a is warm. Try again in a few seconds.'
+        self.assertEqual((view['busyKind'], view['busyReason']), ('warmup', reason))
+        self.assertEqual(self.row()['switchReason'], reason)
+        with self.assertRaises(manager.Busy) as refused:
+            self.admit()
+        self.assertEqual(str(refused.exception), reason)
+        self.assertEqual(self.provider_calls(), [])
+        self.o.warmup_worker = None
+        view = self.o.manual_snapshot()
+        self.assertEqual((view['busyKind'], view['busyReason']), (None, None))
+        self.assertTrue(self.row()['canSwitch'])
+
+    def test_a_switch_says_who_started_it_and_about_how_long_it_takes_here(self):
+        import manager
+
+        self.o.state['manager'] = {
+            'loadSeconds': {'b': [[self.now - 3600 * k, 100 + k] for k in range(3)]}
+        }
+        self.o.state['pending'] = {
+            'kind': 'demand',
+            'model': 'b',
+            'previous': 'a',
+            'at': self.now - 20,
+        }
+        view = self.o.manual_snapshot()
+        self.assertEqual(view['switchingBy'], 'manager')
+        self.assertEqual(view['switchingSince'], self.now - 20)
+        self.assertEqual(view['switchEstimateSeconds'], 101)
+        self.assertEqual(
+            view['busyReason'],
+            'The Manager is switching to b. You can pick a model when it finishes.',
+        )
+        with self.assertRaises(manager.Busy):
+            self.admit()
+        self.o.state['pending']['kind'] = 'manual'
+        self.assertEqual(self.o.manual_snapshot()['switchingBy'], 'you')
+        self.o.state['demandPolicy'] = {**self.o.state['demandPolicy'], 'managerStrategy': 0}
+        self.o.state['pending']['kind'] = 'demand'
+        self.assertEqual(self.o.manual_snapshot()['switchingBy'], 'optimizer')
+        self.o.state['pending']['kind'] = 'restore'
+        self.assertEqual(self.o.manual_snapshot()['switchingBy'], 'bloomgauge')
+        self.o.state.pop('pending')
+        self.assertIsNone(self.o.manual_snapshot()['switchEstimateSeconds'])
 
     def test_running_selection_cancels_through_existing_request_id(self):
         data = self.payload()

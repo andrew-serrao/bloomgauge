@@ -1,0 +1,302 @@
+/* Analysis › Network › Network demand (network-demand.tsx, network-demand-bars.tsx). Semantic tokens
+   only (app/instrument.css); the model colours come from the model's own token. A row is two lines
+   on a phone (name and numbers, then its bars) and one line when the card is wide. */
+.network-demand {
+  min-width: 0;
+}
+.network-demand-answer {
+  margin: 4px 0 0;
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.network-demand-answer[data-tone='up'] {
+  color: var(--accent);
+}
+.network-demand-answer[data-tone='down'] {
+  color: var(--bad);
+}
+.network-demand-move {
+  margin: 2px 0 0;
+}
+.network-demand .contribution-note {
+  margin: 10px 0 0;
+}
+/* The readout keeps its height whether or not a bar is picked (on a phone the label takes two
+   lines, three on the narrowest), so picking a bar moves nothing below it. The button is a link
+   with a tall tap area. */
+.network-demand .contribution-inspection {
+  flex-wrap: nowrap;
+  align-items: center;
+  margin: 2px 0 8px;
+  min-height: 22px;
+}
+.network-demand .contribution-inspection > span {
+  min-width: 0;
+}
+.network-demand .contribution-inspection button {
+  flex: none;
+  margin: -11px 0;
+  padding: 11px 0 11px 12px;
+  min-height: 0;
+  border: 0;
+  color: var(--accent);
+  white-space: nowrap;
+}
+@media (max-width: 680px) {
+  .network-demand .contribution-inspection {
+    min-height: 38px;
+  }
+  .network-demand .contribution-inspection button {
+    margin: -5px 0;
+    padding: 15px 0 15px 12px;
+  }
+}
+@media (max-width: 360px) {
+  .network-demand .contribution-inspection {
+    min-height: 57px;
+  }
+}
+.network-demand .panel-heading {
+  align-items: flex-start;
+}
+.network-demand .panel-heading .chart-toolbar {
+  margin: 0;
+}
+
+.network-demand-bars {
+  container: network-demand-bars / inline-size;
+  font-variant-numeric: tabular-nums;
+}
+.network-demand-head,
+.network-demand-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 54px 42px 50px;
+  column-gap: 9px;
+  align-items: center;
+}
+.network-demand-head {
+  grid-template-areas: 'who num share change';
+  padding: 0 0 6px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.network-demand-row {
+  grid-template-areas:
+    'who num share change'
+    'plot plot plot plot';
+  row-gap: 5px;
+  padding: 9px 0 8px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.network-demand-row[data-all] {
+  border-top: 0;
+  padding-top: 2px;
+}
+.network-demand-who {
+  grid-area: who;
+  min-width: 0;
+  text-align: left;
+}
+.network-demand-num,
+.network-demand-share,
+.network-demand-change {
+  min-width: 0;
+  text-align: right;
+}
+.network-demand-num {
+  grid-area: num;
+}
+.network-demand-share {
+  grid-area: share;
+}
+.network-demand-change {
+  grid-area: change;
+}
+.network-demand-row .network-demand-num {
+  font-weight: 600;
+  color: var(--text-1);
+}
+.network-demand-row .network-demand-share,
+.network-demand-row .network-demand-change {
+  color: var(--text-2);
+}
+.network-demand-row .network-demand-change[data-tone='up'] {
+  color: var(--accent);
+}
+.network-demand-row .network-demand-change[data-tone='down'] {
+  color: var(--bad);
+}
+/* a column title for screen readers; the bars need none */
+.network-demand-over {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* A tap target as tall as the app's, laid out as a 30px line: the extra reaches into the row's padding. */
+.network-demand-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: var(--target);
+  margin-block: calc((30px - var(--target)) / 2);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-1);
+  font-size: 13px;
+  text-align: left;
+}
+.network-demand-name > i {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+.network-demand-name > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}
+.network-demand-name > svg {
+  flex: none;
+  color: var(--text-3);
+}
+.network-demand-name[aria-expanded='true'] > svg {
+  transform: rotate(180deg);
+}
+
+.network-demand-plot {
+  grid-area: plot;
+  position: relative;
+  min-width: 0;
+  border-radius: 6px;
+}
+.network-demand-plot svg {
+  display: block;
+  width: 100%;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+/* The slider over the first row is what a keyboard reaches; the bars below it are for pointers. */
+.network-demand-slider {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.network-demand-plot:focus-within {
+  outline: 2px solid var(--c-a995ff);
+  outline-offset: 4px;
+}
+.network-demand-tick {
+  fill: var(--text-3);
+  font-size: 10.5px;
+}
+.network-demand-grid,
+.network-demand-peak {
+  stroke: var(--line);
+  stroke-dasharray: 3 4;
+}
+.network-demand-base {
+  stroke: var(--line);
+}
+.network-demand-gap {
+  stroke: var(--text-3);
+  stroke-dasharray: 2 2;
+}
+.network-demand-pick {
+  fill: var(--text-1);
+  opacity: 0.07;
+}
+/* where the older model-demand file's hours end (requests only), over the bars */
+.network-demand-older {
+  stroke: var(--text-1);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 3;
+}
+/* Darkbloom's label after a model's name: it wraps under the name when the row is narrow */
+.network-demand-chip {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 16px;
+  white-space: nowrap;
+  color: var(--text-2);
+}
+.network-demand-chip[data-tone='short'] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.network-demand-facts {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--text-2);
+}
+
+/* Answer size on Macs like yours while a model is in a small-request wave (1.64): the bar is
+   their usual size, the fill what they get now. */
+.network-demand-answer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.network-demand-answer-track {
+  flex: 0 1 160px;
+  min-width: 48px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+}
+.network-demand-answer-track i {
+  display: block;
+  height: 100%;
+  background: var(--warn);
+}
+.network-demand-answer-num {
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+}
+.network-demand-answer-num small {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+@container network-demand-bars (min-width: 600px) {
+  .network-demand-head,
+  .network-demand-row {
+    grid-template-columns: minmax(160px, 240px) minmax(0, 1fr) 70px 54px 60px;
+  }
+  .network-demand-head {
+    grid-template-areas: 'who plot num share change';
+  }
+  .network-demand-row {
+    grid-template-areas: 'who plot num share change';
+    padding: 8px 0;
+  }
+  .network-demand-row[data-all] {
+    padding-top: 2px;
+  }
+}
+.network-demand-answer .info-tip {
+  white-space: normal;
+}

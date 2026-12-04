@@ -79,6 +79,16 @@ test('empty credit statistics are valid but missing or nonfinite amounts cannot 
   ])
     assert.equal(validCreditHistory({ ...credits(), ...patch }), false);
 });
+test('the tiny credit count is optional but must be a whole number when sent', () => {
+  const ok = credits();
+  ok.summary = { ...ok.summary, tinyCount: 12 };
+  assert.equal(validCreditHistory(ok), true);
+  for (const tinyCount of [-1, 1.5, '3', NaN]) {
+    const v = credits();
+    v.summary = { ...v.summary, tinyCount };
+    assert.equal(validCreditHistory(v), false);
+  }
+});
 test('legacy unknown model and token values remain unknown without rejecting valid credits', () => {
   const v = credits();
   v.count = 1;

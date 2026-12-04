@@ -1,0 +1,117 @@
+/* The status light (status-light.tsx): one dot and one line, the explanation floating. */
+.status-light {
+  --tone: var(--muted-foreground);
+  position: relative;
+  display: flex;
+  justify-content: center;
+  height: 18px;
+  margin: 0 0 4px;
+  font-size: 11px;
+}
+.status-light[data-tone='purple'] {
+  --tone: var(--c-bda8ff);
+}
+.status-light[data-tone='green'] {
+  --tone: var(--accent);
+}
+.status-light[data-tone='gold'] {
+  --tone: var(--c-f3c57e);
+}
+.status-light[data-tone='amber'] {
+  --tone: var(--warn);
+}
+.status-light-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted-foreground);
+  font: inherit;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  cursor: help;
+}
+.status-light-button:focus-visible {
+  outline: 2px solid var(--tone);
+  outline-offset: 1px;
+}
+.status-light-button i {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--tone);
+}
+.status-light[data-tone='grey'] .status-light-button i {
+  background: var(--border);
+}
+.status-light[data-live='true'] .status-light-button i {
+  animation: status-breathe 1.6s ease-in-out infinite;
+}
+.status-light-button span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.status-light[data-tone='gold'] .status-light-button,
+.status-light[data-tone='amber'] .status-light-button {
+  color: var(--foreground);
+}
+.status-light-text {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  z-index: 20;
+  width: max-content;
+  max-width: min(280px, 80vw);
+  padding: 8px 10px;
+  transform: translateX(-50%);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.25);
+  font-size: 12px;
+  line-height: 1.4;
+  letter-spacing: 0;
+  white-space: normal;
+  text-align: left;
+}
+.status-light-text[hidden] {
+  display: none;
+}
+/* In a state word (Control > Now): inline, left aligned. */
+.std-state .status-light {
+  display: inline-flex;
+  height: auto;
+  margin: 0;
+  font-size: inherit;
+}
+.std-state .status-light-button {
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+}
+.std-state .status-light-text {
+  left: 0;
+  transform: none;
+}
+@keyframes status-breathe {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .status-light[data-live='true'] .status-light-button i {
+    animation: none;
+  }
+}

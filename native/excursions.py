@@ -1,51 +1,79 @@
-"""Evidence-armed excursions: the manager leaves its home model only on clear public evidence.
+"""Trip bookkeeping, switch costs and the evidence readings (once the evidence-armed excursions).
+
+Since the home model went (1.66, steps 3-4 of its removal, Oct 29) this module no longer starts
+trips: propose, next_arming and the ledger's kill switch are gone, and the starved-home lane with
+them. What stays: the switch cost model (switch_cost_parts, failure_chance, dead_seconds) that
+expected_source, recommend and switch_rules price moves with; ExcursionData's readings and
+evaluate, which the model standing and pay calibration still show; end_check and early_exit,
+which your switch rules' trips use; and the ledger (book) of finished trips. The history below
+is how the lane worked.
 
 Andrew's decision (Sep 27 2026): keep automatic switching, but as a manager. It holds
-the home model and moves only when public network evidence (per-cell request rates
-from /v1/stats, network_evidence.py) shows a clearly better model for Macs of this
-hardware class. No blind trials and no spike chasing: excursions last hours, not
-minutes, and a ledger switches them off when they lose money.
+the home model and moves only when public network evidence shows a clearly better model
+for Macs of this hardware class. No blind trials and no spike chasing, and a ledger
+switches excursions off when they lose money. (Sep 29: short, strong demand spikes had their
+own lane, kind 'spike'; retired Oct 6 and deleted in 58, see below. Oct 1, beta 48: the
+starved-home lane, starved_excursions.py, kind 'starved-home', starts excursions through the
+same bookkeeping and ledger; the pay-evidence 'faded' exit doesn't apply to it and its rows
+don't count toward the kill switch: it pauses itself on its own losses. Its home counterfactual
+accepts a near-zero network rate for home, counterfactual(quiet=True).)
+
+One rule (Andrew, Tue Oct 6; BK Strategy Lab's backtest, work/strategy-lab-2026-10-01/
+SWITCH-WINDOW-BACKTEST.md). It replaces the stack it backtested against (hourly checks, two
+passing checks, a 2 h window, a 90% lower bound of the ratio > 1, ratio >= 2, a fade under
+1.1x): that stack never fired once in 6 days on an M5 Max 64 GB, where one hour at 1.5x with
+5 peers earned +$0.27/day out of sample. Rules under ~45 minutes lost money out of sample on
+almost every class, so no window is ever shorter than MIN_WINDOW_MINUTES. It also retired the
+demand-spike lane (both of its real trips lost money). Personal build first; users get it later.
 
 Pieces
-  ExcursionData.context  (I/O, cached per minute) numbers for the pure rules: each
-      catalog model's $/h relative to home in this cell over 2 h and over the latest
-      hour, this Mac's own realized home $/h, realized pay on an active excursion,
-      excursions started in 24 h, the power/thermal/freshness gate and the ledger.
-  evaluate / next_arming / propose / end_check  (pure) the rules below. The caller
-      (manager.ManagerControl.remember) persists state['manager']['arming'].
-  Ledger + book + kill  one row per finished excursion and the 14-day kill switch.
+  ExcursionData.context  (I/O, cached per minute) numbers for the pure rules: each catalog
+      model's public pay against home's at every ten-minute check of the window
+      (window_evidence, from network_cells10m), this Mac's own realized home $/h, realized
+      pay on an active excursion, excursions started in 24 h, the power/thermal/freshness
+      gate, OpenRouter's flag on each model (serving_health) and the ledger.
+  evaluate / end_check  (pure) the rules below (proposing was removed with the home model).
+  Ledger + book  one row per finished trip.
 
-Arming (every default is a module constant). A model arms after CHECKS_NEEDED passing
-checks at least CHECK_SECONDS apart (~2 h of persistence). A check passes when:
-  - the 2 h ratio of its $/h to home's (same cell and level, both at list price x the
-    network token mix, so this Mac's own $/job cannot skew it) has a 90% lower bound
-    > MIN_RATIO_LOW, and the latest-hour ratio is still >= FADE_RATIO. The bound is a
-    Student-t interval over providers plus each model's $/request error, calibrated
-    against this Mac's own credits where it has jobs (network_evidence.py);
-  - predicted gain = own home $/h x (ratio - 1) >= max(MIN_GAIN_SHARE x home $/h,
-    round-trip switch cost / AMORTIZE_HOURS + TAU_USD_PER_HOUR), with the ratio capped at
-    the model's network $/h over home's network $/h in the window of the own home rate
-    (72 h), so a momentarily quiet home cannot inflate it;
-  - home's network rate, both over 2 h and over that window, rests on >= MIN_BASE_REQUESTS
-    requests with a 90% relative error < MAX_BASE_SPREAD;
-  - both models have >= MIN_PROVIDERS (5) providers in this cell or a same-chip
-    neighbour with at least as much memory (source != 'none'); with a gemma home only
-    dedicated boxes count (gemma on mixed boxes gets ~0.46x, which would inflate it);
-  - it is a solo catalog model the user selected, it fits memory (manager.admission),
-    it is not blocked after a failed switch (24 h) and not cooling down after an
-    early exit (24 h) or a faded/failed excursion (60 min);
-  - a model with a lesson (below) has its ratio divided by the lesson's factor first.
-Trial checks (Andrew, Sep 28: Macs that can hold large models try them when demand is higher
-than usual and sustained, then learn per model). A model this Mac has not calibrated (< 50 own
-jobs in 7 days) that fits memory may pass on its trial bound instead: the 90% low with the ln 2
-$/request error (network_evidence.USD_ERROR_TRIAL) instead of ln 4, so a public ratio of about
-2-2.5x instead of ~4x, when also
-  - its network demand (active + queued requests in the public capacity feed) has had a median
-    >= TRIAL_DEMAND_RATIO x its usual level for that hour (demand_alerts.usual_levels) in each
-    of the last TRIAL_DEMAND_HOURS hours, so it held at both checks, and
-  - no excursion to it started in the last TRIAL_EVERY_SECONDS (one trial a week per model).
-Its own jobs then calibrate it (network_evidence.OWN_MIN_JOBS), and its ledger row may give it a
-lesson. Every other rule is the same.
+The rule (every number is a module constant). A check is one public ten-minute bucket
+(network_cells10m, CHECK_SECONDS): what other Macs with the model loaded earned per Mac-hour at
+list price (requests x the network's prompt tokens per request x the input price + completion
+tokens x the output price; idle windows count as $0), as the backtest priced it. The window is
+the newest window_checks(cell) closed buckets: this class's entry in CLASS_WINDOW_MINUTES (the
+exact class, else its chip: 60 for M5 Max and M5 Pro 48 GB), else WINDOW_MINUTES (120), never
+under MIN_WINDOW_MINUTES (45 min reads as 5 checks, 50 min, as in the backtest). Leave home for a model when
+  - at every check of the window it paid more than home (a missing check, after a restart or a
+    gap in the public data, means waiting until the window is whole again);
+  - its average over the window, diluted by this Mac joining (n / (n + 1), n = the Macs on it
+    network-wide at the newest check), is >= RATIO_BAR (1.5) x home's average;
+  - both models had >= MIN_PEERS (5) other Macs at every check: this exact class, else the same
+    chip at any memory size (dedicated Macs only, as the backtest); and home's network rate over
+    the window of the own home rate rests on >= MIN_BASE_REQUESTS requests with a 90% relative
+    error < MAX_BASE_SPREAD (the base the cap below and the ledger's counterfactual scale by);
+  - the expected 2-hour gain beats the round trip: own home $/h x (ratio x c - 1) >= switch cost
+    / AMORTIZE_HOURS + TAU_USD_PER_HOUR, with the ratio capped at the model's window $/h over
+    home's network $/h in the window of the own home rate (72 h; this class or its chip on both
+    sides, dedicated boxes), so a momentarily quiet home cannot inflate it. c is 1 for the
+    rule's peer evidence (PEER_SOURCES: Macs of this class or chip): R3's factor
+    (pay_calibration.py) is fitted against the network-wide demand curve, so it carries the
+    class's deficit that the peer ratio already holds, and applying it here too would ask
+    ~2.6x instead of 1.5x (BK Main's review, Strategy Lab, Oct 6). It still scales any non-peer
+    evidence; it never touches the public tests above;
+  - and the existing safety: it is a solo catalog model the user selected, it fits memory
+    (manager.admission), OpenRouter doesn't have it marked degraded (serving_health), it is not
+    blocked after a failed switch (24 h) and not cooling down after an early exit (24 h) or a
+    faded/failed excursion (60 min); a model with a lesson (below) has its average divided by
+    the lesson's factor first. At dispatch, as for every switch: no switch during a request in
+    flight or while Darkbloom updates itself, the restart budget, the 5-minute confirmation.
+Come back ('faded') DWELL_SECONDS after the move once home's average over the same window is back
+to >= the model's (judged on at least RETURN_MIN_SHARE of the window's checks, with any number of
+peers, a check without data for the pair left out), or when the window has public data but
+none for the pair any more (no public data at all, an outage, decides nothing). And at once, even
+inside the dwell ('collapsed', the backtest's addendum, Oct 6 ~22:40): when the model paid under
+COLLAPSE_RATIO (0.5) x home at each of the newest COLLAPSE_CHECKS (2) checks in a row, the same
+checks and peers as the way back (a dead model empties within ~20 min; a 20-30-min dip inside a
+long surge doesn't send it home, since getting back needs another full hour). Like a fade it
+holds the model COOLDOWN_SECONDS (60 min), so it can't thrash.
 Lessons: a booked excursion that paid less per clock hour than home would have
 (homeCounterfactualUsdPerHour), or that ended by early exit, divides that model's future
 ratios by exp(penalty), penalty = ln(counterfactual / realized) up to LESSON_MAX (early exit:
@@ -56,12 +84,16 @@ maxSwitchesPerDay, which dispatch enforces), DWELL_SECONDS since the last switch
 Optimizer.environment_reason (AC power, thermal, fresh readings).
 
 Switch cost, round trip (PLAN 2.3 and 6.3, plus the return leg):
-  C = y_m (t_m + R_m)/60 + y_home (t_home + R_home)/60 + 2 x 1.1 F_epoch
+  C = y_m (t_m + T + R_m)/60 + y_home (t_home + T + R_home)/60 + 2 x 1 F_epoch
       + (p_m + p_home) D_fail (y_home + F_tier)/60
 with y_m the predicted $/h, t the median minutes from a switch command to the first
-paid job on that model on this Mac (opt_events + opt_credits, else 5 min), ramp R 10
-min gemma, 5 gpt-oss, 25 other models, F from the base-reward floor for this Mac's
-memory, p_fail 1% for gemma, gpt-oss and 9B, 25% for a model needing > 65% of RAM with
+paid job on that model on this Mac (opt_events + opt_credits, else 5 min), T that wait's
+tail in the target's demand band now (first_request.tail_seconds: this Mac's mean wait from ready
+to the first paid job less its median, with >= 20 switches in the band, else 5.5 min busy / 8 min
+quiet less 105 s; R6, Oct 2: was the pooled ~9.6 min, FIRST_JOB_TAIL_SECONDS, which the
+starved-home lane still uses), 1 base period lost per restart
+(EPOCHS_LOST, measured), ramp R 5 min for every model (measured, R6), F from the
+base-reward floor for this Mac's memory, p_fail 1% for gemma, gpt-oss and 9B, 25% for a model needing > 65% of RAM with
 no ready time on this Mac, else 4.7%, and D_fail 9 min (auto-restore).
 
 Ending (manager.excursion_end), on evidence: an early exit once there is an hour of ready
@@ -69,8 +101,9 @@ data after the per-model ramp (command -> first paid job + R, >= 10 min) and eve
 90% upper bound of realized pay per ready hour is below the lower bound of what home
 would have paid per ready hour (own trailing home $/h x the network's home change from
 the same window, with its 90% interval; x/÷ 2 without comparable network figures), and a
-24 h hold; the latest-hour ratio < FADE_RATIO (or no longer visible) after DWELL_SECONDS;
-the setting turned off or the ledger's kill switch. MAX_MINUTES (24 h) is only a runaway cap. A target that is not
+24 h hold; the collapse exit above ('collapsed') at once, and the way back ('faded') after
+DWELL_SECONDS, each holding the model 60 min; the setting turned off or the ledger's kill
+switch. MAX_MINUTES (24 h) is only a runaway cap. A target that is not
 ready is the watchdog's (it restores home and settle() finishes the excursion); these
 rules never fight it.
 
@@ -82,37 +115,47 @@ turns excursions off and on again (PLAN 6.6 and 6.9).
 """
 
 import copy, json, logging, math, sqlite3, statistics, threading
-from collections import defaultdict
 from datetime import datetime
 from model_combinations import members
 from network_evidence import MIN_PROVIDERS, t90_one_sided
+import demand_curves
+import first_request
+import pay_calibration
 
 log = logging.getLogger('bloom.excursions')
 
-# --- arming ---------------------------------------------------------------
-CHECK_SECONDS = 3600  # hourly checks
-CHECKS_NEEDED = 2  # consecutive passing checks before a move (~2 h persistence)
-STALE_SECONDS = 2 * 3600 + 900  # a check older than this (sleep, a long gate) is void
-EVIDENCE_HOURS = 2  # network window for the ratio and the prediction
-# Both models of a ratio are priced alike: list price x the network's token mix. This
-# Mac's own pay level enters once, through its realized home $/h (prediction = own home
-# $/h x ratio). Own $/job for one model only would skew the ratio (a low own gemma $/job
-# made every other model look better).
+# --- the one rule (Andrew, Oct 6: SWITCH-WINDOW-BACKTEST.md "Recommendation for Wednesday") ---
+# The evidence window (Strategy Lab's Recommended hold, Thu Oct 8 rerun: 7 days, held-out Oct 4-7,
+# SWITCH-WINDOW-BACKTEST.md "Thu rerun"; recheck ~Oct 13): one hour won on M5 Max (+$0.23-0.31/day)
+# and tied on M5 Pro 48; it lost on held-out days on M4 Max, where two hours never lost. Every
+# class not listed waits two hours.
+WINDOW_MINUTES = 120
+MIN_WINDOW_MINUTES = 45  # never shorter: 30 min and under lost money out of sample (backtest)
+# A class's own window: the exact class ('M5 Pro|48'), else its chip at any memory ('M5 Max').
+CLASS_WINDOW_MINUTES = {'M5 Max': 60, 'M5 Pro|48': 60}
+RATIO_BAR = 1.5  # the model's average over the window >= 1.5 x home's (after this Mac joins)
+MIN_PEERS = MIN_PROVIDERS  # 5 other Macs on each model at every check (class, else chip)
+CHECK_SECONDS = 600  # one check per public ten-minute bucket (network_cells10m.BUCKET_SECONDS)
+CHECK_GRACE_SECONDS = 150  # a bucket is written at the first poll after it: wait this long for it
+RETURN_MIN_SHARE = 0.5  # coming back is judged on at least half of the window's checks
+# The collapse exit (Strategy Lab's addendum, Oct 6 ~22:40): home at once, inside the dwell too,
+# when the model paid under 0.5 x home at 2 straight checks (~20 min). >= the 60-min return alone on
+# every class, no extra switches; x0.25 fired too rarely to matter.
+COLLAPSE_RATIO = 0.5
+COLLAPSE_CHECKS = 2
+# A collapse needs at least this many other Macs on each model at each of those checks: with one
+# thin peer, two idle ten-minute buckets would read as $0 and fire the exit (BK Guardian, Oct 7).
+# Fewer, and the hour's way back decides.
+COLLAPSE_MIN_PEERS = 3
+# Both models are priced alike: list price x tokens (the network's prompt tokens per request, the
+# group's own completion tokens). This Mac's own pay level enters once, through its realized home
+# $/h (prediction = own home $/h x ratio). BASIS: network_evidence's pricing for home's 72 h base
+# and the ledger's counterfactual (list price x the network's token mix for every model).
 BASIS = 'list'
-LATEST_HOURS = 1  # latest-hour window (fade)
-MIN_RATIO_LOW = 1.0  # 90% lower bound of candidate/home $/h must exceed this
-# The gain bar is one out-of-sample error of the 1-h gain (PLAN 6.4's definition of tau), sized on
-# the public /v1/stats poll (checks Sep 27 08:34 - Sep 28 07:34 in 30 cells; see
-# calibration-2026-09-28.md). The 2 h ratio's error on the next hour grows with home's rate, so it
-# is mostly a share of home. Where a candidate looked better (1.1 <= ratio < 2, latest-hour ratio
-# >= 1.1) the mean absolute error of the gain was 0.96 x home $/h with a gemma home (90% CI
-# 0.80-1.16; n 194, 14 cells; the candidate paid no more than home in 51% of the next hours) and
-# 0.69 x (0.58-0.77; n 1,744, 28 cells) with a gpt-oss home; 0.5 sat below every interval. In $/h
-# the error was $0.011 at homes under $0.01/h, $0.020 at $0.01-0.02 and $0.031 at $0.02-0.04: a
-# flat $0.04 was 2-4x it on the slower half of the fleet, so only a $0.01 floor stays absolute. On
-# the poll replay neither change moved a gemma-home Mac (the 90% lower bound binds first).
-MIN_GAIN_SHARE = 1.0  # predicted gain >= home $/h (ratio >= 2) ...
-TAU_USD_PER_HOUR = 0.01  # ... and >= switch cost over AMORTIZE_HOURS + $0.01/h
+# The gain bar: the round trip over AMORTIZE_HOURS plus $0.01/h (one out-of-sample error of the
+# 1-h gain on the slowest homes, calibration-2026-09-28.md). The share-of-home part (gain >= home
+# $/h, i.e. ratio >= 2) is gone with the rest of the old stack (Oct 6).
+TAU_USD_PER_HOUR = 0.01
 AMORTIZE_HOURS = 2
 HOME_TRAILING_SECONDS = 72 * 3600  # own home $/h: the last 72 h on home ...
 HOME_TRAILING_MIN_SECONDS = 4 * 3600  # ... with >= 4 ready hours, else 14 days
@@ -134,15 +177,14 @@ EARLY_BLOCK_SECONDS = 86400  # after an early exit
 # --- ending ---------------------------------------------------------------
 EARLY_EXIT_SECONDS = 3600  # the earliest early exit (PLAN 6.6)
 # Pay is judged only after the target's ramp: this Mac's command -> first paid job plus
-# the ramp minutes below, never less than 10 min (niche models: >= 5 + 25 min).
+# the ramp minutes below, never less than 10 min.
 RAMP_FLOOR_SECONDS = 600
 PAY_BLOCK_MINUTES = 20  # realized pay's error: the spread of its 20-minute block rates
 # Without comparable network figures home's level while away is unknown: x/÷ 2 (gemma's 2 h
 # network rate in Andrew's cell went 942 -> 206 req/h in one day).
 TRAILING_SPREAD = math.log(2)
 SETTLEMENT_SECONDS = 120  # credits of the last 2 min may not be recorded yet
-FADE_RATIO = 1.1
-# A runaway cap only: excursions end on evidence (fade, early exit). Niche up-shifts on
+# A runaway cap only: excursions end on evidence (the way back, early exit). Niche up-shifts on
 # Andrew's Mac averaged 6.4-8.7 h (gap-1), so a 4 h clock split regimes into round trips.
 MAX_MINUTES = 24 * 60
 # --- switch cost (PLAN 2.3, 6.3) ------------------------------------------
@@ -153,13 +195,32 @@ DEAD_FALLBACK_SECONDS = 300
 DEAD_LOOKBACK_SECONDS = 30 * 86400
 DEAD_MIN_SWITCHES = 3  # the smallest sample whose median is not an extreme value
 DEAD_CACHE_SECONDS = 3600
-RAMP_MINUTES = (('gemma', 10), ('gpt-oss', 5))  # earnings-minutes lost while warming
-NICHE_RAMP_MINUTES = 25
+# Ramps from Strategy Lab's R6 (work/strategy-lab-2026-10-01/out/r6.md, strategylab/r6.py on
+# the strategy-lab branch): gemma earned 0.68 / 0.84 / 0.79 / 0.97 of steady pay in minutes 0-5 /
+# 5-10 / 10-20 / 20-30 after a switch, ~5 steady minutes lost. After R3, niche pay right after a
+# switch runs at the calibration's ~0.6 of the raw curve, so no extra ramp beyond gemma's.
+RAMP_MINUTES = (('gemma', 5), ('gpt-oss', 5))  # earnings-minutes lost while warming
+NICHE_RAMP_MINUTES = 5
 RELIABLE = ('gemma', 'gpt-oss', '-9b')  # 1 of 117 failed
 P_FAIL_RELIABLE, P_FAIL_LARGE, P_FAIL_DEFAULT = 0.01, 0.25, 0.047
 LARGE_SHARE = 0.65  # of physical RAM, with no ready time on this Mac
 FAIL_DARK_MINUTES = 9  # dark time of a failed load with auto-restore
-EPOCHS_LOST = 1.1  # base-reward epochs lost per `darkbloom start`
+# What a restart really costs (work/reliability-research-2026-09-29/own-evidence.md §1.6: 149
+# successful switches Sep 6-29, from Andrew's history).
+# - Base reward: the gap between the base credits either side of a switch, minus the 0.45
+#   periods a Mac misses anyway at random moments with no switch, gaps over 2 h (asleep,
+#   offline) left out: 0.97 periods lost per switch (a window method gives 0.80), so 1. The
+#   gross gap (median 14.9 min, ~2 periods) counted those background misses too. Agreed by
+#   BK Strategy Lab and BK Guardian, Oct 1.
+EPOCHS_LOST = 1.0  # base-reward periods lost per `darkbloom start`
+# - First job: "warm and ready" -> the first job on the new model took p50 105 s but p90 3,353 s
+#   (55.9 min); 26 of 146 switches waited over 20 min. dead_seconds (this Mac's per-model median)
+#   misses that tail, so each leg of the round trip also pays its expected extra wait: the slow
+#   share x (p90 - p50), ~578 s (the mean capped at 1 h was 664 s against the 105 s median).
+FIRST_JOB_P50_SECONDS = 105
+FIRST_JOB_P90_SECONDS = 3353
+FIRST_JOB_SLOW_SHARE = 26 / 146
+FIRST_JOB_TAIL_SECONDS = FIRST_JOB_SLOW_SHARE * (FIRST_JOB_P90_SECONDS - FIRST_JOB_P50_SECONDS)
 FLOORS = ((24, 10), (32, 12), (48, 16), (64, 18), (96, 22), (128, 26), (192, 30), (512, 40))
 EPOCHS_PER_MONTH = 30 * 288
 # --- ledger ---------------------------------------------------------------
@@ -170,21 +231,8 @@ BOOK_DELAY_SECONDS = 300  # book an excursion once its credits have settled
 NO_RETURN = frozenset({'manual', 'external', 'replaced'})
 MAX_ROWS = 10
 CACHE_SECONDS = 60
-# --- trials (models this Mac has not calibrated) ---------------------------------
-# TRIAL_DEMAND_RATIO from Andrew's opt_network (the public capacity feed every 30 s, Sep 6-28,
-# 6 niche models, 2,488 model-hours): at the first hour when two consecutive hourly medians reach
-# k x usual, the next 3 hours (a niche switch and ramp plus the 2 h the gain bar amortizes over)
-# stayed above usual 61% of the time at k = 1.0, 75% at 1.25, 77% at 1.5, 80% at 2 and 85% at 2.5
-# (51% after any hour). Past 1.25-1.5 the gain is slow while episodes thin out (110 in 22 days at
-# 1.5, 76 at 2). The Sep 9-10 qwen3.5-35b regime (this Mac's own qwen pay $0.14-0.38/h against
-# gemma's ~$0.10) held 2.3-17x usual for 13 hours. On the public poll (Sep 27-28) demand >= 1.5x
-# did not make the public pay ratio itself more persistent: the gate keeps trials to unusual,
-# sustained demand; the pay bar and the ledger judge them.
-TRIAL_DEMAND_RATIO = 1.5
-TRIAL_DEMAND_HOURS = 2  # hourly medians, the last two hours: both checks
-TRIAL_DEMAND_SAMPLES = 60  # 30-second capacity samples per hour (half coverage) for a reading
-TRIAL_EVERY_SECONDS = 7 * 86400  # one trial per model a week (OWN_DAYS: own jobs calibrate it after)
-DEMAND_CACHE_SECONDS = 300  # as demand_alerts refreshes its usual levels
+# Oct 6: the trials of models this Mac hadn't calibrated (a looser 90% bound on sustained demand,
+# once a week) went with the 90% bound they loosened; the one rule treats every model alike.
 # --- lessons (per model) ------------------------------------------------------------
 # One ledger row's noise sets the most a single excursion can teach: a null excursion (gemma
 # against its own trailing 72 h rate on Andrew's Mac, Sep 6-28, ready-hour windows) read
@@ -194,11 +242,34 @@ DEMAND_CACHE_SECONDS = 300  # as demand_alerts refreshes its usual levels
 # legacy trips away from gemma (>= 30 ready min, Sep 8-26) paid less than gemma's trailing rate.
 LESSON_SECONDS = LEDGER_DAYS * 86400
 LESSON_MAX = math.log(2)
-LESSON_SKIP = NO_RETURN | {'off', 'changed'}  # the user, an outside change or a failed load ended it
+# The user, an outside change, a failed load or the kill switch ended it: nothing about the model.
+LESSON_SKIP = NO_RETURN | {'off', 'changed', 'paused'}
 
-# Gates that clear arming; the others (daily limit, dwell, environment) only pause it.
-RESET_GATES = frozenset({'off', 'paused', 'no home', 'pinned', 'away'})
-HOLDS = {'early-exit': EARLY_BLOCK_SECONDS, 'faded': COOLDOWN_SECONDS, 'changed': COOLDOWN_SECONDS}
+# Excursion kinds with their own exits, ledger pause and learning: the pay-evidence 'faded' rule
+# and this lane's kill switch don't apply to them ('spike', starved_excursions.KIND).
+# 'manual-trial' (manager.TRIAL_KIND): a trial you started from the model picker; only its time,
+# End now or a failed load end it, and as your choice it never counts toward the kill switch or
+# a model's lessons. 'rule' (switch_rules.KIND, beta 52): a trip one of your switch rules started;
+# like your trial it is your choice, and none of this lane's exits end it, not even the early exit
+# on pay (end_check; switch_rules records and shows that one instead).
+OWN_EXITS = frozenset({'spike', 'starved-home', 'manual-trial', 'rule'})
+# Your own choices: never a model's lesson (lessons) nor this lane's 3 a day (started_today).
+OWN_CHOICES = frozenset({'manual-trial', 'rule'})
+KIND_TEXT = {
+    'spike': 'Demand-spike excursion',
+    'starved-home': 'Starved-home excursion',
+    'manual-trial': 'Your trial',
+    'rule': 'Your switch rule',
+}
+
+HOLDS = {
+    'early-exit': EARLY_BLOCK_SECONDS,
+    'faded': COOLDOWN_SECONDS,
+    'collapsed': COOLDOWN_SECONDS,  # the collapse exit (Oct 6): no straight way back to it
+    'changed': COOLDOWN_SECONDS,
+    # b53: home because Macs like this one got no work on the model either (manager.drought_end)
+    'class-drought': COOLDOWN_SECONDS,
+}
 
 
 def finite(v):
@@ -256,23 +327,58 @@ def failure_chance(model, required_gb, total_gb, prior_success):
     return P_FAIL_DEFAULT
 
 
-def switch_cost(model, predicted, home_rate, p_fail, memory_gb, home, dead=None, p_home=None):
-    """Round-trip cost in $ of an excursion to `model` and back to `home` (PLAN 6.3 plus the
-    return leg): each leg loses its target's $/h over this Mac's command -> first paid job
-    and the target's ramp, EPOCHS_LOST base periods, and a failure's dark minutes."""
+def tail_seconds(model, tail):
+    """The expected extra wait for a first paid job on `model` beyond this Mac's median
+    (dead_seconds): `tail` (model -> seconds, first_request.tails: its demand band now), else
+    the pooled FIRST_JOB_TAIL_SECONDS."""
+    value = (tail or {}).get(model) if isinstance(tail, dict) else None
+    return value if finite(value) and value >= 0 else FIRST_JOB_TAIL_SECONDS
+
+
+COST_PARTS = ('go', 'back', 'base', 'fail')  # switch_cost_parts' $ parts, summed in this order
+
+
+def switch_cost_parts(
+    model, predicted, home_rate, p_fail, memory_gb, home, dead=None, p_home=None, tail=None
+):
+    """switch_cost in its parts (Switch rules' cost breakdown, beta 52): {'go' (the way out: the
+    target's $/h over goMinutes), 'back' (the way home: home's $/h over backMinutes), 'base'
+    (EPOCHS_LOST base periods per restart, both legs), 'fail' (a failed load's dark minutes, either
+    leg), 'goMinutes', 'backMinutes' (each leg's command -> first paid job, its tail and its
+    ramp), 'floorUsdPerMonth'}. COST_PARTS sum to switch_cost exactly."""
     floor = floor_usd_per_month(memory_gb)
     p_home = P_FAIL_RELIABLE if p_home is None else p_home
     dark = FAIL_DARK_MINUTES / 60 * (home_rate + floor / 720)
-    return (
-        predicted * (dead_seconds(model, dead) / 60 + ramp_minutes(model)) / 60
-        + home_rate * (dead_seconds(home, dead) / 60 + ramp_minutes(home)) / 60
-        + 2 * EPOCHS_LOST * floor / EPOCHS_PER_MONTH
-        + (p_fail + p_home) * dark
+    wait = lambda m: (dead_seconds(m, dead) + tail_seconds(m, tail)) / 60 + ramp_minutes(m)
+    return {
+        'go': predicted * wait(model) / 60,
+        'back': home_rate * wait(home) / 60,
+        'base': 2 * EPOCHS_LOST * floor / EPOCHS_PER_MONTH,
+        'fail': (p_fail + p_home) * dark,
+        'goMinutes': wait(model),
+        'backMinutes': wait(home),
+        'floorUsdPerMonth': floor,
+    }
+
+
+def switch_cost(
+    model, predicted, home_rate, p_fail, memory_gb, home, dead=None, p_home=None, tail=None
+):
+    """Round-trip cost in $ of an excursion to `model` and back to `home` (PLAN 6.3 plus the
+    return leg): each leg loses its target's $/h over this Mac's command -> first paid job,
+    the expected tail of that wait (tail_seconds: per model and demand band from `tail`, else
+    FIRST_JOB_TAIL_SECONDS) and the target's ramp, plus EPOCHS_LOST base periods, and a
+    failure's dark minutes. The sum of switch_cost_parts (the same sum, in the same order)."""
+    parts = switch_cost_parts(
+        model, predicted, home_rate, p_fail, memory_gb, home, dead, p_home, tail
     )
+    return sum(parts[k] for k in COST_PARTS)
 
 
 def required_gain(home_rate, cost):
-    return max(MIN_GAIN_SHARE * home_rate, cost / AMORTIZE_HOURS + TAU_USD_PER_HOUR)
+    """The expected gain per hour a move needs: its round trip over AMORTIZE_HOURS plus
+    TAU_USD_PER_HOUR (Oct 6: no longer also home's own $/h; `home_rate` is unused)."""
+    return cost / AMORTIZE_HOURS + TAU_USD_PER_HOUR
 
 
 def usable(point):
@@ -288,20 +394,29 @@ def usable(point):
     )
 
 
-def counterfactual(trailing, before, during):
+def counterfactual(trailing, before, during, quiet=False):
     """What home would have paid per hour: this Mac's trailing home $/h x the network's home
     $/h change from `before` (home's network rate over the window of the trailing rate) to
     `during`, with a 90% interval from both windows' sampling error ({'usdPerHour', 'spread',
     'source', 'dedicated'}). No clamp: Saturday night to Sunday morning moved dedicated gemma
     5.3x in Andrew's cell (gap-2). Without comparable, usable network figures it is the
-    trailing rate, x/÷ exp(TRAILING_SPREAD)."""
+    trailing rate, x/÷ exp(TRAILING_SPREAD).
+    quiet: a starved-home trip (starved_excursions) left a home its class peers got no work on,
+    so a `during` rate near or at $0 on few requests is the evidence, not a missing one: any
+    finite `during` >= 0 at the same level counts (its spread when known)."""
     if not finite(trailing):
         return None
     b, d = before or {}, during or {}
     level = (b.get('source'), b.get('dedicated'))
+    seen = usable(d) or (
+        quiet
+        and finite(d.get('usdPerHour'))
+        and d['usdPerHour'] >= 0
+        and d.get('source') not in (None, 'none')
+    )
     if not (
         usable(b)
-        and usable(d)
+        and seen
         and (level[0] is None or level == (d.get('source'), d.get('dedicated')))
     ):
         return {
@@ -334,19 +449,32 @@ def network_point(e):
     }
 
 
+# Peer evidence (window_evidence's levels) and the home bases (network_evidence's levels) that
+# describe the same Macs closely enough to cap one by the other: this class, else its chip.
+PEER_SOURCES = ('cell', 'chip')
+BASE_SOURCES = ('cell', 'neighbour')
+
+
 def predicted_ratio(c, network):
-    """The candidate's ratio to home, capped at its network $/h over home's network $/h in
-    the window of the own home rate (same level): a quiet 2 h at home inflates the ratio."""
+    """The candidate's ratio to home after this Mac joins (its window average x `joining`),
+    capped at its window $/h (joined) over home's network $/h in the window of the own home
+    rate, when that base is usable and both sides read this class or its chip on dedicated boxes
+    (network_evidence never says 'chip': its same-chip level is 'neighbour'): a quiet hour at
+    home inflates the ratio. None (or inf) when it can't be priced."""
     ratio = c.get('ratio')
+    joining = c.get('joining') if finite(c.get('joining')) else 1.0
+    ratio = ratio * joining if isinstance(ratio, (int, float)) and not isinstance(ratio, bool) else None
     usd, base = c.get('usdPerHour'), (network or {}).get('usdPerHour')
     if (
-        finite(ratio)
+        ratio is not None
         and finite(usd)
-        and finite(base)
-        and base > 0
-        and (c.get('source'), c.get('dedicated')) == (network.get('source'), network.get('dedicated'))
+        and usable(network)
+        and c.get('source') in PEER_SOURCES
+        and network.get('source') in BASE_SOURCES
+        and c.get('dedicated') is True
+        and network.get('dedicated') is True
     ):
-        return min(ratio, usd / base)
+        return min(ratio, usd * joining / base)
     return ratio
 
 
@@ -371,43 +499,50 @@ def realized_high(minutes, realized):
     return realized + t90_one_sided(k - 1) * statistics.stdev(rates) / math.sqrt(k)
 
 
-def ledger_bound(gains):
-    """(mean, one-sided 90% lower bound) of the gain per excursion: the bootstrap SD of the
-    mean over these excursions (SD / sqrt(n), closed form) times the one-sided 90% Student-t
-    quantile (df = n - 1, as the home choice), so a handful of excursions is not over-trusted."""
-    n = len(gains)
-    mean = sum(gains) / n
-    if n < 2:
-        return mean, -math.inf
-    return mean, mean - t90_one_sided(n - 1) * statistics.stdev(gains) / math.sqrt(n)
-
-
-def lesson_penalty(r):
-    """Log-units penalty from one ledger row: ln(counterfactual / realized) when it paid less
-    per clock hour than home would have, up to LESSON_MAX; LESSON_MAX after an early exit; 0
-    for rows the user, an outside change or a failed load ended."""
+def lesson_penalty(r, dead=None):
+    """Log-units penalty from one ledger row: ln(counterfactual / realized) when, once warm, it
+    paid less per hour than home would have, up to LESSON_MAX; LESSON_MAX after an early exit
+    (judged an hour after the ramp); 0 for rows the user, an outside change, a failed load or
+    the kill switch ended, and for trips with less than an hour of pay after the ramp (as early
+    exit waits for). The switch itself is the gain bar's cost (need), not the model's lesson,
+    so realized pay counts from the ramp's end: the ramp is taken to earn nothing."""
     code = r.get('endCode')
     if code in LESSON_SKIP:
         return 0.0
     if code == 'early-exit':
         return LESSON_MAX
     real, cf = r.get('realizedUsdPerHour'), r.get('homeCounterfactualUsdPerHour')
-    if not (finite(real) and finite(cf) and cf > 0 and real < cf):
+    # Realized pay (book) and the ramp (dead time) both count from the switch command.
+    start = r.get('leftAt') if finite(r.get('leftAt')) else r.get('startedAt')
+    end, model = r.get('endedAt'), r.get('model')
+    if not (finite(real) and finite(cf) and cf > 0 and finite(start) and finite(end)):
         return 0.0
-    return min(LESSON_MAX, math.log(cf / real)) if real > 0 else LESSON_MAX
+    ramp = ramp_seconds(model, dead) if isinstance(model, str) else RAMP_FLOOR_SECONDS
+    ready = end - start - ramp
+    if ready < EARLY_EXIT_SECONDS:
+        return 0.0
+    warm = real * (end - start) / ready
+    if warm >= cf:
+        return 0.0
+    return min(LESSON_MAX, math.log(cf / warm)) if warm > 0 else LESSON_MAX
 
 
-def lessons(records, now):
+def lessons(records, now, home=None, dead=None):
     """model -> {'factor', 'penalty', 'until', 'triedAt', 'endedAt', 'home', 'code',
     'realizedUsdPerHour', 'homeUsdPerHour'} from ledger rows (pure): each losing row's penalty
     fades linearly to 0 over LESSON_SECONDS after it ended, several add up, and the model's
-    ratios are divided by factor = exp(penalty). The latest losing row describes it."""
+    ratios are divided by factor = exp(penalty). The latest losing row describes it. With
+    `home`, only rows measured against that home count (ratios are against the current home)."""
     out = {}
     for r in records or []:
         model, end = r.get('model'), r.get('endedAt')
         if not isinstance(model, str) or not finite(end) or not 0 <= now - end < LESSON_SECONDS:
             continue
-        p = lesson_penalty(r)
+        if home is not None and r.get('from') != home:
+            continue
+        if r.get('kind') in OWN_CHOICES:
+            continue  # your trial or switch rule (your timing and choice), not an evidence call
+        p = lesson_penalty(r, dead)
         if p <= 0:
             continue
         item = out.setdefault(model, {'model': model, 'penalty': 0.0, 'endedAt': -math.inf})
@@ -445,22 +580,251 @@ def lesson_text(item):
     )
 
 
-def demand_high(reading):
-    """The trial demand gate: every one of the last TRIAL_DEMAND_HOURS hours had a median load
-    >= TRIAL_DEMAND_RATIO x usual (and at least demand_alerts' minimum load)."""
-    from demand_alerts import SPIKE_MIN_LOAD
+# --- the window (pure) ------------------------------------------------------
 
-    hours = (reading or {}).get('hours') or []
-    return len(hours) == TRIAL_DEMAND_HOURS and all(
-        finite(h.get('ratio'))
-        and h['ratio'] >= TRIAL_DEMAND_RATIO
-        and finite(h.get('load'))
-        and h['load'] >= SPIKE_MIN_LOAD
-        for h in hours
+
+def window_minutes(cell):
+    """This class's evidence window in minutes: its CLASS_WINDOW_MINUTES entry (the class,
+    else its chip), else WINDOW_MINUTES, never under MIN_WINDOW_MINUTES."""
+    value = WINDOW_MINUTES
+    if isinstance(cell, str):
+        value = CLASS_WINDOW_MINUTES.get(cell, CLASS_WINDOW_MINUTES.get(chip_of(cell), WINDOW_MINUTES))
+    return max(MIN_WINDOW_MINUTES, value if finite(value) else WINDOW_MINUTES)
+
+
+def window_checks(cell):
+    """Ten-minute checks in this class's window (45 min -> 5, as the backtest rounded up)."""
+    return math.ceil(window_minutes(cell) * 60 / CHECK_SECONDS)
+
+
+def chip_of(cell):
+    """'M5 Pro|48' -> 'M5 Pro'."""
+    return cell.rpartition('|')[0] if isinstance(cell, str) and '|' in cell else None
+
+
+def public_checks(data, cell):
+    """network_cells10m.rows() output -> {bucket at: {'seconds', 'ppr' (the network's prompt
+    tokens per request, or None), 'prices' ({model: (input, output)} micro-$ per million
+    tokens), 'cell' / 'chip' ({model: [Macs, requests, completion tokens]}: dedicated Macs with
+    the model loaded at every poll, in this exact class / the same chip at any memory) and
+    'all' ({model: Macs}: the same network-wide)}, for buckets with a counter window only.
+    B33 leaves this Mac out, so these are the OTHER Macs."""
+    if not isinstance(data, dict) or not isinstance(cell, str):
+        return {}
+    bf = {f: i for i, f in enumerate(data.get('bucketFields') or ())}
+    mf = {f: i for i, f in enumerate(data.get('modelFields') or ())}
+    cf = {f: i for i, f in enumerate(data.get('cellFields') or ())}
+    need = (('at', 'seconds', 'requests', 'prompt_tokens'), ('at', 'model', 'input_price', 'output_price'),
+            ('at', 'cell', 'model', 'dedicated', 'macs', 'requests', 'tokens'))  # fmt: skip
+    if any(k not in f for keys, f in zip(need, (bf, mf, cf)) for k in keys):
+        return {}
+    out = {}
+    for b in data.get('buckets') or ():
+        at, seconds = b[bf['at']], b[bf['seconds']]
+        if not finite(at) or not finite(seconds) or seconds <= 0:
+            continue
+        req, pt = b[bf['requests']], b[bf['prompt_tokens']]
+        out[at] = {
+            'seconds': seconds,
+            'ppr': pt / req if finite(req) and finite(pt) and req > 0 and pt >= 0 else None,
+            'prices': {},
+            'cell': {},
+            'chip': {},
+            'all': {},
+        }
+    for r in data.get('models') or ():
+        b = out.get(r[mf['at']])
+        price = (r[mf['input_price']], r[mf['output_price']])
+        if b is not None and isinstance(r[mf['model']], str) and all(finite(p) and p >= 0 for p in price):
+            b['prices'][r[mf['model']]] = price
+    chip = chip_of(cell)
+    for r in data.get('cells') or ():
+        b = out.get(r[cf['at']])
+        model, macs = r[cf['model']], r[cf['macs']]
+        if b is None or r[cf['dedicated']] != 1 or not isinstance(model, str):
+            continue
+        if not finite(macs) or macs <= 0:
+            continue
+        req, tok = r[cf['requests']], r[cf['tokens']]
+        if not (finite(req) and finite(tok) and req >= 0 and tok >= 0):
+            continue
+        b['all'][model] = b['all'].get(model, 0) + macs
+        levels = (('cell', r[cf['cell']] == cell), ('chip', chip is not None and chip_of(r[cf['cell']]) == chip))
+        for level, member in levels:
+            if member:
+                g = b[level].setdefault(model, [0, 0, 0])
+                g[0] += macs
+                g[1] += req
+                g[2] += tok
+    return out
+
+
+def check_slots(series, now, count):
+    """The `count` newest ten-minute buckets that have closed by `now`, oldest first. A bucket is
+    written at the first poll after it, so within CHECK_GRACE_SECONDS of its end it may not be
+    there yet: the window then ends one bucket earlier."""
+    end = int(now // CHECK_SECONDS) * CHECK_SECONDS
+    newest = end - CHECK_SECONDS
+    if newest not in (series or {}) and now - end < CHECK_GRACE_SECONDS:
+        newest -= CHECK_SECONDS
+    return [newest - i * CHECK_SECONDS for i in range(count - 1, -1, -1)]
+
+
+def level_pay(bucket, level, model, price, ppr):
+    """(Macs, $ per Mac-hour at list price or None when it can't be priced) of `model` at
+    `level` in one bucket. Idle windows count as $0."""
+    g = bucket[level].get(model)
+    if not g:
+        return 0, None
+    macs, req, tok = g
+    if req == 0 and tok == 0:
+        return macs, 0.0
+    if price is None or ppr is None:
+        return macs, None
+    usd = (req * ppr * price[0] + tok * price[1]) / 1e12
+    return macs, usd * 3600 / (macs * bucket['seconds'])
+
+
+def window_evidence(series, model, home, cell, now, count=None, peers=MIN_PEERS, strict=True):
+    """Pure: `model` against `home` at every ten-minute check of the window (public_checks
+    `series`), at the first level (this class, else the same chip at any memory) where both had
+    >= `peers` Macs at every check present (`strict`, the move). Not strict (the way back): a
+    check without them, or that can't be priced, is left out like a missing one, and the level
+    with the most usable checks is read (the class on a tie), so one empty bucket can't send a
+    trip home. {'source' ('cell' | 'chip' | 'none'), 'dedicated',
+    'needed' (checks in the window), 'checks' (present ones, oldest first: {at, usdPerHour,
+    homeUsdPerHour, macs, homeMacs}), 'complete', 'usdPerHour' / 'homeUsdPerHour' (window means),
+    'ratio' (their ratio; inf when home paid $0 and it didn't), 'latestRatio', 'ahead' (checks
+    where it paid more), 'streak' (the newest checks in a row where it did), 'since' (the start
+    of that streak), 'lastCheckAt' (the end of the newest check), 'everyCheck' (complete and
+    ahead at all), 'joining' (n / (n + 1), n its Macs network-wide at the newest check),
+    'providers' (the fewest Macs on either at a check), 'present' (the window's buckets with any
+    public data at all, whatever the pair)}."""
+    count = count or window_checks(cell)
+    out = {
+        'source': 'none',
+        'dedicated': True,
+        'needed': count,
+        'checks': [],
+        'complete': False,
+        'usdPerHour': None,
+        'homeUsdPerHour': None,
+        'ratio': None,
+        'latestRatio': None,
+        'ahead': 0,
+        'streak': 0,
+        'since': None,
+        'lastCheckAt': None,
+        'everyCheck': False,
+        'joining': None,
+        'providers': 0,
+        'present': 0,
+    }
+    series = series if isinstance(series, dict) else {}
+    present = [at for at in check_slots(series, now, count) if at in series]
+    out['present'] = len(present)
+    if not present or not model or not home:
+        return out
+    known = {m: next((series[at]['prices'][m] for at in reversed(sorted(series)) if m in series[at]['prices']), None)
+             for m in (model, home)}  # fmt: skip
+    pprs = [series[at]['ppr'] for at in present if series[at]['ppr'] is not None]
+    ppr_default = statistics.median(pprs) if pprs else None
+    found = []
+    for level in ('cell', 'chip'):
+        rows = []
+        for at in present:
+            b = series[at]
+            ppr = b['ppr'] if b['ppr'] is not None else ppr_default
+            price = lambda m: b['prices'].get(m) or known[m]
+            n, usd = level_pay(b, level, model, price(model), ppr)
+            hn, hu = level_pay(b, level, home, price(home), ppr)
+            if n < peers or hn < peers or usd is None or hu is None:
+                if strict:
+                    rows = None
+                    break
+                continue
+            rows.append(
+                {'at': at, 'usdPerHour': usd, 'homeUsdPerHour': hu, 'macs': n, 'homeMacs': hn,
+                 'network': b['all'].get(model, n)}  # fmt: skip
+            )
+        if rows:
+            found.append((level, rows))
+            if strict:
+                break
+    if not found:
+        return out
+    level, rows = max(found, key=lambda f: len(f[1]))  # the class first on a tie
+    out['source'] = level
+
+    def ratio(a, b):
+        return a / b if b > 0 else math.inf if a > 0 else None
+
+    tu = sum(r['usdPerHour'] for r in rows) / len(rows)
+    hu = sum(r['homeUsdPerHour'] for r in rows) / len(rows)
+    # Paid more: strictly, past float noise (the same pay summed over different Mac counts).
+    ahead = [r['usdPerHour'] > r['homeUsdPerHour'] * (1 + 1e-9) for r in rows]
+    streak = 0
+    for i in range(len(rows) - 1, -1, -1):
+        # A streak runs through consecutive checks only: a missing bucket breaks it.
+        if not ahead[i] or (i < len(rows) - 1 and rows[i + 1]['at'] - rows[i]['at'] != CHECK_SECONDS):
+            break
+        streak += 1
+    n = rows[-1]['network']
+    out.update(
+        checks=[{k: r[k] for k in ('at', 'usdPerHour', 'homeUsdPerHour', 'macs', 'homeMacs')} for r in rows],
+        complete=len(rows) == count,
+        usdPerHour=tu,
+        homeUsdPerHour=hu,
+        ratio=ratio(tu, hu),
+        latestRatio=ratio(rows[-1]['usdPerHour'], rows[-1]['homeUsdPerHour']),
+        ahead=sum(ahead),
+        streak=streak,
+        since=rows[len(rows) - streak]['at'] if streak else None,
+        lastCheckAt=rows[-1]['at'] + CHECK_SECONDS,
+        everyCheck=len(rows) == count and all(ahead),
+        joining=n / (n + 1),
+        providers=min(min(r['macs'], r['homeMacs']) for r in rows),
     )
+    return out
 
 
 # --- pure state helpers ---------------------------------------------------
+
+
+def peer_reading(series, model, home, cell, now):
+    """Pure: what other Macs like this one earn on `model` and on `home` now, however few of them:
+    window_evidence at one Mac and without the every-check rule, so the standing can say "4 Macs
+    like yours" where the rule (MIN_PEERS at every check) says no evidence. {'usdPerHour',
+    'macs', 'homeUsdPerHour', 'homeMacs'}, each None without data. Display only."""
+    w = window_evidence(series, model, home, cell, now, peers=1, strict=False)
+    last = w['checks'][-1] if w['checks'] else None
+    return {
+        'usdPerHour': w['usdPerHour'],
+        'macs': last['macs'] if last else None,
+        'homeUsdPerHour': w['homeUsdPerHour'],
+        'homeMacs': last['homeMacs'] if last else None,
+    }
+
+
+OWN_SECONDS = 7 * 86400
+OWN_MIN_SECONDS = 3600
+
+
+def own_rates(earned, now):
+    """Pure: this Mac's own realized $ per ready hour on each solo model over the last 7 days
+    (>= 1 ready hour): {model: {'usdPerHour', 'hours'}}. Paid jobs only, base rewards excluded."""
+    out = {}
+    for model, e in (earned or {}).items():
+        if len(members(model)) != 1:
+            continue
+        minutes = [x for x in (e or {}).get('minutes', []) if x.get('at', 0) >= now - OWN_SECONDS]
+        seconds = sum(x['seconds'] for x in minutes)
+        if seconds >= OWN_MIN_SECONDS:
+            out[model] = {
+                'usdPerHour': rounded(sum(x['usd'] for x in minutes) * 3600 / seconds),
+                'hours': rounded(seconds / 3600, 1),
+            }
+    return out
 
 
 def paused(m, now):
@@ -502,10 +866,12 @@ def finished(m, excursion, record, now):
             'from',
             'startedAt',
             'leftAt',
+            'endingAt',  # told to go home (the deleted spike lane's learning: the end of its warm time)
             'endedAt',
             'predictedUsdPerHour',
             'endCode',
             'endReason',
+            'kind',
         )
     }
     entry.update(
@@ -520,11 +886,18 @@ def finished(m, excursion, record, now):
                 'homeNetworkDedicated',
                 'homeNetworkRequests',
                 'memoryGB',
+                'trial',
             )
         }
     )
     if finite(entry.get('startedAt')) and finite(entry.get('endedAt')):
         m['unbooked'] = (m.get('unbooked') or [])[-9:] + [entry]
+        if entry.get('kind') == 'manual-trial':
+            # Your trial's paid jobs count in this Mac's own history once it is over (BK Main,
+            # Oct 2: gathering that data is the point of a trial): no window keeps them out of
+            # the home choice (manager.home_rates). While it runs, windows() keeps it out, so
+            # the home can't flip to the model mid-trial.
+            return
         start = entry['leftAt'] if finite(entry.get('leftAt')) else entry['startedAt']
         kept = [w for w in windows(m, now) if finite(w[2]) and w[2] > now - HOME_WINDOW_SECONDS]
         m['excursionWindows'] = kept[-(MAX_WINDOWS - 1) :] + [[model, start, entry['endedAt']]]
@@ -532,7 +905,9 @@ def finished(m, excursion, record, now):
 
 def windows(m, now):
     """[model, start, end] of recent excursions, the active one open-ended. Pay earned on an
-    excursion reflects a passing regime, so it never counts toward choosing the home."""
+    excursion reflects a passing regime, so it never counts toward choosing the home. Your
+    finished trials ('manual-trial') have no window (finished): their pay counts like any
+    other time on that model; a running one is kept out until it ends."""
     out = [
         list(w)
         for w in (m or {}).get('excursionWindows') or []
@@ -545,24 +920,25 @@ def windows(m, now):
     return out
 
 
-def policy_saved(m, previous, rules, now):
-    """The user turned excursions off and on again: lift the ledger's pause, start afresh."""
-    if enabled(rules) and not enabled(previous) and m.get('excursionsOff'):
-        m.pop('excursionsOff')
-        m['excursionLedgerSince'] = now
-        return True
-    return False
-
-
 # --- pure rules ---------------------------------------------------------------
+
+
+# Why a model can't be a target yet, in the plain words the evidence table shows.
+WHY_UNDER_BAR = 'under %g× what runs' % RATIO_BAR
+WHY_NOT_EVERY = 'not ahead at every check'
+WHY_INCOMPLETE = 'not enough checks yet'
+WHY_DEGRADED = 'OpenRouter marks it degraded'
+WAITING = frozenset({WHY_NOT_EVERY, WHY_INCOMPLETE})  # what a model that is building waits for
 
 
 def evaluate(state, context, now):
     """Per-model eligibility for an excursion from this context, or None without evidence data.
 
-    Returns {'gate', 'environment', 'rows', 'byModel', 'passing'}: `passing` lists the
-    models that pass every per-model check (best gain first) whatever the global gate;
-    a row is `eligible` only when it passes and no gate applies."""
+    Returns {'gate', 'environment', 'rows', 'byModel', 'passing', 'predicted', 'needed',
+    'windowMinutes'}: `passing` lists the models that pass every per-model check (best gain
+    first) whatever the global gate; a row is `eligible` only when it passes and no gate
+    applies; `building` marks a model that clears the bar and the gain and waits only for the
+    rest of the window."""
     x = context.get('excursions') if isinstance(context, dict) else None
     if not isinstance(x, dict):
         return None
@@ -579,12 +955,18 @@ def evaluate(state, context, now):
     cooling = holds(m, now)
     total = x.get('memoryGB')
     dead = x.get('deadSeconds') or {}
+    # R6 (Oct 2): each leg's first-job tail in its model's demand band now (first_request).
+    tail = x.get('firstJobTailSeconds') or {}
     p_home = failure_chance(name, None, total, True) if name else P_FAIL_RELIABLE
     network = x.get('homeNetwork') or {}
     taught = x.get('lessons') or {}
-    demand = x.get('demand') or {}
-    # One trial a week per model: any excursion to it that started in the last week counts.
-    tried = {w[0] for w in windows(m, now) if w[1] > now - TRIAL_EVERY_SECONDS}
+    # R3: what this Mac really earned on each model against what the network-wide demand curve
+    # predicted for it, out of sample (pay_calibration). Not for the rule's peer evidence (Macs of
+    # this class or chip already carry the class's level: PEER_SOURCES, Oct 6 review); any other
+    # source's expected $/h and switch cost are scaled by it. The public tests (every check, the
+    # bar) read the network as it is.
+    calibration = x.get('calibration')
+    needed = window_checks(x.get('cell'))
     gate = None
     if not enabled(rules):
         gate = 'off'
@@ -596,7 +978,12 @@ def evaluate(state, context, now):
         gate = 'pinned'
     elif context.get('current') != name:
         gate = 'away'
-    elif (x.get('today') or 0) >= daily_limit(rules):
+    elif (x.get('today') or 0) >= daily_limit(rules) or (
+        # Your switch rules' trips count toward maxSwitchesPerDay, never this lane's 3 a day
+        # (todayAll: every excursion start; the same as today without switch rules).
+        finite(rules.get('maxSwitchesPerDay'))
+        and (x.get('todayAll') or 0) >= rules['maxSwitchesPerDay']
+    ):
         gate = 'daily limit'
     elif finite(x.get('lastSwitchAt')) and now - x['lastSwitchAt'] < DWELL_SECONDS:
         gate = 'dwell'
@@ -608,29 +995,32 @@ def evaluate(state, context, now):
         if not isinstance(model, str) or model == name:
             continue
         row = rows.get(model) or {}
-        ratio, low, high = c.get('ratio'), c.get('low'), c.get('high')
-        latest = c.get('latestRatio')
+        ratio = c.get('ratio')
         mult = predicted_ratio(c, network)
-        trial_low = c.get('trialLow')
         lesson = taught.get(model) or {}
         factor = lesson['factor'] if finite(lesson.get('factor')) and lesson['factor'] > 1 else 1.0
-        reading = demand.get(model) or {}
+        k = 1.0 if c.get('source') in PEER_SOURCES else pay_calibration.factor(calibration, model)
+        checks = c.get('checks') or []
         r = {
             'model': model,
-            'usdPerHour': rounded(rate * mult) if rate is not None and finite(mult) else None,
-            'low': rounded(rate * low) if rate is not None and finite(low) else None,
-            'high': rounded(rate * high) if rate is not None and finite(high) else None,
+            'usdPerHour': rounded(rate * mult * k) if rate is not None and finite(mult) else None,
             'ratio': rounded(ratio, 3),
-            'ratioLow': rounded(low, 3),
-            'latestRatio': rounded(latest, 3),
+            'latestRatio': rounded(c.get('latestRatio'), 3),
             'providers': c.get('providers') or 0,
             'source': c.get('source') or 'none',
             'dedicated': c.get('dedicated'),
-            'calibrated': c.get('calibrated'),
-            'trialLow': rounded(trial_low, 3),
-            'demandRatio': rounded(reading.get('ratio'), 2),
+            # What other Macs like this one earn on it now (list price, newest window, however few
+            # of them), for the model-by-model standing; the rule's own tests are above.
+            'peerUsdPerHour': rounded(c.get('peerUsdPerHour')),
+            'peerMacs': c.get('peerMacs'),
+            'checks': len(checks),
+            'needed': c.get('needed') or needed,
+            'ahead': c.get('ahead') or 0,
+            'streak': c.get('streak') or 0,
+            'joining': rounded(c.get('joining'), 3),
             'lessonFactor': rounded(factor, 3) if factor > 1 else None,
-            'trial': False,
+            'calibration': rounded(k, 3),
+            'building': False,
             'eligible': False,
             'why': None,
         }
@@ -647,52 +1037,41 @@ def evaluate(state, context, now):
             why = 'blocked'
         elif model in cooling:
             why = 'cooling down'
+        elif c.get('openRouter') == 'unhealthy':
+            why = WHY_DEGRADED  # serving_health: OpenRouter steers its requests elsewhere now
         elif (
             r['source'] == 'none'
-            or not finite(ratio)
-            or not finite(low)
-            or r['providers'] < MIN_PROVIDERS
-            or c.get('homeUsable') is False  # home's side of the 2 h ratio is too thin
-            or not usable(network)  # no base for home's network rate
+            or not checks
+            or (r['providers'] or 0) < MIN_PEERS
+            or not usable(network)  # no firm base for home's network rate (the cap, the ledger)
         ):
             why = 'no evidence'
-        elif gemma_family(name) and c.get('dedicated') is False:
-            why = 'mixed boxes'
         elif rate is None or rate <= 0:
             why = 'no home rate'
+        elif not finite(mult) or not finite(c.get('joining')):
+            why = 'no evidence'  # home paid $0 with no base to price the move by
         else:
             budget = row.get('loadBudget') or {}
             required = budget.get('requiredGB') if finite(budget.get('requiredGB')) else row.get('memoryGB')
             p = failure_chance(model, required, total, c.get('priorSuccess'))
-            # It fits memory (admission above): an uncalibrated model may pass on its trial bound.
-            trialable = c.get('calibrated') is False and finite(trial_low)
+            joined = ratio * c['joining'] if ratio is not None else None
 
             def judge(f):
-                """(why, trial, predicted, cost, need) with the model's ratios divided by f."""
-                predicted = rate * mult / f
-                cost = switch_cost(model, predicted, rate, p, total, name, dead, p_home)
+                """(why, predicted, cost, need) with the model's average divided by f."""
+                predicted = rate * mult * k / f
+                cost = switch_cost(model, predicted, rate, p, total, name, dead, p_home, tail)
                 need = required_gain(rate, cost)
+                if joined is None or joined / f < RATIO_BAR:
+                    return WHY_UNDER_BAR, predicted, cost, need
+                if predicted - rate < need:
+                    return 'gain too small', predicted, cost, need
+                if not c.get('complete'):
+                    return WHY_INCOMPLETE, predicted, cost, need
+                if not c.get('everyCheck'):
+                    return WHY_NOT_EVERY, predicted, cost, need
+                return None, predicted, cost, need
 
-                def bar(bound):
-                    if bound / f <= MIN_RATIO_LOW:
-                        return 'weak evidence'
-                    if not finite(latest) or latest < FADE_RATIO:
-                        return 'fading'
-                    return 'gain too small' if predicted - rate < need else None
-
-                why, trial = bar(low), False
-                if why == 'weak evidence' and trialable:
-                    why = bar(trial_low)
-                    if why is None:
-                        if model in tried:
-                            why = 'tried this week'
-                        elif not demand_high(reading):
-                            why = 'demand not high enough'
-                        else:
-                            trial = True
-                return why, trial, predicted, cost, need
-
-            why, trial, predicted, cost, need = judge(factor)
+            why, predicted, cost, need = judge(factor)
             if why and factor > 1 and judge(1.0)[0] is None:
                 why = 'paid less before'  # a lesson from its ledger row holds it back
             predictions[model] = predicted
@@ -701,8 +1080,10 @@ def evaluate(state, context, now):
                 needUsdPerHour=rounded(need),
                 costUsd=rounded(cost),
                 pFail=p,
-                trial=trial,
+                building=why in WAITING and r['streak'] > 0,
             )
+            if r['building'] or why is None:
+                r.update(since=c.get('since'), lastCheckAt=c.get('lastCheckAt'))
             if why is None:
                 passing.append((predicted - rate, model))
         r['why'] = why or gate
@@ -720,14 +1101,13 @@ def evaluate(state, context, now):
             {
                 'model': name,
                 'usdPerHour': rounded(rate),
-                'low': rounded(rate),
-                'high': rounded(rate),
                 'ratio': 1.0,
-                'ratioLow': 1.0,
                 'latestRatio': 1.0,
                 'providers': network.get('providers') or 0,
                 'source': network.get('source') or 'none',
                 'dedicated': network.get('dedicated'),
+                'peerUsdPerHour': rounded((x.get('homePeer') or {}).get('usdPerHour')),
+                'peerMacs': (x.get('homePeer') or {}).get('macs'),
                 'eligible': False,
                 'why': 'home',
             }
@@ -739,128 +1119,27 @@ def evaluate(state, context, now):
         'byModel': by_model,
         'passing': passing,
         'predicted': predictions,
+        'needed': needed,
+        'windowMinutes': window_minutes(x.get('cell')),
     }
-
-
-def next_arming(saved, evaluation, now):
-    """Pure: the arming record after this decision. One check per CHECK_SECONDS; a move
-    needs CHECKS_NEEDED consecutive passing checks by the same model."""
-    if not evaluation or evaluation['gate'] in RESET_GATES:
-        return None
-    if not (
-        isinstance(saved, dict)
-        and isinstance(saved.get('model'), str)
-        and finite(saved.get('lastCheckAt'))
-        and 0 <= now - saved['lastCheckAt'] <= STALE_SECONDS
-    ):
-        saved = None
-    if evaluation['gate']:
-        return copy.deepcopy(saved)  # paused: neither advances nor resets
-    if saved and now - saved['lastCheckAt'] < CHECK_SECONDS:
-        return copy.deepcopy(saved)  # between checks
-    passing = evaluation['passing']
-    if saved and saved['model'] in passing:
-        return {
-            **copy.deepcopy(saved),
-            'checks': min(CHECKS_NEEDED, int(saved.get('checks') or 0) + 1),
-            'lastCheckAt': now,
-        }
-    if passing:
-        return {'model': passing[0], 'since': now, 'checks': 1, 'lastCheckAt': now}
-    return None
 
 
 def armed(arming):
-    return bool(arming and (arming.get('checks') or 0) >= CHECKS_NEEDED)
+    return bool(
+        arming
+        and finite(arming.get('needed'))
+        and (arming.get('checks') or 0) >= arming['needed']
+    )
 
 
-def propose(state, now, context):
-    """Pure (manager.manager_excursion): a proposal for an armed, still eligible model."""
-    evaluation = context.get('excursionEvaluation')
-    if evaluation is None:
-        evaluation = evaluate(state, context, now)
-    arming = context.get('arming')
-    if not evaluation or evaluation['gate'] or not armed(arming):
-        return None
-    r = evaluation['byModel'].get(arming['model'])
-    if not r or not r['eligible']:
-        return None
-    x = context['excursions']
-    home = context['home']['model']
-    rate = x['homeUsdPerHour']
-    predicted = (evaluation.get('predicted') or {}).get(r['model'])
-    predicted = predicted if finite(predicted) else rate * r['ratio']
-    cell = x.get('cell')
-    where = ('%s, %s GB' % tuple(cell.split('|'))) if isinstance(cell, str) and '|' in cell else 'this hardware class'
-    if r.get('trial'):
-        reason = (
-            'a trial of a model this Mac has not served lately: public data for Macs like this '
-            'one (%s) shows it paying %.1fx %s (90%% low %.2fx at the trial margin) at %d hourly '
-            'checks, with its demand at %.1fx its usual level for these hours; expected about '
-            '$%.3f/h here vs $%.3f/h at home.'
-            % (
-                where,
-                r['ratio'],
-                home,
-                r['trialLow'],
-                arming['checks'],
-                r['demandRatio'],
-                predicted,
-                rate,
-            )
-        )
-    else:
-        reason = (
-            'public data for Macs like this one (%s) shows it paying %.1fx %s (90%% low %.2fx) '
-            'at %d hourly checks; expected about $%.3f/h here vs $%.3f/h at home.'
-            % (where, r['ratio'], home, r['ratioLow'], arming['checks'], predicted, rate)
-        )
-    network = x.get('homeNetwork') or {}
-    return {
-        'target': r['model'],
-        'reason': reason,
-        'predictedUsdPerHour': round(predicted, 5),
-        'maxMinutes': MAX_MINUTES,
-        'evidence': {
-            'cell': cell,
-            'ratio': r['ratio'],
-            'ratioLow': r['ratioLow'],
-            'latestRatio': r['latestRatio'],
-            'providers': r['providers'],
-            'source': r['source'],
-            'dedicated': r['dedicated'],
-            'homeUsdPerHour': rounded(rate, 5),
-            'homeBasis': x.get('homeBasis'),
-            'homeWallUsdPerHour': rounded(x.get('homeWallUsdPerHour'), 5),
-            'homeNetworkUsdPerHour': rounded(network.get('usdPerHour'), 5),
-            'homeNetworkSpread': rounded(network.get('spread')),
-            'homeNetworkSource': network.get('source'),
-            'homeNetworkDedicated': network.get('dedicated'),
-            'homeNetworkRequests': rounded(network.get('requests'), 1),
-            'memoryGB': x.get('memoryGB'),
-            'costUsd': r.get('costUsd'),
-            'needUsdPerHour': r.get('needUsdPerHour'),
-            'pFail': r.get('pFail'),
-            'checks': arming['checks'],
-            'armedSince': arming.get('since'),
-            'trial': bool(r.get('trial')),
-            'trialLow': r.get('trialLow'),
-            'demandRatio': r.get('demandRatio'),
-            'lessonFactor': r.get('lessonFactor'),
-        },
-    }
-
-
-def end_check(state, excursion, now, context):
-    """Pure (manager.manager_excursion_end): {'code', 'reason'} to go home, else None."""
-    rules = context.get('rules') or {}
-    if not enabled(rules):
-        return {'code': 'off', 'reason': 'excursions were turned off'}
-    if paused(state.get('manager') or {}, now):
-        return {'code': 'paused', 'reason': 'the switch record turned excursions off'}
-    x = context.get('excursions')
+def early_exit(excursion, now, context):
+    """Pure: the early exit on pay, {'code': 'early-exit', 'reason'}, or None: an hour after the
+    ramp, even the 90% upper bound of realized pay per ready hour is below the lower bound of
+    what home would have paid. end_check applies it to every excursion but a switch-rule trip;
+    switch_rules.end_check applies it to that one ('rule-pay')."""
+    x = context.get('excursions') if isinstance(context, dict) else None
     active = x.get('active') if isinstance(x, dict) else None
-    if not isinstance(active, dict) or active.get('model') != excursion.get('target'):
+    if not isinstance(active, dict) or active.get('model') != (excursion or {}).get('target'):
         return None
     started = excursion.get('startedAt')
     elapsed = now - started if finite(started) else 0
@@ -876,22 +1155,96 @@ def end_check(state, excursion, now, context):
     ):
         return {
             'code': 'early-exit',
-            'reason': 'it paid $%.3f/h after warming up; home would likely have paid at least $%.3f/h'
+            'reason': 'it paid $%.3f/h after warming up; the model it left would likely have paid at least $%.3f/h'
             % (realized, low),
         }
-    if elapsed >= DWELL_SECONDS and active.get('network'):
-        latest = active.get('latestRatio')
-        mixed = gemma_family((context.get('home') or {}).get('model')) and (
-            active.get('latestDedicated') is False
-        )
-        if not finite(latest) or mixed:
-            return {'code': 'faded', 'reason': 'public evidence for it is no longer visible'}
-        if latest < FADE_RATIO:
-            return {
-                'code': 'faded',
-                'reason': 'public evidence faded (latest hour %.2fx home)' % latest,
-            }
     return None
+
+
+def end_check(state, excursion, now, context):
+    """Pure (manager.manager_excursion_end): {'code', 'reason'} to go home, else None. A trip
+    your switch rule started ('rule') ends only by its own rules (switch_rules.end_check): not
+    when excursions are turned off or paused (its pay exit is switch_rules.end_check's)."""
+    if (excursion or {}).get('kind') == 'rule':
+        return None
+    rules = context.get('rules') or {}
+    if not enabled(rules):
+        return {'code': 'off', 'reason': 'excursions were turned off'}
+    if paused(state.get('manager') or {}, now):
+        return {'code': 'paused', 'reason': 'the switch record turned excursions off'}
+    x = context.get('excursions')
+    active = x.get('active') if isinstance(x, dict) else None
+    if not isinstance(active, dict) or active.get('model') != excursion.get('target'):
+        return None
+    started = excursion.get('startedAt')
+    elapsed = now - started if finite(started) else 0
+    paid = early_exit(excursion, now, context)
+    if paid:
+        return paid
+    if excursion.get('kind') in OWN_EXITS:
+        return None  # judged by its lane's own exits (starved_excursions; the deleted spike lane's)
+    if not active.get('network'):
+        return None
+    home = (context.get('home') or {}).get('model')
+    fell = collapsed(active.get('window'), excursion.get('target'), home)
+    if fell:
+        return fell  # at once, inside the dwell too
+    if elapsed >= DWELL_SECONDS:
+        return way_back(active.get('window'), home)
+    return None
+
+
+def collapsed(w, target, home):
+    """Pure: {'code': 'collapsed', 'reason'} when, at each of the newest COLLAPSE_CHECKS checks
+    with data for the pair (in a row, ten minutes apart), the model paid under COLLAPSE_RATIO x
+    home's (window_evidence with any number of peers, as the way back reads it), else None. No
+    public data in the window at all (an outage) decides nothing; nor do fewer checks."""
+    w = w if isinstance(w, dict) else {}
+    checks = w.get('checks') or []
+    if not w.get('present') or len(checks) < COLLAPSE_CHECKS:
+        return None
+    newest = checks[-COLLAPSE_CHECKS:]
+    if any(b['at'] - a['at'] != CHECK_SECONDS for a, b in zip(newest, newest[1:])):
+        return None  # a gap between them: not two straight checks
+    if not all(
+        finite(c.get('usdPerHour'))
+        and finite(c.get('homeUsdPerHour'))
+        and min(c.get('macs') or 0, c.get('homeMacs') or 0) >= COLLAPSE_MIN_PEERS
+        and c['usdPerHour'] < COLLAPSE_RATIO * c['homeUsdPerHour']
+        for c in newest
+    ):
+        return None
+    return {
+        'code': 'collapsed',
+        'reason': '%s fell below half of what %s pays (last %d min on Macs like this one)'
+        % (target or 'it', home or 'home', COLLAPSE_CHECKS * CHECK_SECONDS // 60),
+    }
+
+
+def way_back(w, home):
+    """Pure: {'code': 'faded', 'reason'} once home's average over the window is back to at
+    least the model's (window_evidence with any number of peers, on >= RETURN_MIN_SHARE of its
+    checks), or when the window has public data but none for the pair; else None (staying, or
+    too few checks to judge yet: after a gap in the public data the next checks decide). No
+    public data in the window at all (the feed down an hour, the Mac asleep) decides nothing:
+    the early exit on pay and the 24-hour cap still apply."""
+    w = w if isinstance(w, dict) else {}
+    checks = w.get('checks') or []
+    if not checks:
+        if not w.get('present'):
+            return None  # an outage of the public data, not a fade
+        return {'code': 'faded', 'reason': 'public evidence for it is no longer visible'}
+    needed = w.get('needed') if finite(w.get('needed')) else len(checks)
+    if len(checks) < math.ceil(needed * RETURN_MIN_SHARE):
+        return None
+    usd, base = w.get('usdPerHour'), w.get('homeUsdPerHour')
+    if not (finite(usd) and finite(base)) or base * (1 + 1e-9) < usd:
+        return None
+    return {
+        'code': 'faded',
+        'reason': '%s pays as much again (last %d min on Macs like this one: $%.3f/h vs $%.3f/h)'
+        % (home or 'home', len(checks) * CHECK_SECONDS // 60, base, usd),
+    }
 
 
 # --- views --------------------------------------------------------------------
@@ -910,7 +1263,15 @@ def evidence_view(context, evaluation):
         'gate': evaluation['gate'],
         'environment': evaluation['environment'],
         'rows': copy.deepcopy(evaluation['rows']),
-        'trialDemandRatio': TRIAL_DEMAND_RATIO,
+        # The rule's numbers (Oct 6): the window, ten-minute checks, the bar and the peers.
+        'windowMinutes': evaluation.get('windowMinutes'),
+        'checks': evaluation.get('needed'),
+        'checkSeconds': CHECK_SECONDS,
+        'bar': RATIO_BAR,
+        'minPeers': MIN_PEERS,
+        'own': copy.deepcopy(x.get('own') or {}),
+        # R3: rows' $/h are scaled by 'calibration'; here rho, the scored hours and when.
+        'calibration': calibration_summary(x.get('calibration')),
         # Models with a lesson from the ledger, in plain words and as fields for the UI.
         'lessons': [
             {
@@ -933,60 +1294,10 @@ def evidence_view(context, evaluation):
     }
 
 
-def arming_view(arming, evaluation=None):
-    if not arming:
-        return None
-    last = arming.get('lastCheckAt')
-    row = ((evaluation or {}).get('byModel') or {}).get(arming.get('model')) or {}
-    return {
-        'model': arming.get('model'),
-        'since': arming.get('since'),
-        'checks': arming.get('checks') or 0,
-        'needed': CHECKS_NEEDED,
-        'checkSeconds': CHECK_SECONDS,  # checks are hourly
-        'neededSeconds': (CHECKS_NEEDED - 1) * CHECK_SECONDS,  # first check to earliest move
-        'ratio': row.get('ratio'),
-        'lastCheckAt': last,
-        'nextCheckAt': last + CHECK_SECONDS
-        if finite(last) and (arming.get('checks') or 0) < CHECKS_NEEDED
-        else None,
-    }
-
-
-def ledger_view(state, context, now):
-    x = context.get('excursions') if isinstance(context, dict) else None
-    if not isinstance(x, dict):
-        return None
-    summary = x.get('ledger') or {}
-    off = paused(state.get('manager') or {}, now)
-    setting = enabled(context.get('rules'))
-    return {
-        'days': LEDGER_DAYS,
-        'count': summary.get('count') or 0,
-        'gainUsd': rounded(summary.get('gainUsd') or 0.0),
-        'predictedUsd': rounded(summary.get('predictedUsd') or 0.0),
-        'enabled': bool(setting and not off),
-        # 'ledger': the kill switch turned excursions off; 'setting': the user did.
-        'disabledBy': 'ledger' if off else None if setting else 'setting',
-        'disabledReason': off.get('reason')
-        if off
-        else None
-        if setting
-        else 'Turned off in the optimizer settings.',
-        'disabledUntil': off.get('until') if off else None,
-    }
-
-
-def arming_note(arming, clock):
-    """A short status suffix while a model is being watched."""
-    if not arming or armed(arming):
-        return ''
-    return ' Public data favours %s; watching it (check %d of %d, next at %s).' % (
-        arming['model'],
-        arming.get('checks') or 0,
-        CHECKS_NEEDED,
-        clock(arming['lastCheckAt'] + CHECK_SECONDS),
-    )
+def calibration_summary(cal):
+    """The pooled side of the pay calibration (each row carries its own factor)."""
+    v = pay_calibration.view(cal)
+    return {k: v.get(k) for k in ('status', 'rho', 'rhoHours', 'at', 'error') if k in v} if v else None
 
 
 # --- ledger ---------------------------------------------------------------------
@@ -1009,6 +1320,13 @@ class Ledger:
         ('end_reason', 'endReason'),
         ('counterfactual_low', 'homeCounterfactualLow'),  # its 90% interval
         ('counterfactual_high', 'homeCounterfactualHigh'),
+        ('trial', 'trial'),  # a trial excursion (exploration): outside the kill switch
+        ('left_at', 'leftAt'),  # the switch command: realized pay and the ramp count from here
+        ('kind', 'kind'),  # 'spike': started by the demand-spike lane (deleted in 58; old rows)
+        # Median public demand per warm provider (active + queued) / warm while away, for the
+        # model and for home: later pay statistics can be read against load (Andrew, Sep 29).
+        ('pressure', 'pressure'),
+        ('home_pressure', 'homePressure'),
     )
 
     def __init__(self, history):
@@ -1022,9 +1340,19 @@ class Ledger:
                 'PRIMARY KEY(account,device,started_at))'
             )
             have = {r[1] for r in history.db.execute('PRAGMA table_info(manager_excursions)')}
-            for column in ('counterfactual_low', 'counterfactual_high'):
+            for column, kind in (
+                ('counterfactual_low', 'REAL'),
+                ('counterfactual_high', 'REAL'),
+                ('trial', 'INTEGER'),
+                ('left_at', 'REAL'),
+                ('kind', 'TEXT'),
+                ('pressure', 'REAL'),
+                ('home_pressure', 'REAL'),
+            ):
                 if column not in have:
-                    history.db.execute('ALTER TABLE manager_excursions ADD COLUMN %s REAL' % column)
+                    history.db.execute(
+                        'ALTER TABLE manager_excursions ADD COLUMN %s %s' % (column, kind)
+                    )
             history.db.commit()
 
     def add(self, account, device, r):
@@ -1055,6 +1383,27 @@ class Ledger:
                 r['predictedGainUsd'] for r in rows if finite(r['predictedGainUsd'])
             ),
         }
+
+    def pressure(self, model, start, end):
+        """Median public demand per warm provider for a solo `model` in [start, end): (active +
+        queued) / max(warm, 1) from the capacity feed, the latest sample per 30 s; None without
+        samples."""
+        if not isinstance(model, str) or len(members(model)) != 1 or not end > start:
+            return None
+        try:
+            with self.h.lock:
+                rows = self.h.db.execute(
+                    'SELECT at,active,queued,warm FROM opt_network '
+                    'WHERE model=? AND at>=? AND at<? ORDER BY at',
+                    (model, start, end),
+                ).fetchall()
+        except sqlite3.Error:
+            return None
+        found = {}
+        for at, active, queued, warm in rows:
+            if all(finite(v) and v >= 0 for v in (active, queued, warm)):
+                found[int(at // 30)] = (active + queued) / max(warm, 1)
+        return round(statistics.median(found.values()), 4) if found else None
 
     def realized(self, account, device, start, end):
         """Inference credits this Mac earned in [start, end), $ (base rewards excluded)."""
@@ -1095,7 +1444,7 @@ def book(optimizer, ledger, entry, account, device):
             )
         except Exception:
             log.exception('Could not read the network home rate for the excursion ledger')
-    cf = counterfactual(wall, before, during) or {}
+    cf = counterfactual(wall, before, during, quiet=entry.get('kind') == 'starved-home') or {}
     rate = cf.get('usdPerHour')
     # Costs the credits in [start, end) do not show: base periods lost by both switches (base
     # rewards are left out on both sides) and, after a return home, home's ramp.
@@ -1123,6 +1472,11 @@ def book(optimizer, ledger, entry, account, device):
         else None,
         'endCode': entry.get('endCode'),
         'endReason': entry.get('endReason'),
+        'trial': bool(entry.get('trial')),
+        'leftAt': start,
+        'kind': entry.get('kind'),
+        'pressure': ledger.pressure(entry.get('target'), start, end),
+        'homePressure': ledger.pressure(home, start, end),
     }
     ledger.add(account, device, record)
     return record
@@ -1130,96 +1484,49 @@ def book(optimizer, ledger, entry, account, device):
 
 def booked_text(r):
     gain = r.get('gainUsd')
-    return 'Excursion to %s ended (%s): $%.3f/h realized vs $%s/h expected at home%s.' % (
+    return '%s to %s ended (%s): $%.3f/h realized vs $%s/h expected on the model it left%s.' % (
+        KIND_TEXT.get(r.get('kind'), 'Excursion'),
         r['model'],
         r.get('endReason') or r.get('endCode') or 'returned',
         r['realizedUsdPerHour'],
         '%.3f' % r['homeCounterfactualUsdPerHour']
         if finite(r.get('homeCounterfactualUsdPerHour'))
         else '?',
-        ', %s$%.3f against staying home' % ('+' if gain >= 0 else '-', abs(gain))
+        ', %s$%.3f against staying' % ('+' if gain >= 0 else '-', abs(gain))
         if finite(gain)
         else '',
     )
 
 
-def kill(ledger, account, device, m, now):
-    """The kill switch (PLAN 6.6, 6.9): with >= KILL_MIN_COUNT excursions booked over
-    LEDGER_DAYS (since excursions were last turned on), turn excursions off unless the 90%
-    lower bound of their gain is at least zero. They stay off until the user turns them
-    off and on again: excursions must prove they pay."""
-    since = max(now - LEDGER_DAYS * 86400, m.get('excursionLedgerSince') or 0)
-    gains = [r['gainUsd'] for r in ledger.records(account, device, since) if finite(r['gainUsd'])]
-    if len(gains) < KILL_MIN_COUNT:
-        return None
-    mean, low = ledger_bound(gains)
-    if low >= 0:
-        return None
-    total = mean * len(gains)
-    result = (
-        'earned $%.2f less than staying home.' % -total
-        if total < 0
-        else 'earned only $%.2f more than staying home, not clearly enough.' % total
-    )
-    return {
-        'at': now,
-        'count': len(gains),
-        'gainUsd': round(total, 4),
-        'lowUsd': round(low * len(gains), 4),
-        'reason': 'The last %d excursions %s To try again, turn excursions off and back on.'
-        % (len(gains), result),
-    }
-
-
 # --- data (I/O) -------------------------------------------------------------------
 
 
-def demand_readings(store, models, now):
-    """model -> {'ratio', 'hours'}: for each of the last TRIAL_DEMAND_HOURS hours (newest first),
-    the median load (active + queued requests, the latest capacity sample per 30 s, as
-    demand_alerts reads it) over that hour's usual load (demand_alerts.usual_levels, time-of-day
-    scope only); ratio = the lowest hour's (None while any hour lacks a reading). Reads through a
-    read-only snapshot (demand_baselines.read_view): usual_levels scans 30 days."""
-    from demand_alerts import _samples, usual_levels  # the app's one definition of "usual"
-    from demand_baselines import read_view
-
-    span = TRIAL_DEMAND_HOURS * 3600
-    loads = defaultdict(list)
-    with read_view(store) as view:
-        with view.h.lock:
-            for row in view.h.db.execute(
-                _samples(','.join('?' * len(models))) + 'SELECT model,at,load FROM samples',
-                (*models, now - span, now + 1, now),
-            ):
-                loads[row['model']].append((row['at'], row['load']))
-            usual = [
-                usual_levels(view.h.db, models, now - k * 3600) for k in range(TRIAL_DEMAND_HOURS)
-            ]
-    out = {}
-    for model in models:
-        hours = []
-        for k in range(TRIAL_DEMAND_HOURS):
-            end = now - k * 3600
-            seen = [load for at, load in loads[model] if end - 3600 < at <= end]
-            level = usual[k].get(model) or {}
-            base = level.get('baselineLoad') if level.get('baselineScope') == 'daytype_hour' else None
-            load = statistics.median(seen) if len(seen) >= TRIAL_DEMAND_SAMPLES else None
-            hours.append(
-                {
-                    'end': end,
-                    'load': load,
-                    'usualLoad': base,
-                    'samples': len(seen),
-                    'ratio': load / base if finite(load) and finite(base) and base > 0 else None,
-                }
-            )
-        ratios = [h['ratio'] for h in hours]
-        out[model] = {
-            'at': now,
-            'ratio': min(ratios) if all(finite(v) for v in ratios) else None,
-            'hours': hours,
-        }
-    return out
+def excursion_starts(h, account, device, now):
+    """(excursion starts in the last 24 h but your switch rules', every excursion start) from
+    history `h`'s automatic moves (demand_switch_runs): the Manager's lanes share MAX_PER_DAY;
+    maxSwitchesPerDay counts them all (switch_rules, decision 8, Oct 3). The same two numbers
+    without switch rules."""
+    try:
+        with h.lock:
+            rows = h.db.execute(
+                'SELECT payload FROM demand_switch_runs WHERE account=? AND device=? AND at>? AND at<=?',
+                (account, device, now - 86400, now),
+            ).fetchall()
+    except sqlite3.Error:
+        return 0, 0
+    lanes = total = 0
+    for (payload,) in rows:
+        try:
+            run = json.loads(payload)
+            if run.get('kind') != 'excursion':
+                continue
+        except (TypeError, ValueError, AttributeError):
+            continue
+        total += 1
+        proposal = run.get('manager')
+        proposal = proposal.get('proposal') if isinstance(proposal, dict) else None
+        lanes += not (isinstance(proposal, dict) and proposal.get('kind') == 'rule')
+    return lanes, total
 
 
 class ExcursionData:
@@ -1232,12 +1539,10 @@ class ExcursionData:
         self.key = self.value = None
         self.value_at = None
         self.dead = (None, None, {})  # (account/device, at, model -> seconds)
-        self.demand_cache = (None, {})  # (models, 5-minute slot), model -> reading
 
     def invalidate(self):
         with self.lock:
             self.key = self.value = None
-            self.demand_cache = (None, {})
 
     def context(self, settings, live, raw, rows, home, current, now):
         m = settings.get('manager') or {}
@@ -1279,6 +1584,7 @@ class ExcursionData:
         rate, basis = self.home_rate(earned, home, now, history_rates)
         wall = self.wall_rate(account, device, earned, name, basis, now)
         dead = self.dead_seconds(account, device, now)
+        tail = self.first_job_tails(account, device, models + ([name] if name else []), now)
         cell = updated = None
         home_network = {}
         if ne is not None:
@@ -1294,25 +1600,25 @@ class ExcursionData:
                     }
             except Exception:
                 log.exception('Network evidence for the home model failed')
+        # The one rule's checks: the public ten-minute buckets of the window (None: unreadable).
+        series = self.public_checks(cell, now)
+        health = getattr(o, 'serving_health', None)
         candidates = []
+        home_peer = None
         for model in models:
             c = {
                 'model': model,
                 'priorSuccess': ((earned.get(model) or {}).get('seconds') or 0)
                 >= PRIOR_SUCCESS_SECONDS,
+                'openRouter': self.open_router(health, model, now),
             }
-            if ne is not None and name:
-                c.update(self.ratio(ne, model, name, cell, now))
+            if name:
+                c.update(window_evidence(series, model, name, cell, now))
+                thin = peer_reading(series, model, name, cell, now)
+                c.update(peerUsdPerHour=thin['usdPerHour'], peerMacs=thin['macs'])
+                if home_peer is None and thin['homeUsdPerHour'] is not None:
+                    home_peer = {'usdPerHour': thin['homeUsdPerHour'], 'macs': thin['homeMacs']}
             candidates.append(c)
-        # Demand readings only for models a trial could move to (the SQL reads 30 days).
-        trials = [
-            c['model']
-            for c in candidates
-            if c.get('calibrated') is False
-            and finite(c.get('trialLow'))
-            and c['trialLow'] > MIN_RATIO_LOW
-        ]
-        demand = self.demand(trials, now) if trials else {}
         active = None
         if excursion and name:
             saved = excursion.get('evidence') if isinstance(excursion.get('evidence'), dict) else {}
@@ -1335,6 +1641,8 @@ class ExcursionData:
                 ramp_seconds(current, dead),
                 trailing,
                 before,
+                quiet=excursion.get('kind') == 'starved-home',
+                series=series,
             )
         environment = None
         if name and current == name:
@@ -1344,11 +1652,19 @@ class ExcursionData:
                 environment = 'Waiting for current readings.'
         try:
             summary = self.ledger.summary(account, device, now)
-            taught = lessons(self.ledger.records(account, device, now - LESSON_SECONDS), now)
+            taught = lessons(
+                self.ledger.records(account, device, now - LESSON_SECONDS), now, name, dead
+            )
         except sqlite3.Error:
             log.exception('Could not read the excursion ledger')
             summary, taught = {}, {}
         total = (live.get('hardware') or {}).get('memoryTotalGB')
+        calibration = None
+        if name and getattr(o, 'pay_calibration', None) is not None:
+            try:
+                calibration = o.pay_calibration.current(account, device, name, now)
+            except Exception:
+                log.exception('Pay calibration failed; candidates are not scaled')
         return {
             'cell': cell,
             'updatedAt': updated,
@@ -1358,14 +1674,19 @@ class ExcursionData:
             'homeNetwork': home_network,
             'memoryGB': total if finite(total) else None,
             'deadSeconds': dead,
-            'today': self.started_today(account, device, now),
+            'firstJobTailSeconds': tail,
+            # This lane's 3 a day (MAX_PER_DAY) counts its own starts; maxSwitchesPerDay counts
+            # every excursion start, your switch rules' too (todayAll).
+            **dict(zip(('today', 'todayAll'), self.starts_today(account, device, now))),
             'lastSwitchAt': settings.get('lastSwitchAt'),
             'environment': environment,
             'candidates': candidates,
+            'homePeer': home_peer,
+            'own': own_rates(earned, now),
             'active': active,
             'ledger': summary,
             'lessons': taught,
-            'demand': demand,
+            'calibration': calibration,
         }
 
     @staticmethod
@@ -1411,41 +1732,66 @@ class ExcursionData:
         if seconds < HOME_TRAILING_MIN_SECONDS:
             return None
         try:
-            usd = sum(self.ledger.realized(account, device, a, b) for a, b in spans)
+            # Credits are what was paid at the time; the minutes (earned) are on the pay since the
+            # hosted file's pay epoch, so the ledger's earlier part is scaled the same way.
+            e = demand_curves.pay_epoch(now)
+            usd = sum(
+                demand_curves.rebase_usd(
+                    e, name, lambda x, y: self.ledger.realized(account, device, x, y), a, b
+                )
+                for a, b in spans
+            )
         except sqlite3.Error:
             log.exception('Could not read home credits')
             return None
         return max(usd, sum(x['usd'] for x in minutes)) * 3600 / seconds
 
-    @staticmethod
-    def ratio(ne, model, home, cell, now):
+    def public_checks(self, cell, now):
+        """public_checks over the buckets the window can use (network_cells10m, B33's table), or
+        None when they can't be read (no table yet, a database error)."""
+        import network_cells10m
+
+        if not isinstance(cell, str):
+            return None
+        span = (window_checks(cell) + 2) * CHECK_SECONDS
         try:
-            wide = ne.relative(model, home, cell, hours=EVIDENCE_HOURS, now=now, basis=BASIS)
-            latest = ne.relative(model, home, cell, hours=LATEST_HOURS, now=now, basis=BASIS)
-        except Exception:
-            log.exception('Network evidence for %s failed', model)
-            return {}
-        a, b = wide.get('estimate') or {}, wide.get('home_estimate') or {}
-        return {
-            'ratio': wide.get('ratio'),
-            'low': wide.get('low'),
-            'high': wide.get('high'),
-            'source': wide.get('source'),
-            'dedicated': wide.get('dedicated_only'),
-            'providers': min(a.get('providers') or 0, b.get('providers') or 0),
-            'latestRatio': latest.get('ratio'),
-            'latestLow': latest.get('low'),
-            'usdPerHour': a.get('usd_per_h'),  # for predicted_ratio's cap
-            'homeUsable': usable(network_point(b)),
-            'calibrated': a.get('calibrated'),  # own jobs calibrate its $/request
-            'trialLow': wide.get('trial_low'),  # the 90% low at the trial margin (uncalibrated)
-        }
+            data = network_cells10m.rows(self.o.h, now - span, now + 1, max_seconds=None)
+        except (sqlite3.Error, ValueError) as error:
+            log.warning('Could not read the ten-minute network data: %s', error)
+            return None
+        return public_checks(data, cell)
 
     @staticmethod
-    def active(ne, earned, excursion, current, home, cell, now, ramp, trailing, before):
+    def open_router(health, model, now):
+        """OpenRouter's state for `model` (serving_health: 'ok', 'unhealthy', 'unknown'), or None
+        without the reader. 'unknown' never holds a move."""
+        if health is None or not callable(getattr(health, 'state', None)):
+            return None
+        try:
+            return health.state(model, now)
+        except Exception:
+            log.exception('OpenRouter status unavailable for %s', model)
+            return None
+
+    @staticmethod
+    def active(
+        ne,
+        earned,
+        excursion,
+        current,
+        home,
+        cell,
+        now,
+        ramp,
+        trailing,
+        before,
+        quiet=False,
+        series=None,
+    ):
         """Realized pay per ready hour on the target from the switch command + its ramp, with its
         90% upper bound, what home would have paid per ready hour over the same window
-        (counterfactual) and the latest ratio."""
+        (counterfactual) and the window's public pay for the way back ('window':
+        window_evidence with any number of peers; 'network': the ten-minute data was read)."""
         left = excursion.get('leftAt') if finite(excursion.get('leftAt')) else None
         start = (left if left is not None else excursion.get('startedAt', now)) + ramp
         end = now - SETTLEMENT_SECONDS
@@ -1464,21 +1810,13 @@ class ExcursionData:
             'realizedHigh': realized_high(sorted(minutes, key=lambda x: x['at']), realized),
             'realizedSeconds': max(0, wall),
             'readySeconds': ready,
-            'network': ne is not None,
-            'latestRatio': None,
+            'network': series is not None,
+            'window': window_evidence(series, current, home, cell, now, peers=1, strict=False),
             'home': None,
         }
         during = None
         if ne is not None:
             try:
-                latest = ne.relative(
-                    current, home, cell, hours=LATEST_HOURS, now=now, basis=BASIS
-                )
-                out.update(
-                    latestRatio=latest.get('ratio'),
-                    latestSource=latest.get('source'),
-                    latestDedicated=latest.get('dedicated_only'),
-                )
                 if wall >= 600:
                     hours = max(1, math.ceil(wall / 3600))
                     during = network_point(
@@ -1486,26 +1824,8 @@ class ExcursionData:
                     )
             except Exception:
                 log.exception('Network evidence for the active excursion failed')
-                out['network'] = False
-        out['home'] = counterfactual(trailing, before, during)
+        out['home'] = counterfactual(trailing, before, during, quiet)
         return out
-
-    def demand(self, models, now):
-        """model -> demand reading (demand_readings), cached DEMAND_CACHE_SECONDS."""
-        key = (tuple(sorted(models)), int(now // DEMAND_CACHE_SECONDS))
-        with self.lock:
-            if self.demand_cache[0] == key:
-                return copy.deepcopy(self.demand_cache[1])
-        store = getattr(self.o, 'store', None)
-        value = {}
-        if store is not None:
-            try:
-                value = demand_readings(store, list(key[0]), now)
-            except Exception:
-                log.exception('Could not read network demand for trial excursions')
-        with self.lock:
-            self.demand_cache = (key, value)
-        return copy.deepcopy(value)
 
     def dead_seconds(self, account, device, now):
         """model -> this Mac's median seconds from a switch command to the first paid job."""
@@ -1522,12 +1842,31 @@ class ExcursionData:
             self.dead = (key, now, value)
         return dict(value)
 
+    def first_job_tails(self, account, device, models, now):
+        """model -> the first-job tail switch_cost adds for a switch to it now (R6, Oct 2:
+        first_request.tails, this Mac's own waits by demand band, else the defaults); {} (the
+        pooled FIRST_JOB_TAIL_SECONDS) when it can't be read."""
+        try:
+            return first_request.tails(self.o.h, account, device, models, now)
+        except Exception:
+            log.exception('Could not read first-job waits')
+            return {}
+
     def measure_dead(self, account, device, now):
-        """Successful switches ('switching' then 'switched' for the same solo model, not a
-        restart of the model already serving) in DEAD_LOOKBACK_SECONDS; for each, the first
-        paid job on that model from this Mac after the command. An episode with none before
-        the next command counts with its observed time, a lower bound; the open episode
-        counts once it has been paid."""
+        """model -> the median of its dead_samples, for models with DEAD_MIN_SWITCHES of them."""
+        found = self.dead_samples(account, device, now)
+        return {
+            model: statistics.median(values)
+            for model, values in found.items()
+            if len(values) >= DEAD_MIN_SWITCHES
+        }
+
+    def dead_samples(self, account, device, now):
+        """model -> [seconds]: successful switches ('switching' then 'switched' for the same solo
+        model, not a restart of the model already serving) in DEAD_LOOKBACK_SECONDS; for each, the
+        first paid job on that model from this Mac after the command. An episode with none before
+        the next command counts with its observed time, a lower bound; the open episode counts
+        once it has been paid. (Switch rules show how many switches a model's figure rests on.)"""
         h = self.o.h
         with h.lock:
             events = h.db.execute(
@@ -1560,25 +1899,12 @@ class ExcursionData:
                 ).fetchone()
             if row or stop is not None:
                 found.setdefault(model, []).append((row[0] if row else stop) - start)
-        return {
-            model: statistics.median(values)
-            for model, values in found.items()
-            if len(values) >= DEAD_MIN_SWITCHES
-        }
+        return found
 
     def started_today(self, account, device, now):
-        try:
-            with self.o.h.lock:
-                rows = self.o.h.db.execute(
-                    'SELECT payload FROM demand_switch_runs WHERE account=? AND device=? AND at>? AND at<=?',
-                    (account, device, now - 86400, now),
-                ).fetchall()
-        except sqlite3.Error:
-            return 0
-        count = 0
-        for (payload,) in rows:
-            try:
-                count += json.loads(payload).get('kind') == 'excursion'
-            except (TypeError, ValueError, AttributeError):
-                pass
-        return count
+        """This lane's excursion starts in the last 24 h (starts_today)."""
+        return self.starts_today(account, device, now)[0]
+
+    def starts_today(self, account, device, now):
+        """excursion_starts on this optimizer's history."""
+        return excursion_starts(self.o.h, account, device, now)

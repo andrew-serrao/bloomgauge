@@ -4,11 +4,13 @@ import copy
 import http.client
 import io
 import json
+import re
 from pathlib import Path
 import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 import urllib.error
 import urllib.request
 from unittest.mock import Mock, patch
@@ -56,12 +58,18 @@ class SupportTests(unittest.TestCase):
         self.calls = []
         self.source = captured()
         self.capture = Mock(side_effect=lambda remote: copy.deepcopy(self.source))
+        self.shadow_field = None  # what the shadow loop's report_field() gives (G11)
+        self.update_field = None  # what NativeUpdateState.report_field() gives (beta 51)
+        self.timing_field = None  # what NativeUpdateState.timing_field() gives (beta 57)
         self.reporter = reports.SupportReports(
             None,
             transport=self.transport,
             now=lambda: self.now,
             monotonic=lambda: self.clock,
             capture=self.capture,
+            shadow=lambda: copy.deepcopy(self.shadow_field),
+            updates=lambda: copy.deepcopy(self.update_field),
+            update_timing=lambda: copy.deepcopy(self.timing_field),
         )
 
     def transport(self, url, body, headers, timeout):
@@ -130,6 +138,12 @@ class SupportTests(unittest.TestCase):
                 'failureCode',
                 'recoveryCode',
                 'sources',
+                'warmupStatus',
+                'pendingModel',
+                'requestedModel',
+                'identityVerified',
+                'autopilotPhase',
+                'advertisedCount',
             },
         )
         self.assertEqual(
@@ -151,6 +165,91 @@ class SupportTests(unittest.TestCase):
             self.assertNotIn(secret, encoded)
         self.assertEqual(report['contact'], '')
         self.assertEqual(report['description'], '')
+
+    def readiness(self, optimizer=None, provider=None):
+        self.source['optimizer'] = {**self.source['optimizer'], **(optimizer or {})}
+        self.source['provider'] = {**self.source['provider'], **(provider or {})}
+        self.reporter.previews.clear()  # many previews in one test; the limit has its own
+        diag = self.preview()['report']['diagnostics']
+        return {key: diag[key] for key in reports.READINESS_KEYS}
+
+    def test_readiness_codes_map_onto_the_sites_exact_sets(self):
+        """B57 (Oct 8): six codes the site accepts exactly (BK Release); anything else maps to
+        null, or 'unknown' for the Autopilot phase, so a report is never rejected."""
+        for status in ('ready', 'waiting', 'warming', 'cold', 'failed'):
+            with self.subTest(status=status):
+                value = self.readiness({'warmupStatus': status, 'warmupCurrentSession': True})
+                self.assertEqual(value['warmupStatus'], status)
+                # A result for another provider session says nothing about this one.
+                value = self.readiness({'warmupStatus': status, 'warmupCurrentSession': False})
+                self.assertIsNone(value['warmupStatus'])
+        for status in ('unknown', 'optimizing', 'paused', '', None, 3, ['ready']):
+            with self.subTest(status=status):
+                value = self.readiness({'warmupStatus': status, 'warmupCurrentSession': True})
+                self.assertIsNone(value['warmupStatus'])
+        for pending, requested, expected in (
+            (True, {'alias': 'model-1', 'family': 'Gemma'}, (True, True)),
+            ({'model': SENSITIVE}, None, (False, False)),  # build_report sends a bool
+            (None, None, (False, False)),
+            (True, SENSITIVE, (True, True)),
+            ('yes', 0, (False, False)),
+        ):
+            with self.subTest(pending=pending, requested=requested):
+                value = self.readiness({'pendingCommand': pending, 'requestedModel': requested})
+                self.assertEqual((value['pendingModel'], value['requestedModel']), expected)
+        for identity, session, expected in (
+            (True, True, True),
+            (True, False, False),
+            (False, True, False),
+            (None, True, None),
+            (True, None, None),
+            ('true', True, None),
+        ):
+            with self.subTest(identity=identity, session=session):
+                value = self.readiness(
+                    {'identityVerified': identity, 'identityCurrentSession': session}
+                )
+                self.assertIs(value['identityVerified'], expected)
+        for phase in reports.AUTOPILOT_PHASES:
+            with self.subTest(phase=phase):
+                self.assertEqual(self.readiness({'autopilotPhase': phase})['autopilotPhase'], phase)
+        for phase, expected in (('waiting_inventory', 'unknown'), ('lease', 'unknown'), ('', 'unknown'), (None, None), (1, None)):
+            with self.subTest(phase=phase):
+                self.assertEqual(
+                    self.readiness({'autopilotPhase': phase})['autopilotPhase'], expected
+                )
+        for count, expected in ((None, '0'), (0, '0'), (1, '1'), (2, '2'), (3, '3+'), (40, '3+'), (-1, '0'), (1.0, '0'), (True, '0')):
+            with self.subTest(count=count):
+                value = self.readiness(provider={'selectedModelCount': count})
+                self.assertEqual(value['advertisedCount'], expected)
+        # Never a model name, whatever the capture holds.
+        self.readiness({'requestedModel': SENSITIVE, 'autopilotPhase': SENSITIVE, 'warmupStatus': SENSITIVE})
+        self.reporter.previews.clear()
+        self.assertNotIn(SENSITIVE, json.dumps(self.preview()['report']))
+
+    def test_readiness_codes_without_a_capture_are_the_unknown_values(self):
+        self.capture.side_effect = RuntimeError(SENSITIVE)
+        diag = self.preview()['report']['diagnostics']
+        self.assertEqual(
+            {key: diag[key] for key in reports.READINESS_KEYS},
+            {
+                'warmupStatus': None,
+                'pendingModel': False,
+                'requestedModel': False,
+                'identityVerified': None,
+                'autopilotPhase': None,
+                'advertisedCount': '0',
+            },
+        )
+
+    def test_readiness_codes_are_always_sent_never_dropped_for_an_older_site(self):
+        # The site accepts them (live Oct 8): the 400 fallback drops only OPTIONAL fields.
+        self.assertFalse(set(reports.READINESS_KEYS) & set(reports.OPTIONAL))
+        preview = self.preview()
+        entry = self.reporter.previews[preview['report']['id']]
+        legacy = json.loads(entry['legacyBody'])
+        for key in reports.READINESS_KEYS:
+            self.assertIn(key, legacy['diagnostics'])
 
     def test_malformed_diagnostic_fields_cannot_escape_projection(self):
         self.source = {
@@ -273,6 +372,516 @@ class SupportTests(unittest.TestCase):
         entry = self.reporter.previews[preview['report']['id']]
         self.assertEqual(json.loads(entry['body']), legacy)
         self.assertIsNone(entry['legacyBody'])
+
+    @staticmethod
+    def shadow():
+        """The Guardian shadow loop's counts (G11), as guardian_shadow.report_field makes them."""
+        return {
+            'v': 'g11.1',
+            'on': True,
+            'days': 3,
+            'steps': 17280,
+            'agree': 4,
+            'timing': 1,
+            'shadowOnly': 2,
+            'liveOnly': 1,
+            'different': 0,
+            'excluded': 5,
+            'top': [['health.dark', 2], ['gate.outage', 1]],
+            'p99ms': 12,
+            'autoOff': False,
+        }
+
+    def test_shadow_counts_ride_along_and_an_older_site_gets_the_report_without_them(self):
+        """G11's counts (private builds; Andrew, Sep 29) go only inside a report being sent. A
+        site whose exact schema predates them answers 400: the same report goes once more
+        without that one field, keeping optimizerStrategy, which the site already accepts."""
+        self.source['optimizer']['strategy'] = 'manager'
+        self.shadow_field = self.shadow()
+        preview = self.preview()
+        diagnostics = preview['report']['diagnostics']
+        self.assertEqual(diagnostics['guardianShadow'], self.shadow())
+        replies = [(400, None), (200, None)]
+
+        def older_site(url, body, headers, timeout):
+            self.calls.append((url, body, headers, timeout))
+            status, _ = replies.pop(0)
+            report = json.loads(body)
+            return status, ({'status': 'sent', 'reportId': report['id']} if status == 200 else None)
+
+        self.reporter.transport = older_site
+        self.assertEqual(self.reporter.send(self.consent(preview))['status'], 'sent')
+        full, legacy = (json.loads(call[1]) for call in self.calls)
+        self.assertEqual(full, preview['report'])
+        self.assertNotIn('guardianShadow', legacy['diagnostics'])
+        self.assertEqual(legacy['diagnostics']['optimizerStrategy'], 'manager')
+        full['diagnostics'].pop('guardianShadow')
+        self.assertEqual(legacy, full)
+        self.assertEqual(self.calls[0][2], self.calls[1][2])  # one report: same id and secret
+
+    def test_shadow_counts_of_any_other_shape_are_left_out(self):
+        self.assertEqual(reports.shadow_field(self.shadow()), self.shadow())
+        for change in (
+            {'model': 'gemma-4-26b'},
+            {'top': [['/Users/private', 1]]},
+            {'top': [['Provider-1F2E', 1]]},
+            {'top': [['health.dark', 1], ['health.dark', 2]]},
+            {'top': [['health.' + c, 1] for c in 'abcdef']},
+            {'top': [['health.dark', 0]]},
+            {'days': 31},
+            {'steps': -1},
+            {'steps': 1.5},
+            {'agree': True},
+            {'liveOnly': 1_000_001},
+            {'p99ms': 60001},
+            {'v': 'g12.1'},
+            {'on': 1},
+        ):
+            with self.subTest(change=change):
+                self.reporter.previews.clear()  # at most MAX_PREVIEWS open at once
+                self.shadow_field = {**self.shadow(), **change}
+                self.assertIsNone(reports.shadow_field(self.shadow_field))
+                self.assertNotIn('guardianShadow', self.preview()['report']['diagnostics'])
+        self.shadow_field = SENSITIVE
+        self.assertNotIn(SENSITIVE, json.dumps(self.preview()))
+
+    def test_no_shadow_counts_while_reports_cannot_be_sent(self):
+        off = reports.SupportReports(
+            None, network_enabled=False, capture=self.capture, shadow=self.shadow
+        )
+        self.assertNotIn('guardianShadow', off.preview(INPUT)['report']['diagnostics'])
+        self.assertNotIn('guardianShadow', self.preview()['report']['diagnostics'])
+
+    def test_shadow_counts_only_in_a_report_reviewed_on_the_mac(self):
+        """Review S5: G11's counts are built for the problem report alone. A report started on
+        the phone leaves them out (its review sheet shows on the phone), and a count that found
+        its way into the diagnostics capture is never forwarded; a loop that fails adds none."""
+        self.shadow_field = self.shadow()
+        self.assertIn('guardianShadow', self.preview()['report']['diagnostics'])
+        self.assertNotIn('guardianShadow', self.preview(remote=True)['report']['diagnostics'])
+        self.shadow_field = None
+        self.source['guardianShadow'] = self.shadow()
+        self.assertNotIn('guardianShadow', self.preview()['report']['diagnostics'])
+
+        def broken():
+            raise RuntimeError('the shadow loop failed')
+
+        self.reporter.shadow = broken
+        self.assertNotIn('guardianShadow', self.preview()['report']['diagnostics'])
+
+    def test_the_default_source_is_the_collectors_shadow_loop(self):
+        self.assertIsNone(reports.shadow_report(None))
+        self.assertIsNone(reports.shadow_report(SimpleNamespace(guardian_shadow=None)))
+        loop = SimpleNamespace(report_field=self.shadow)
+        collector = SimpleNamespace(guardian_shadow=loop)
+        self.assertEqual(reports.shadow_report(collector), self.shadow())
+        loop.report_field = lambda: {**self.shadow(), 'model': 'gemma-4-26b'}
+        self.assertIsNone(reports.shadow_report(collector))
+        loop.report_field = lambda: 1 / 0
+        self.assertIsNone(reports.shadow_report(collector))
+
+    ACTION = {**INPUT, 'category': 'action', 'context': 'models'}
+
+    def test_action_reason_rides_only_on_an_action_report(self):
+        """Oct 1: an action report says why its request failed (diagnostics.actionReason, the
+        site's list). The site rejects the whole report for the key on any other category, so
+        it is refused here, and a report that wasn't asked for one never has it."""
+        for reason in sorted(reports.ACTION_REASONS):
+            with self.subTest(reason=reason):
+                self.reporter.previews.clear()
+                diag = self.preview({**self.ACTION, 'actionReason': reason})['report'][
+                    'diagnostics'
+                ]
+                self.assertEqual(diag['actionReason'], reason)
+        # An automatic report may carry one too (its limit is checked as before).
+        self.reporter.previews.clear()
+        with patch.object(self.reporter, '_auto_allowed', return_value=True):
+            automatic = self.preview({**self.ACTION, 'actionReason': 'timeout', 'automatic': True})
+        self.assertEqual(automatic['report']['diagnostics']['actionReason'], 'timeout')
+        for category in sorted(reports.CATEGORIES):
+            with self.subTest(category=category):
+                self.reporter.previews.clear()
+                data = {**INPUT, 'category': category, 'context': 'models'}
+                self.assertNotIn('actionReason', self.preview(data)['report']['diagnostics'])
+                if category != 'action':
+                    with self.assertRaises(ValueError):
+                        self.preview({**data, 'actionReason': 'timeout'})
+        for bad in ('bogus', '', None, 1, ['timeout'], 'TIMEOUT'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.preview({**self.ACTION, 'actionReason': bad})
+        # The diagnostics capture can't add one either.
+        self.reporter.previews.clear()
+        self.source['actionReason'] = 'timeout'
+        self.source['optimizer']['actionReason'] = 'timeout'
+        self.assertNotIn('actionReason', self.preview(self.ACTION)['report']['diagnostics'])
+
+    def test_action_reason_survives_a_failed_capture(self):
+        self.capture.side_effect = RuntimeError(SENSITIVE)
+        diag = self.preview({**self.ACTION, 'actionReason': 'server-error'})['report']
+        diag = diag['diagnostics']
+        self.assertFalse(diag['available'])
+        self.assertEqual(diag['actionReason'], 'server-error')
+
+    def older_site(self, replies):
+        def transport(url, body, headers, timeout):
+            self.calls.append((url, body, headers, timeout))
+            status = replies.pop(0)
+            report = json.loads(body)
+            return status, ({'status': 'sent', 'reportId': report['id']} if status == 200 else None)
+
+        return transport
+
+    def test_a_site_without_action_reason_gets_the_report_without_it(self):
+        self.source['optimizer']['strategy'] = 'manager'
+        preview = self.preview({**self.ACTION, 'actionReason': 'timeout'})
+        self.reporter.transport = self.older_site([400, 200])
+        self.assertEqual(self.reporter.send(self.consent(preview))['status'], 'sent')
+        full, legacy = (json.loads(call[1]) for call in self.calls)
+        self.assertEqual(full, preview['report'])
+        self.assertNotIn('actionReason', legacy['diagnostics'])
+        self.assertEqual(legacy['diagnostics']['optimizerStrategy'], 'manager')
+        full['diagnostics'].pop('actionReason')
+        self.assertEqual(legacy, full)
+
+    def test_with_shadow_counts_the_fallback_keeps_the_action_reason(self):
+        """The site lists actionReason but not guardianShadow yet: a 400 for both drops the
+        shadow loop's counts and keeps the reason."""
+        self.source['optimizer']['strategy'] = 'manager'
+        self.shadow_field = self.shadow()
+        preview = self.preview({**self.ACTION, 'actionReason': 'incomplete'})
+        self.reporter.transport = self.older_site([400, 200])
+        self.assertEqual(self.reporter.send(self.consent(preview))['status'], 'sent')
+        legacy = json.loads(self.calls[1][1])
+        self.assertNotIn('guardianShadow', legacy['diagnostics'])
+        self.assertEqual(legacy['diagnostics']['actionReason'], 'incomplete')
+        self.assertEqual(legacy['diagnostics']['optimizerStrategy'], 'manager')
+
+    @staticmethod
+    def update():
+        """The app's update state, as update_guard.NativeUpdateState.report_field makes it."""
+        return {
+            'status': 'ready-to-install',
+            'automatic': True,
+            'waitingHours': 31,
+            'lastRefusal': 'model-switch',
+            'refusals': 12,
+            'location': 'applications',
+        }
+
+    def test_update_state_rides_along_on_both_surfaces(self):
+        """Beta 51: a report says why an update hasn't installed. Codes, a switch and two
+        bounded counts; the phone's report is about the same Mac, so it has them too."""
+        self.update_field = self.update()
+        for remote in (False, True):
+            with self.subTest(remote=remote):
+                diagnostics = self.preview(remote=remote)['report']['diagnostics']
+                self.assertEqual(diagnostics['updateState'], self.update())
+        self.update_field = {**self.update(), 'waitingHours': None, 'lastRefusal': 'none'}
+        self.assertEqual(
+            self.preview()['report']['diagnostics']['updateState'], self.update_field
+        )
+        # None (an app without updates, or one that hasn't told the collector): no key.
+        self.update_field = None
+        self.assertNotIn('updateState', self.preview()['report']['diagnostics'])
+
+    def test_update_state_of_any_other_shape_is_left_out(self):
+        self.assertEqual(reports.update_field(self.update()), self.update())
+        for change in (
+            {'version': '1.36.69'},
+            {'status': 'downloading'},
+            {'automatic': 'yes'},
+            {'waitingHours': -1},
+            {'waitingHours': 1.5},
+            {'waitingHours': 10_000},
+            {'waitingHours': True},
+            {'lastRefusal': None},
+            {'lastRefusal': 'BloomGauge is switching models'},
+            {'refusals': -1},
+            {'refusals': 100_001},
+            {'location': '/Volumes/BloomGauge'},
+        ):
+            with self.subTest(change=change):
+                self.reporter.previews.clear()
+                self.update_field = {**self.update(), **change}
+                self.assertIsNone(reports.update_field(self.update_field))
+                self.assertNotIn('updateState', self.preview()['report']['diagnostics'])
+        missing = self.update()
+        del missing['location']
+        self.assertIsNone(reports.update_field(missing))
+        self.update_field = SENSITIVE
+        self.assertNotIn(SENSITIVE, json.dumps(self.preview()))
+
+        def broken():
+            raise RuntimeError(SENSITIVE)
+
+        self.reporter.updates = broken
+        self.assertNotIn('updateState', self.preview()['report']['diagnostics'])
+
+    def test_the_default_update_source_is_the_collectors_copy_of_the_apps_state(self):
+        from update_guard import NativeUpdateState
+
+        self.assertIsNone(reports.update_report(None))
+        state = NativeUpdateState(lambda: 1_790_000_000)
+        collector = SimpleNamespace(update_state=state)
+        self.assertIsNone(reports.update_report(collector))
+        state.receive(
+            {
+                'action': 'state',
+                'status': 'blocked',
+                'automatic': False,
+                'waitingSince': 1_790_000_000 - 50 * 3600,
+                'lastRefusal': 'installer-silent',
+                'refusals': 3,
+                'location': 'disk-image',
+                'lastCheck': None,
+                'blockingRule': None,
+            }
+        )
+        self.assertEqual(
+            reports.update_report(collector),
+            {
+                'status': 'blocked',
+                'automatic': False,
+                'waitingHours': 50,
+                'lastRefusal': 'installer-silent',
+                'refusals': 3,
+                'location': 'disk-image',
+            },
+        )
+        state.report_field = lambda now=None: 1 / 0
+        self.assertIsNone(reports.update_report(collector))
+
+    def test_a_site_without_update_state_gets_the_report_without_only_that(self):
+        """The site's exact schema doesn't list updateState yet: a 400 drops it alone and keeps
+        the fields the site knows (guardianShadow, actionReason, optimizerStrategy)."""
+        self.source['optimizer']['strategy'] = 'manager'
+        self.shadow_field = self.shadow()
+        self.update_field = self.update()
+        preview = self.preview({**self.ACTION, 'actionReason': 'timeout'})
+        self.reporter.transport = self.older_site([400, 200])
+        self.assertEqual(self.reporter.send(self.consent(preview))['status'], 'sent')
+        full, legacy = (json.loads(call[1]) for call in self.calls)
+        self.assertEqual(full, preview['report'])
+        self.assertNotIn('updateState', legacy['diagnostics'])
+        full['diagnostics'].pop('updateState')
+        self.assertEqual(legacy, full)
+        self.assertEqual(legacy['diagnostics']['guardianShadow'], self.shadow())
+        self.assertEqual(legacy['diagnostics']['actionReason'], 'timeout')
+        self.assertEqual(self.calls[0][2], self.calls[1][2])
+
+    SURVEY = [
+        {'key': 'PSTR', 'type': 'flt', 'value': 0.0},
+        {'key': 'PDTR', 'type': 'flt', 'value': 0.0},
+        {'key': 'PD0R', 'type': 'ui32', 'value': 12.0},
+        {'key': 'PZD1', 'type': 'ioft', 'value': None},
+    ]
+
+    def test_power_survey_rides_along_only_when_the_helper_sent_one(self):
+        """Beta 53: a Mac with no power reading says which candidate power keys it has (key,
+        SMC type, value), so the next report names the right one. Both surfaces: the phone's
+        report is about the same Mac. A Mac that reads power sends no key at all."""
+        self.source['hardware']['powerSurvey'] = copy.deepcopy(self.SURVEY)
+        for remote in (False, True):
+            with self.subTest(remote=remote):
+                diagnostics = self.preview(remote=remote)['report']['diagnostics']
+                self.assertEqual(diagnostics['powerSurvey'], self.SURVEY)
+        self.source['hardware']['powerSurvey'] = []  # no key exists at all: that is news too
+        self.assertEqual(self.preview()['report']['diagnostics']['powerSurvey'], [])
+        del self.source['hardware']['powerSurvey']
+        self.assertNotIn('powerSurvey', self.preview()['report']['diagnostics'])
+
+    def test_power_survey_of_any_other_shape_is_trimmed_to_known_keys_types_and_numbers(self):
+        junk = [
+            {'key': 'PSTR', 'type': 'flt', 'value': 1e9},
+            {'key': 'PD0R', 'type': SENSITIVE, 'value': SENSITIVE},
+            {'key': SENSITIVE, 'type': 'flt', 'value': 5.0},
+            {'key': 'TC0P', 'type': 'flt', 'value': 40.0},
+            {'key': 'PDTR', 'type': 'flt'},
+            {'key': 'PMVR', 'type': 'flt', 'value': 3.0, 'extra': SENSITIVE},
+            {'key': 'PPBR', 'type': 'sp78', 'value': -2.5},
+            {'key': 'PPBR', 'type': 'sp78', 'value': 9.0},  # a key once
+            SENSITIVE,
+            None,
+        ]
+        self.source['hardware']['powerSurvey'] = junk
+        survey = self.preview()['report']['diagnostics']['powerSurvey']
+        self.assertEqual(
+            survey,
+            [
+                {'key': 'PSTR', 'type': 'flt', 'value': None},
+                {'key': 'PD0R', 'type': 'other', 'value': None},
+                {'key': 'PDTR', 'type': 'flt', 'value': None},
+                {'key': 'PMVR', 'type': 'flt', 'value': 3.0},
+                {'key': 'PPBR', 'type': 'sp78', 'value': -2.5},
+            ],
+        )
+        self.assertNotIn(SENSITIVE, json.dumps(survey))
+        for bad in (SENSITIVE, {'PSTR': 1}, 7, True, None):
+            with self.subTest(bad=bad):
+                self.source['hardware']['powerSurvey'] = bad
+                self.assertNotIn('powerSurvey', self.preview()['report']['diagnostics'])
+        too_many = [{'key': 'PSTR', 'type': 'flt', 'value': 1.0}] * 200
+        self.assertEqual(len(reports.diagnostics.power_survey(too_many)), 1)
+
+    def test_a_full_survey_stays_well_inside_the_report_size_limit(self):
+        self.source['hardware']['powerSurvey'] = [
+            {'key': key, 'type': 'ui32', 'value': -123456.789}
+            for key in reports.diagnostics.POWER_SURVEY_KEYS
+        ]
+        self.shadow_field = self.shadow()
+        self.update_field = self.update()
+        preview = self.preview()
+        self.assertEqual(
+            len(preview['report']['diagnostics']['powerSurvey']),
+            len(reports.diagnostics.POWER_SURVEY_KEYS),
+        )
+        body = self.reporter.previews[preview['report']['id']]['body']
+        self.assertLess(len(body), reports.MAX_BYTES - 4096)
+
+    def test_a_site_without_power_survey_gets_the_report_without_only_that(self):
+        """The site's exact schema doesn't list powerSurvey yet: a 400 drops it alone (it is the
+        newest field) and keeps the update state and shadow counts the site knows."""
+        self.source['hardware']['powerSurvey'] = copy.deepcopy(self.SURVEY)
+        self.shadow_field = self.shadow()
+        self.update_field = self.update()
+        preview = self.preview()
+        self.reporter.transport = self.older_site([400, 200])
+        self.assertEqual(self.reporter.send(self.consent(preview))['status'], 'sent')
+        full, legacy = (json.loads(call[1]) for call in self.calls)
+        self.assertEqual(full, preview['report'])
+        self.assertNotIn('powerSurvey', legacy['diagnostics'])
+        full['diagnostics'].pop('powerSurvey')
+        self.assertEqual(legacy, full)
+        self.assertEqual(legacy['diagnostics']['updateState'], self.update())
+        self.assertEqual(legacy['diagnostics']['guardianShadow'], self.shadow())
+
+    def test_update_timing_rides_along_in_its_own_field(self):
+        """Beta 57: when the app last checked and which of its rules holds a waiting update, in
+        updateTiming, so updateState keeps the exact shape the site checks."""
+        self.update_field = self.update()
+        self.timing_field = {'hoursSinceCheck': 34, 'blockingRule': 'idle'}
+        for remote in (False, True):
+            with self.subTest(remote=remote):
+                self.reporter.previews.clear()
+                diagnostics = self.preview(remote=remote)['report']['diagnostics']
+                self.assertEqual(diagnostics['updateTiming'], {'hoursSinceCheck': 34, 'blockingRule': 'idle'})
+                self.assertEqual(diagnostics['updateState'], self.update())
+        self.assertEqual(reports.timing_field({'hoursSinceCheck': None, 'blockingRule': 'none'}), {'hoursSinceCheck': None, 'blockingRule': 'none'})
+        for bad in (
+            None,
+            {'hoursSinceCheck': 1},
+            {'hoursSinceCheck': -1, 'blockingRule': 'idle'},
+            {'hoursSinceCheck': 1.5, 'blockingRule': 'idle'},
+            {'hoursSinceCheck': True, 'blockingRule': 'idle'},
+            {'hoursSinceCheck': 10_000, 'blockingRule': 'idle'},
+            {'hoursSinceCheck': 1, 'blockingRule': 'the cache dialog at /Users/x'},
+            {'hoursSinceCheck': 1, 'blockingRule': None},
+            {'hoursSinceCheck': 1, 'blockingRule': 'idle', 'version': '1.36.80'},
+            SENSITIVE,
+        ):
+            with self.subTest(bad=bad):
+                self.reporter.previews.clear()
+                self.timing_field = bad
+                self.assertIsNone(reports.timing_field(bad))
+                preview = self.preview()
+                self.assertNotIn('updateTiming', preview['report']['diagnostics'])
+                self.assertNotIn(SENSITIVE, json.dumps(preview))
+
+        def broken():
+            raise RuntimeError(SENSITIVE)
+
+        self.reporter.update_timing = broken
+        self.reporter.previews.clear()
+        self.assertNotIn('updateTiming', self.preview()['report']['diagnostics'])
+
+    def test_the_default_timing_source_is_the_collectors_copy(self):
+        from update_guard import NativeUpdateState
+
+        self.assertIsNone(reports.update_timing_report(None))
+        state = NativeUpdateState(lambda: 1_790_000_000)
+        collector = SimpleNamespace(update_state=state)
+        self.assertIsNone(reports.update_timing_report(collector))
+        state.receive(
+            {
+                'action': 'state',
+                'status': 'ready-to-install',
+                'automatic': True,
+                'waitingSince': 1_790_000_000 - 34 * 3600,
+                'lastRefusal': None,
+                'refusals': 0,
+                'location': 'applications',
+                'lastCheck': 1_790_000_000 - 34 * 3600 - 60,
+                'blockingRule': 'idle',
+            }
+        )
+        self.assertEqual(reports.update_timing_report(collector), {'hoursSinceCheck': 34, 'blockingRule': 'idle'})
+        self.assertEqual(reports.update_report(collector)['waitingHours'], 34)
+        state.timing_field = lambda now=None: 1 / 0
+        self.assertIsNone(reports.update_timing_report(collector))
+
+    def test_a_site_without_update_timing_gets_the_report_without_only_that(self):
+        """The site's exact schema doesn't list updateTiming yet: a 400 drops it alone (the
+        newest field) and keeps powerSurvey, updateState and the shadow counts it knows."""
+        self.source['hardware']['powerSurvey'] = copy.deepcopy(self.SURVEY)
+        self.shadow_field = self.shadow()
+        self.update_field = self.update()
+        self.timing_field = {'hoursSinceCheck': 2, 'blockingRule': 'none'}
+        preview = self.preview()
+        self.reporter.transport = self.older_site([400, 200])
+        self.assertEqual(self.reporter.send(self.consent(preview))['status'], 'sent')
+        full, legacy = (json.loads(call[1]) for call in self.calls)
+        self.assertEqual(full, preview['report'])
+        self.assertNotIn('updateTiming', legacy['diagnostics'])
+        full['diagnostics'].pop('updateTiming')
+        self.assertEqual(legacy, full)
+        self.assertIn('powerSurvey', legacy['diagnostics'])
+        self.assertEqual(legacy['diagnostics']['updateState'], self.update())
+        self.assertEqual(reports.OPTIONAL[0], 'updateTiming')
+
+    def test_update_codes_match_the_app(self):
+        """Updates.swift's refusal codes and locations, and the page's statuses, are the
+        collector's lists."""
+        import update_guard
+
+        root = Path(__file__).resolve().parent
+        swift = (root / 'Updates.swift').read_text()
+        codes = swift.split('let bloomQuietRefusalCodes: Set<String> = [', 1)[1].split(']', 1)[0]
+        self.assertEqual(set(re.findall(r'"([a-z-]+)"', codes)), update_guard.REFUSALS)
+        cases = swift.split('enum BloomAppLocation: String {', 1)[1].split('}', 1)[0]
+        raw = set()
+        for item in cases.split('case', 1)[1].split(','):
+            name = re.fullmatch(r'(\w+)(?:\s*=\s*"([a-z-]+)")?', item.strip())
+            raw.add(name.group(2) or name.group(1))
+        self.assertEqual(raw, update_guard.LOCATIONS)
+        page = (root.parent / 'lib' / 'update-status.ts').read_text()
+        block = page.split('status:', 1)[1].split(';', 1)[0]
+        self.assertEqual(set(re.findall(r"'([a-z-]+)'", block)), update_guard.UPDATE_STATUSES)
+        # The report preview's own lists (lib/support-report.ts).
+        report = (root.parent / 'lib' / 'support-report.ts').read_text()
+        for name, expected in (
+            ('updateRefusals', update_guard.REFUSALS),
+            ('appLocations', update_guard.LOCATIONS),
+            ('updateStatuses', update_guard.UPDATE_STATUSES),
+            ('blockingRules', update_guard.BLOCKING_RULES),
+        ):
+            listed = report.split('const %s = [' % name, 1)[1].split(']', 1)[0]
+            self.assertEqual(set(re.findall(r"'([a-z-]+)'", listed)), expected, name)
+
+    def test_readiness_codes_match_the_page(self):
+        report = (Path(__file__).resolve().parent.parent / 'lib' / 'support-report.ts').read_text()
+        for name, expected in (
+            ('warmupStatuses', reports.WARMUP_STATUSES),
+            ('autopilotPhases', reports.AUTOPILOT_PHASES),
+            ('advertisedCounts', ('0', '1', '2', '3+')),
+            ('readinessKeys', reports.READINESS_KEYS),
+        ):
+            listed = report.split('export const %s = [' % name, 1)[1].split(']', 1)[0]
+            self.assertEqual(re.findall(r"'([a-zA-Z0-9+-]+)'", listed), list(expected), name)
+
+    def test_action_reasons_match_the_page(self):
+        page = (Path(__file__).resolve().parent.parent / 'lib' / 'support-issues.ts').read_text()
+        block = page.split('export const actionReasons = [', 1)[1].split(']', 1)[0]
+        self.assertEqual(set(re.findall(r"'([a-z-]+)'", block)), reports.ACTION_REASONS)
 
     def test_other_refusals_are_not_resent(self):
         preview = self.preview()
@@ -692,6 +1301,26 @@ class SupportHTTPTests(unittest.TestCase):
                 {'status': 'sent', 'reportId': preview['report']['id']},
             )
         self.assertEqual(len(self.calls), 2)
+
+    def test_shadow_counts_never_reach_the_diagnostics_export_or_the_phone(self):
+        """Review S5: with a shadow loop attached, only the Mac's problem report carries its
+        counts; the Diagnostics export (Mac and phone) and a report started on the phone
+        don't."""
+        self.collector.guardian_shadow = SimpleNamespace(report_field=SupportTests.shadow)
+        preview = self.post('preview', INPUT)
+        self.assertEqual(preview['report']['diagnostics']['guardianShadow'], SupportTests.shadow())
+        phone = self.post('preview', INPUT, self.phone, self.phone_headers)
+        self.assertNotIn('guardianShadow', phone['report']['diagnostics'])
+        for server, headers in ((self.local, self.headers), (self.phone, self.phone_headers)):
+            request = urllib.request.Request(
+                self.url(server, '/api/diagnostics/preview'),
+                data=json.dumps({'includeEarnings': False}).encode(),
+                headers={**headers, 'X-Bloom-Action': 'diagnostics'},
+            )
+            with urllib.request.urlopen(request, timeout=5) as response:
+                export = json.load(response)
+            self.assertIn('app', export)
+            self.assertNotIn('guardianShadow', json.dumps(export))
 
     def test_foreign_origins_wrong_owners_missing_action_and_phone_origin_rejected(self):
         for server, headers in (

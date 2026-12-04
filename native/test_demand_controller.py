@@ -1,4 +1,4 @@
-"""Demand automation must obey the real controller's final switch boundaries."""
+"""Manager moves must obey the real controller's confirmation and final switch boundaries."""
 
 import copy
 import json
@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 from types import SimpleNamespace
 from optimizer import Optimizer, DemandDeferred, session_key
 import test_optimizer
-from test_demand_optimizer import decision, candidate
+from test_fixtures_demand import decision
 from demand_optimizer import policy
 
 
@@ -17,12 +17,11 @@ class DemandControllerTests(unittest.TestCase):
     tearDown = test_optimizer.ControllerTests.tearDown
 
     def setup_demand(self):
-        # These cover legacy demand following; test_manager.py covers the manager strategy.
+        # The controller's path for a Manager move ('excursion' to b): confirmation, preflight,
+        # final checks. test_manager*.py cover the Manager's own choices.
         self.o.state.update(
             mode='demand',
-            demandPolicy=policy(
-                {'minRunMinutes': 30, 'confirmationMinutes': 5, 'managerStrategy': 0}
-            ),
+            demandPolicy=policy({'minRunMinutes': 30, 'confirmationMinutes': 5}),
         )
         self.o.raw.update(warm_models=['a'], trust={'status': 'online', 'trust_level': 'hardware'})
         self.o.warmup = {
@@ -36,7 +35,15 @@ class DemandControllerTests(unittest.TestCase):
         self.o.idle_since = self.now - 30
         self.o.verify_local_target = Mock()
         self.value = decision()
-        self.value.update(at=self.now, sourceAt=self.now - 30, policy=self.o.state['demandPolicy'])
+        self.value.update(
+            at=self.now,
+            sourceAt=self.now - 30,
+            policy=self.o.state['demandPolicy'],
+            target='b',
+            kind='excursion',
+            reason='Network evidence favours b.',
+            manager={'active': True, 'action': 'excursion', 'proposal': {'target': 'b'}},
+        )
         self.o.demand_decision = Mock(
             side_effect=lambda now, *args, **kwargs: {
                 **copy.deepcopy(self.value),
@@ -74,6 +81,40 @@ class DemandControllerTests(unittest.TestCase):
         self.assertFalse(self.o.state['pending']['afterIdleTimeout'])
         self.advance(315)
         self.o.switch.assert_called_once()
+
+    def deferred_once(self):
+        """A confirmed move to b went out at +300 and was deferred before its command (nothing
+        sent: manager.switch_deferred), its retry at +360; meanwhile the Manager holds (no target)."""
+        self.setup_demand()
+        self.o.switch = Mock()
+        for offset in range(0, 301, 60):
+            self.advance(offset)
+        self.o.switch.assert_called_once()
+        with self.o.lock:
+            self.o.state.pop('pending', None)
+            self.o.manager.switch_deferred('demand', 'b', self.now + 300)
+        self.assertEqual(self.o.state['manager']['retryAt'], self.now + 360)
+        self.value['target'] = None
+        self.advance(330)
+        self.assertNotIn('demandProposal', self.o.state)
+        self.value['target'] = 'b'
+
+    def test_a_deferred_move_retries_at_its_next_try_without_confirming_again(self):
+        """Nov 4: each retry of a held live switch confirmed the move for 5 more minutes first,
+        so nothing happened at its "next try"."""
+        self.deferred_once()
+        self.advance(375)
+        self.assertEqual(self.o.switch.call_count, 2)
+
+    def test_another_model_or_an_old_deferral_confirms_afresh(self):
+        self.deferred_once()
+        self.value['target'] = 'c'
+        self.advance(375)
+        self.assertEqual(self.o.switch.call_count, 1)
+        self.value['target'] = 'b'
+        self.o.state['manager']['deferred']['at'] = self.now - 3600
+        self.advance(435)
+        self.assertEqual(self.o.switch.call_count, 1)
 
     def test_duplicate_source_and_collection_gaps_do_not_count_as_confirmation(self):
         self.setup_demand()
@@ -159,20 +200,14 @@ class DemandControllerTests(unittest.TestCase):
             self.o.demand_auto.evaluate.call_args.kwargs['live']['pulse'], self.o.live['pulse']
         )
 
-    def test_paid_alternative_reports_global_control_blocker(self):
+    def test_unreadable_launch_settings_hold_every_move(self):
         self.setup_demand()
-        self.value['paidAlternative'] = {
-            'model': 'b',
-            'eligible': True,
-            'reason': 'Awaiting confirmation',
-            'at': self.now,
-        }
         self.o.demand_auto.evaluate = Mock(return_value=copy.deepcopy(self.value))
         self.o.read_options = Mock(side_effect=ValueError('unreadable'))
         result = Optimizer.demand_decision(self.o, self.now)
         self.assertIsNone(result['target'])
-        self.assertFalse(result['paidAlternative']['eligible'])
-        self.assertEqual(result['paidAlternative']['reason'], result['controlError'])
+        self.assertIn('launch settings', result['controlError'])
+        self.assertEqual(result['reason'], result['controlError'])
 
     def test_memory_reserve_is_budgeted_and_unknown_memory_settings_stop_moves(self):
         self.setup_demand()
@@ -184,7 +219,6 @@ class DemandControllerTests(unittest.TestCase):
             self.o.demand_auto.evaluate.return_value = copy.deepcopy(self.value)
             result = Optimizer.demand_decision(self.o, self.now)
             self.assertIsNone(result['controlError'])
-            self.assertEqual(result['target'], self.value['target'])
         # Darkbloom's load reserve: memory_reserve_gb, at least 10% of this 48 GB Mac.
         self.assertEqual(self.o.selection_budget('b', self.o.live, self.o.raw)['reserveGB'], 12)
         p.write_text('[provider]\nmemory_reserve_gb = 4\nkv_reserve_gb = 1')
@@ -194,22 +228,16 @@ class DemandControllerTests(unittest.TestCase):
         self.assertIn('kv_reserve_gb', result['controlError'])
         self.assertEqual(result['reason'], result['controlError'])
 
-    def test_dispatch_preserves_trigger_and_paid_evidence_for_audit(self):
+    def test_dispatch_saves_the_managers_reason_for_audit(self):
         self.setup_demand()
         self.o.state['pending'] = {'model': 'b', 'kind': 'demand'}
-        self.value.update(
-            reason='Supported paid improvement',
-            explorationTrigger=None,
-            earningsTarget={
-                'livePaid': {'fresh': True, 'rate': 0.113, 'seconds': 300, 'asOf': self.now - 5}
-            },
-        )
         self.o.command = Mock()
         self.o.verify_started = Mock(return_value=True)
         self.o.switch('a', 'b', 'acct', self.live['device'])
         saved = self.o.demand_auto.runs('acct', self.live['device'], self.now + 60)[0]['decision']
         self.assertEqual(saved['reason'], self.value['reason'])
-        self.assertEqual(saved['earningsTarget'], self.value['earningsTarget'])
+        self.assertEqual(saved['kind'], 'excursion')
+        self.assertEqual(saved['manager']['action'], 'excursion')
 
     def test_work_arriving_during_slow_preflight_does_not_cancel_command(self):
         self.setup_demand()
@@ -244,14 +272,14 @@ class DemandControllerTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]['result'], 'switched')
 
-    def test_failed_load_uses_guarded_recovery_then_pauses(self):
+    def test_failed_load_uses_guarded_recovery_and_stays_on(self):
         self.setup_demand()
         self.o.state['pending'] = {'model': 'b', 'kind': 'demand'}
         self.o.command = Mock()
         self.o.verify_started = Mock(side_effect=[False, True])
         self.o.switch('a', 'b', 'acct', self.live['device'])
         self.assertEqual([c.args[0] for c in self.o.command.call_args_list], ['b', 'a'])
-        self.assertEqual(self.o.state['mode'], 'observe')
+        self.assertEqual(self.o.state['mode'], 'demand')  # the Manager restores, never pauses
         self.assertEqual(
             self.o.demand_auto.runs('acct', self.live['device'], self.now + 60)[0]['result'],
             'recovered',
@@ -272,7 +300,7 @@ class DemandControllerTests(unittest.TestCase):
         def command(*args):
             clock[0] += 4
 
-        def verified(*args):
+        def verified(*args, **kwargs):
             clock[0] += 20
             return True
 
@@ -285,12 +313,20 @@ class DemandControllerTests(unittest.TestCase):
         run = self.o.demand_auto.runs('acct', self.live['device'], clock[0])[0]
         self.assertEqual(run['downtime'], 24)
 
-    def test_policy_upgrade_preserves_active_plan_and_custom_values(self):
-        from demand_optimizer import PREVIOUS_DEFAULTS
-
+    def test_the_removed_strategy_reopens_as_the_manager_with_custom_values(self):
+        """Beta 58: a policy saved under demand following (managerStrategy 0, its keys) reopens
+        under the Manager, automatic control on, with the user's own values and one notice."""
         self.setup_demand()
-        self.o.state.update(demandPolicy={**policy(), **PREVIOUS_DEFAULTS, 'maxSwitchesPerDay': 6})
-        self.o.state.pop('demandPolicyRevision', None)
+        self.o.state.update(
+            demandPolicy={
+                **policy(),
+                'managerStrategy': 0,
+                'trialCooldownMinutes': 120,
+                'idleEscapeMinutes': 20,
+                'maxSwitchesPerDay': 6,
+            },
+            demandPolicyRevision=3,
+        )
         self.o.save()
         saved = copy.deepcopy(self.o.state)
         reopened = Optimizer(self.h, self.net, self.tmp.name, threading.Event(), Mock())
@@ -305,8 +341,18 @@ class DemandControllerTests(unittest.TestCase):
             'device',
         ):
             self.assertEqual(reopened.state.get(key), saved.get(key))
-        self.assertEqual(reopened.state['demandPolicy']['trialCooldownMinutes'], 30)
-        self.assertEqual(reopened.state['demandPolicy']['maxSwitchesPerDay'], 6)
+        # Beta 57 too: switching on evidence goes off once (one notice says both).
+        self.assertEqual(
+            reopened.state['demandPolicy'], policy({'maxSwitchesPerDay': 6, 'managerExcursions': 0})
+        )
+        self.assertEqual(reopened.state['demandPolicyRevision'], 5)
+        notices = [
+            r['detail']
+            for r in self.h.db.execute("SELECT detail FROM opt_events WHERE kind='manager-notice'")
+        ]
+        self.assertEqual(len(notices), 1)
+        self.assertIn('older demand-following strategy was removed', notices[0])
+        self.assertIn('switching is off by default', notices[0])
         reopened.runner.assert_not_called()
 
     def test_user_pause_before_final_command_wins(self):
@@ -374,18 +420,16 @@ class DemandControllerTests(unittest.TestCase):
         self.assertEqual(reopened.state['mode'], 'demand')
         self.assertNotIn('demandProposal', reopened.state)
 
-    def test_interrupted_attempt_pauses_even_if_pending_state_was_not_saved(self):
+    def test_interrupted_attempt_is_closed_even_if_pending_state_was_not_saved(self):
         self.setup_demand()
         self.o.save()
-        d = decision()
-        d['at'] = self.now
-        self.o.demand_auto.begin('acct', self.live['device'], d, self.now)
+        self.o.demand_auto.begin_manager('acct', self.live['device'], self.value, self.now)
         reopened = Optimizer(self.h, self.net, self.tmp.name, threading.Event(), Mock())
-        self.assertEqual(reopened.state['mode'], 'observe')
+        self.assertEqual(reopened.state['mode'], 'demand')  # the Manager checks and restores
         row = reopened.demand_auto.runs('acct', self.live['device'], self.now + 60)[0]
         self.assertEqual(row['result'], 'interrupted')
         self.assertIsNone(row['downtime'])
-        self.assertEqual(row['reservedSeconds'], 240)
+        self.assertEqual(row['reservedSeconds'], 120)
 
     def test_shutdown_during_preflight_cannot_start_a_model(self):
         self.setup_demand()
@@ -399,7 +443,7 @@ class DemandControllerTests(unittest.TestCase):
         self.o.demand_decision.side_effect = stop_during_read
         self.o.switch('a', 'b', 'acct', self.live['device'])
         self.o.command.assert_not_called()
-        self.assertEqual(self.o.state['mode'], 'observe')
+        self.assertEqual(self.o.state['mode'], 'demand')  # the Manager never pauses
 
     def test_disk_verification_requires_real_download_and_valid_template(self):
         self.o.runner.return_value = SimpleNamespace(
@@ -427,57 +471,6 @@ class DemandControllerTests(unittest.TestCase):
             with self.assertRaises(DemandDeferred):
                 self.o.verify_local_target('b', [])
 
-    def test_idle_escape_uses_recorded_demand_without_another_confirmation_or_minimum_run(self):
-        self.setup_demand()
-        self.o.switch = Mock()
-        self.o.state['lastSwitchAt'] = self.now - 1200
-        self.value.update(
-            kind='explore', escapeReady=True, activity={'fresh': True, 'idleSeconds': 1200}
-        )
-        self.advance(0)
-        self.o.switch.assert_called_once()
-        self.assertEqual(self.o.state['pending']['demandKind'], 'explore')
-        self.assertFalse(self.o.state['pending']['afterIdleTimeout'])
-
-    def test_quiet_observation_threshold_is_not_followed_by_an_idle_command_wait(self):
-        self.setup_demand()
-        self.o.switch = Mock()
-        self.value.update(
-            kind='explore', escapeReady=False, activity={'fresh': True, 'idleSeconds': 1190}
-        )
-        self.advance(0)
-        self.o.switch.assert_not_called()
-        self.value['escapeReady'] = True
-        self.o.idle_since = None
-        self.advance(15)
-        self.o.switch.assert_called_once()
-
-    def test_trial_idle_eligibility_is_rechecked_before_command(self):
-        self.setup_demand()
-        self.o.state['pending'] = {'model': 'b', 'kind': 'demand', 'demandKind': 'explore'}
-        self.value.update(kind='explore', escapeReady=False)
-        self.o.command = Mock()
-        self.o.switch('a', 'b', 'acct', self.live['device'])
-        self.o.command.assert_not_called()
-        self.assertEqual(self.o.state['mode'], 'demand')
-
-    def test_earnings_shortfall_dispatches_while_busy_without_any_idle_wait(self):
-        self.setup_demand()
-        self.o.switch = Mock()
-        self.o.idle_since = None
-        self.value.update(
-            kind='explore',
-            escapeReady=True,
-            explorationTrigger='earnings_target',
-            activity={'fresh': True, 'idleSeconds': 0},
-        )
-        self.advance(0)
-        self.o.switch.assert_called_once()
-        self.assertEqual(self.o.next_switch, self.now)
-        self.advance(15)
-        self.o.switch.assert_called_once()
-        self.assertFalse(self.o.state['pending']['afterIdleTimeout'])
-
     def test_background_worker_can_dispatch_without_any_browser_or_http_request(self):
         self.setup_demand()
         dispatched = threading.Event()
@@ -485,12 +478,7 @@ class DemandControllerTests(unittest.TestCase):
         self.o.refresh = Mock()  # fixture data; never contact a real provider
         self.o.idle_since = None
         self.o.raw['inference_active'] = True
-        self.value.update(
-            kind='explore',
-            escapeReady=True,
-            explorationTrigger='earnings_target',
-            activity={'fresh': True, 'idleSeconds': 0},
-        )
+        self.value.update(kind='home', manager={'active': True, 'action': 'return-home'})
         try:
             self.o.start()
             self.assertTrue(dispatched.wait(3), self.o.detail)
@@ -544,7 +532,7 @@ class DemandControllerTests(unittest.TestCase):
         for offset in (0, 3, 6):
             raw = {**self.o.raw, 'written_at': self.now + offset}
             self.o.observe('acct', raw, {**self.o.live, 'at': self.now + offset})
-        a = self.o.demand_auto.trials.activity(
+        a = self.o.demand_auto.local.activity(
             'acct', self.live['device'], self.o.raw, self.now + 6
         )
         self.assertEqual(a['idleSeconds'], 6)
@@ -553,7 +541,7 @@ class DemandControllerTests(unittest.TestCase):
             'acct', {**self.o.raw, 'written_at': self.now + 9}, {**self.o.live, 'at': self.now + 9}
         )
         self.assertFalse(
-            self.o.demand_auto.trials.activity(
+            self.o.demand_auto.local.activity(
                 'acct', self.live['device'], self.o.raw, self.now + 9
             )['fresh']
         )

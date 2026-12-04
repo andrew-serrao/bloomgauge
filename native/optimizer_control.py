@@ -16,19 +16,39 @@ import math
 import threading
 import time
 import uuid
+import autopilot
+import bloom_events
+import control_log
+import explore
 import manager
+import serving_now
+import switch_rules
 from demand_optimizer import policy as demand_policy
 from model_combinations import members, same_selection, selection_key
 from model_readiness import session_key
-from provider_control import endpoint_setup_notice, multi_model_notice
+from manual_selection import manual_trial_view
+from serving_now import admission_shut
+from serving_trust import daemon_verifying
+from provider_control import (
+    ENDPOINT_CODE,
+    EndpointSetup,
+    Refusal,
+    autopilot_view,
+    endpoint_setup_blocked,
+    multi_model_notice,
+    wider_list_notice,
+)
 
 INTENT_SECONDS = 600
+MANAGER_ON_ROUNDS = 2  # a Manager On over a running Darkbloom waits up to 3 x INTENT_SECONDS
+# A blocked On is reported this long after it failed, then the Control tab reads plain Manual.
+BLOCKED_SECONDS = 1800
+# The event log's WHY word for a block (bloom_events.WHY); any other code is just 'blocked'.
+BLOCK_WHY = {'timeout': 'readiness-timeout', 'interrupted': 'operation-interrupted'}
 CACHE_SECONDS = 15
 PLAN_FIELDS = (
     'models',
-    'blockHours',
     'startedAt',
-    'endsAt',
     'originalModel',
     'expectedModel',
     'lastSwitchAt',
@@ -42,14 +62,53 @@ def finite(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
+def waited_seconds(op, now):
+    """Seconds since On was asked for, for the event log; None when it can't be told."""
+    try:
+        return now - op['at']
+    except Exception:
+        return None
+
+
 def digest(value):
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
     ).hexdigest()
 
 
+def operation_text(o, state, raw):
+    """Why On waits for a provider operation (the 'operation' blocker), in plain words: what
+    runs, what it waits for, and what to do next (Oct 24). On is not queued behind it: an On
+    binds the provider session and launch it was given (advance), which the operation replaces."""
+    from optimizer import shown, switching_by
+
+    pending = state.get('pending') or {}
+    model = pending.get('model') or state.get('requestedModel')
+    target = shown(o, model) if model else 'a model'
+    if pending.get('kind') == 'model-slots':
+        what = 'BloomGauge is restarting Darkbloom to apply Models held at once'
+    elif pending or state.get('requestedModel'):
+        if pending:
+            by = switching_by(pending, state)
+        else:  # queued: your pick, or BloomGauge's restore ('restore', 'manual-recovery')
+            by = 'you' if state.get('requestedKind') in ('manual', 'manual-trial-return') else 'bloomgauge'
+        what = {
+            'you': 'Your switch to %s is running' % target,
+            'manager': 'The Manager is switching to %s' % target,
+            'optimizer': 'The Manager is switching to %s' % target,
+        }.get(by, 'BloomGauge is switching to %s' % target)
+    else:
+        what = 'BloomGauge is finishing a Darkbloom command'
+    wait = (
+        ' Darkbloom is finishing a request first and takes no new work until it ends.'
+        if raw.get('inference_active') is True and admission_shut(raw)
+        else ''
+    )
+    return '%s.%s Turn the Manager on again when it finishes.' % (what, wait)
+
+
 def saved_plan(state):
-    return finite(state.get('startedAt')) and state.get('endsAt') is None
+    return finite(state.get('startedAt'))
 
 
 def scope_error(current, policy):
@@ -58,23 +117,83 @@ def scope_error(current, policy):
     if manager.enabled(policy):
         return manager.hold_error(current)
     if len(members(current)) != 1:
-        return 'Automatic demand following needs one serving model. Choose one in the manual model controls in Optimizer → Overview; multi-model reporting stays available.'
+        return 'Automatic demand following needs one serving model. Choose one in the manual model controls in Control → Now; multi-model reporting stays available.'
     return None
 
 
-def warmup_view(warmup, provider, raw, current):
-    """Warm-up status only when it belongs to the serving model and this provider session;
-    anything older says it is waiting rather than showing a stale 'ready'."""
+UNCHECKED = 'Waiting to check the serving model’s warm-up.'
+PASSIVE_WARM = 'Loaded · Darkbloom reports the model warm.'
+PASSIVE_LOADING = 'Waiting for Darkbloom to load the model.'
+PASSIVE_CLEARING = (
+    'The Darkbloom network is still clearing this Mac to serve (it checks each new session).'
+)
+PASSIVE_OFFLINE = 'Waiting for Darkbloom to come online.'
+
+
+def own_change(o, state=None):
+    """BloomGauge's own switch, pick, start, command or warm-up is under way: its own warm-up
+    check follows it. Caller holds o.lock."""
+    state = o.state if state is None else state
+    worker, warming = getattr(o, 'worker', None), getattr(o, 'warmup_worker', None)
+    commanding = getattr(o, 'command_lock', None)
+    return bool(
+        state.get('pending')
+        or state.get('requestedModel')
+        or (worker and worker.is_alive())
+        or (warming and warming.is_alive())
+        or (commanding is not None and commanding.locked())
+    )
+
+
+def outside_warmup(raw, model, now):
+    """The warm-up view of a provider session BloomGauge has no warm-up result for, read from
+    Darkbloom's own daemon-state (never a request). Darkbloom restarted without BloomGauge (its
+    self-update, a crash restart, its own restart) and BloomGauge's check never ran for the new
+    session (B57 report, Oct 8: an M4 Max serving Gemma read "Not earning since 10:51 PM" and
+    this wait all night after Darkbloom 0.9.18 restarted itself). The serving model loaded in a
+    fresh reading, online, cleared to serve and taking work (manager.loaded) is 'ready' with
+    `passive` (Darkbloom's word, not BloomGauge's check); otherwise it waits, in true words.
+
+    For the page only. optimizer.warmup, which Guardian, the stall ladder, statistics and
+    measuring read, is never changed, and this is never 'warming' (busy: it holds the ladder)."""
+    raw = raw if isinstance(raw, dict) else {}
+    selected = members(model)
+    warm = raw.get('warm_models') if isinstance(raw.get('warm_models'), list) else []
+    if not selected:
+        return {'status': 'waiting', 'detail': UNCHECKED}
+    if not all(m in warm for m in selected):
+        return {'status': 'waiting', 'detail': PASSIVE_LOADING}
+    if (raw.get('trust') or {}).get('status') != 'online':
+        return {'status': 'waiting', 'detail': PASSIVE_OFFLINE}
+    if daemon_verifying(raw):
+        return {'status': 'waiting', 'detail': PASSIVE_CLEARING}
+    if manager.loaded(raw, now)[0]:
+        return {'status': 'ready', 'detail': PASSIVE_WARM, 'passive': True}
+    return {'status': 'waiting', 'detail': UNCHECKED}
+
+
+def warmup_view(warmup, provider, raw, current, now=None, own=False):
+    """Warm-up status only when it belongs to the serving model and this provider session.
+    Without one, Darkbloom's own reading (outside_warmup), except while BloomGauge's own change
+    is under way (`own`: its check follows); never a stale 'ready'."""
     if provider.get('status') != 'running':
         return {}
     source = provider.get('raw') or raw
     warmup = warmup if isinstance(warmup, dict) else {}
+    # The serving model is what Darkbloom advertises (the record's own key, tick_prewarm); the
+    # launch agent's model only when it advertises none it can name (B57: a launch agent that
+    # names another model, or 3+, must not hide a ready result for what Darkbloom serves). While
+    # BloomGauge's own change runs, a launch agent already naming its target still waits.
+    named, current = current, selection_key(source.get('advertised_models')) or current
     if (
         not warmup
         or warmup.get('session') != session_key(source)
         or warmup.get('model') != current
+        or (own and named and warmup.get('model') != named)
     ):
-        return {'status': 'waiting', 'detail': 'Waiting to check the serving model’s warm-up.'}
+        if own:
+            return {'status': 'waiting', 'detail': UNCHECKED}
+        return outside_warmup(source, current, time.time() if now is None else now)
     view = {key: value for key, value in warmup.items() if key in ('status', 'detail')}
     warm = source.get('warm_models') if isinstance(source.get('warm_models'), list) else []
     if view.get('status') == 'ready' and not all(m in warm for m in members(current)):
@@ -95,12 +214,10 @@ class OptimizerControl:
         self.requests = stored.get('requests', [])[-32:]
         self.operation = stored.get('operation')
         if self.operation and self.operation.get('status') in ('pending', 'starting', 'waiting'):
-            self.operation.update(
-                status='blocked',
-                detail='BloomGauge restarted before On was ready. Review the current status, then turn On again.',
-                blocker={'code': 'interrupted', 'action': 'retry'},
+            self.block(
+                'BloomGauge restarted before On was ready. Review the current status, then turn On again.',
+                'interrupted',
             )
-            self.save()
         self.view = {
             'at': 0,
             'controlVersion': '',
@@ -161,6 +278,7 @@ class OptimizerControl:
                 self.operation.update(status='cancelled', detail=detail)
                 self.deadline = None
                 self.save()
+                self.note_step('turn-on', 'cancelled')
                 with self.cache_lock:
                     self.view['automatic'] = {
                         'mode': 'manual',
@@ -191,14 +309,48 @@ class OptimizerControl:
         several = multi_model_notice(o.home, provider['options'])
         if provider_issue and several:
             provider_issue = several
+        # The same while Darkbloom still offers three or more models and the launch agent names
+        # fewer (Autopilot's Turn off leaves its whole set up until the next start): On used to be
+        # accepted and then blocked ("The saved plan, provider or account changed"), with Manual
+        # saying nothing (Jason, 1.61.0). Its own code: a pick replaces that list, so Change model
+        # is not held back by it (mode_confirm.manager).
+        wider = (
+            wider_list_notice(provider.get('model'), provider['raw'])
+            if provider['status'] == 'running'
+            else None
+        )
         following = bool(
             several
             and provider['status'] == 'running'
             and not same_selection(provider['raw'], provider.get('model'))
         )
+        # Darkbloom Autopilot (enrolled, any phase) owns the model selection, or 0.9.15 takes no
+        # commands: On is refused with its code (autopilot.py), never sent as a start.
+        ap_state = None
+        if not provider_issue:
+            try:
+                ap_state = o.provider_control.autopilot(provider)
+            except Exception:
+                ap_state = None
+        ap_refused = autopilot.refusal(ap_state) if ap_state else None
         # An On blocked on the endpoint setup shows today's setup status: nothing once it is set
         # up, the cause and manual fix after repeated failures.
         setup = o.endpoint_notice(provider['options'])
+        # Oct 24: what On's own admission (Optimizer.demand_resume_context) refuses for good
+        # blocks On here too, so the page never takes an On that blocks later. A refusal On
+        # waits out (Refusal.wait) doesn't: over a running Darkbloom that wait never times out.
+        admission = None
+        if provider['status'] == 'running' and not provider_issue:
+            with o.lock:
+                saved = copy.deepcopy(o.state)
+            if saved.get('mode', 'observe') == 'observe' and saved_plan(saved):
+                serves = selection_key(provider['raw'].get('advertised_models'))
+                try:
+                    o.demand_resume_context(saved, serves or provider.get('model'))
+                except Refusal as error:
+                    admission = None if error.wait else error
+                except Exception:
+                    admission = None  # its other errors are On's own to report
         with o.lock:
             state = copy.deepcopy(o.state)
             live = copy.deepcopy(o.live) or {}
@@ -212,11 +364,49 @@ class OptimizerControl:
             ]
             actual = state.get('mode', 'observe')
             automatic = actual != 'observe'
-            current = provider.get('model') or selection_key(raw.get('advertised_models'))
+            # What Darkbloom serves (the inspected session's advertised model, as warmup_view reads
+            # it), not the launch agent's --model: that stays on an old model once Darkbloom serves
+            # provider.toml's list, and the Manager card read "Waiting to return to Gemma" with
+            # Gemma serving (Oct 21). The launch agent names it only while none is advertised
+            # (a start under way).
+            current = selection_key(
+                (provider.get('raw') or raw).get('advertised_models')
+            ) or provider.get('model')
             serving = next((row for row in rows if row['id'] == current), None)
             detail = 'Manual mode. The current model keeps serving.'
             phase = 'manual'
             blocker = None
+            # The person's own On failed within BLOCKED_SECONDS (what the Control tab lands on);
+            # a live problem below also reads phase 'blocked' and is not one.
+            failed_on = False
+            # Manager takes over from any selection (Andrew, Oct 10): a serving selection it
+            # can't hold (a Gemma pair, a Manual set of 3+) no longer blocks On when it has a
+            # takeover target; On then starts that target (manager.ManagerControl.take_over).
+            # So does a model outside its saved models (a trial: Andrew, Oct 15, "switch to
+            # manager … with just two clicks"), not a "not in the saved pool" refusal.
+            takeover = None
+            if (
+                not pending
+                and not automatic
+                and not provider_issue
+                and provider['status'] == 'running'
+                and manager.enabled(state.get('demandPolicy'))
+                and saved_plan(state)
+                and (
+                    following
+                    or scope_error(current, state.get('demandPolicy'))
+                    or manager.outside_pool(state, current)
+                )
+            ):
+                target = manager.takeover_target(
+                    state, current, rows, raw.get('advertised_models')
+                )
+                if target:
+                    takeover = {
+                        'target': target,
+                        'label': manager.model_name(o, target),
+                        'detail': manager.takeover_text(o, target),
+                    }
             if pending:
                 phase = 'starting' if op['status'] == 'starting' else 'waiting'
                 detail = op['detail']
@@ -224,11 +414,18 @@ class OptimizerControl:
                 op
                 and op.get('status') == 'blocked'
                 and not automatic
-                and not (endpoint_setup_notice(op.get('detail')) and setup is None)
+                # An On saved before blockedAt existed ages from when it was requested.
+                and now - (op.get('blockedAt') or op.get('at') or 0) < BLOCKED_SECONDS
+                and not (endpoint_setup_blocked(op) and setup is None)
             ):
                 phase = 'blocked'
-                detail = setup if endpoint_setup_notice(op.get('detail')) else op['detail']
+                failed_on = True
+                detail = setup if endpoint_setup_blocked(op) else op['detail']
                 blocker = op.get('blocker')
+                if endpoint_setup_blocked(op):
+                    # Its own code (an On saved by beta 48 or earlier had none); its action
+                    # opens the model controls, where any pick and Confirm set it up.
+                    blocker = {'code': ENDPOINT_CODE, 'action': 'controller'}
             elif automatic:
                 phase = (
                     'active'
@@ -249,7 +446,7 @@ class OptimizerControl:
             can_enable = bool(
                 not pending
                 and not automatic
-                and current
+                and (current or takeover)
                 and provider['status'] in ('running', 'stopped')
                 and live.get('account')
                 and live.get('device')
@@ -273,13 +470,20 @@ class OptimizerControl:
                     and o.worker.is_alive()
                 ):
                     problem = (
-                        'Wait for the current provider operation to finish before turning On.',
+                        operation_text(o, state, raw or {}),
                         'operation',
                         'retry',
                     )
+                elif ap_refused is not None:
+                    # 'autopilot': choose to turn Autopilot off or keep it (payload's choices).
+                    problem = (
+                        str(ap_refused),
+                        ap_refused.code,
+                        'upgrade' if ap_refused.code == 'darkbloom-0.9.15' else 'manual',
+                    )
                 elif provider_issue:
                     problem = (provider_issue, 'provider-setup', 'controller')
-                elif following:
+                elif following and not takeover:
                     problem = (several, 'multi-model', 'controller')
                 elif provider['status'] not in ('running', 'stopped'):
                     problem = (
@@ -293,17 +497,11 @@ class OptimizerControl:
                         'identity',
                         'retry',
                     )
-                elif scope_error(current, state.get('demandPolicy')):
+                elif scope_error(current, state.get('demandPolicy')) and not takeover:
                     problem = (
                         scope_error(current, state.get('demandPolicy')),
                         'model-scope',
                         'controller',
-                    )
-                elif state.get('startedAt') is not None and not saved_plan(state):
-                    problem = (
-                        'The previous experiment needs a new plan. Review its settings before turning On.',
-                        'completed-plan',
-                        'configure',
                     )
                 elif o.discovery_error or not 0 <= now - o.discovery_at < 600:
                     problem = ('Refresh the model catalog before turning On.', 'catalog', 'retry')
@@ -321,17 +519,40 @@ class OptimizerControl:
                         'serving-unavailable',
                         'controller',
                     )
-                elif saved_plan(state) and not manager.in_pool(current, state.get('models', [])):
+                elif (
+                    saved_plan(state)
+                    and not takeover
+                    and not manager.in_pool(current, state.get('models', []))
+                ):
                     problem = (
                         'The serving model is not in the saved pool. Review the saved model selection.',
                         'saved-pool',
                         'configure',
                     )
+                elif wider and not takeover:
+                    # Last on purpose: it is reported only when nothing else blocks On, which is
+                    # what lets Change model past it (mode_confirm.manager).
+                    problem = (wider, 'wider-list', 'controller')
+                elif admission is not None and not takeover:
+                    problem = (str(admission), admission.code, admission.action)
                 if problem:
                     detail, code, action = problem
                     phase = 'waiting' if code == 'operation' else 'blocked'
                     blocker = {'code': code, 'action': action}
+                    if ap_refused is not None and code == ap_refused.code:
+                        blocker.update(ap_refused.payload())  # phase, choices or version
+                        blocker['action'] = action
+                        blocker.pop('error', None)
                     can_enable = False
+                    takeover = None
+                elif takeover:
+                    detail = (
+                        'The Manager can’t keep this selection as it is. Turning it on switches '
+                        'to %s alone.' % takeover['label']
+                        if len(members(takeover['target'])) == 1
+                        else 'The Manager can’t keep this selection as it is. Turning it on '
+                        'switches to %s.' % takeover['label']
+                    )
                 elif several and phase == 'manual':
                     detail = several  # its next restart serves the list; say so
             base_version = o.control_version()
@@ -367,8 +588,14 @@ class OptimizerControl:
             }
             if op:
                 status['intentId'] = op['id']
+            if failed_on:
+                status['failedOn'] = True
             if blocker:
                 status['blocker'] = blocker
+            if pending and isinstance(op.get('takeover'), dict):
+                takeover = op['takeover']  # the sub-line while On takes over
+            if takeover and (pending or can_enable):
+                status['takeover'] = copy.deepcopy(takeover)
             view = {
                 'at': now,
                 'controlVersion': version,
@@ -382,9 +609,17 @@ class OptimizerControl:
                 'models': models,
                 'demandPolicy': copy.deepcopy(state.get('demandPolicy', {})),
                 'strategy': manager.strategy(state.get('demandPolicy')),
-                'warmup': warmup_view(o.warmup, provider, raw, current),
+                'warmup': warmup_view(
+                    o.warmup, provider, raw, current, now, own=pending or own_change(o, state)
+                ),
                 'manager': copy.deepcopy(self.view.get('manager')),  # refreshed just below
+                # Your switch rules in short (beta 52; None without any): the mode decides what
+                # "Manager on" means on the page.
+                'switchRules': switch_rules.summary(state),
+                # Your trial with the Manager off ("Try X for 2 h"): the countdown on Now.
+                'manualTrial': manual_trial_view(state),
                 'automatic': status,
+                'autopilot': autopilot_view(ap_state, ap_refused),
                 'operation': {key: op[key] for key in ('id', 'status', 'detail')} if op else None,
                 'lastRequestId': self.requests[-1]['id'] if self.requests else None,
             }
@@ -397,24 +632,166 @@ class OptimizerControl:
         except Exception:
             log.exception('Manager summary failed')
             summary = None
+        earning = self.keep_earning_view(now)
+        kept = self.keep_loaded_view(now)
+        paused = self.battery_pause_view(now)
         with self.cache_lock:
             if self.view is view:
                 view['manager'] = summary
+                if earning is not None:
+                    view['keepEarning'] = earning
+                if kept is not None:
+                    view['keepLoaded'] = kept
+                if paused is not None:
+                    view['batteryPause'] = paused
         return view
 
+    def keep_earning_view(self, now=None):
+        """Guardian's "Keep this Mac earning" (guardian_modes.py, private): None without it."""
+        guardian = getattr(self.o, 'guardian', None)
+        if guardian is None:
+            return None
+        try:
+            return guardian.view(now)
+        except Exception:
+            log.exception('Keep this Mac earning status failed')
+            return None
+
+    def keep_earning_action(self, data, source):
+        """The "Keep this Mac earning" setting (own receipts). Without Guardian (the public
+        build) it is refused like any other unknown action."""
+        guardian = getattr(self.o, 'guardian', None)
+        if guardian is None:
+            raise ValueError('Choose On, Manual or Refresh.')
+        value = guardian.action(data, source)
+        with self.cache_lock:
+            self.view['keepEarning'] = value
+        return self.snapshot()
+
+    def keep_loaded_view(self, now=None):
+        """Guardian's "Keep my model loaded" (guardian_idle.py, private): None without it."""
+        keep = getattr(self.o, 'keep_loaded', None)
+        if keep is None:
+            return None
+        try:
+            return keep.view(now)
+        except Exception:
+            log.exception('Keep my model loaded status failed')
+            return None
+
+    def keep_loaded_action(self, data, source):
+        """The "Keep my model loaded" setting: on/off or dismissing its recommendation. Without
+        Guardian (the public build) it is refused like any other unknown action."""
+        keep = getattr(self.o, 'keep_loaded', None)
+        if keep is None:
+            raise ValueError('Choose On, Manual or Refresh.')
+        view = keep.action(data, source)
+        with self.cache_lock:
+            self.view['keepLoaded'] = view
+        return self.snapshot()
+
+    def battery_pause_view(self, now=None):
+        """Guardian's "Pause on battery" (guardian_pause.py, private): None without it."""
+        pause = getattr(self.o, 'pause_on_battery', None)
+        if pause is None:
+            return None
+        try:
+            return pause.view(now)
+        except Exception:
+            log.exception('Pause on battery status failed')
+            return None
+
+    def battery_pause_action(self, data, source):
+        """The "Pause on battery" switch, Pause now and Resume now (own receipts). Without Guardian
+        (the public build) it is refused like any other unknown action."""
+        pause = getattr(self.o, 'pause_on_battery', None)
+        if pause is None:
+            raise ValueError('Choose On, Manual or Refresh.')
+        view = pause.action(data, source)
+        with self.cache_lock:
+            self.view['batteryPause'] = view
+        return self.snapshot()
+
+    def restart_action(self, data):
+        """"Restart Darkbloom" from Why not earning? ({'action', 'requestId', 'model'}): handed
+        to the stall ladder (StallControl.ask_restart), which restarts through its own path, the
+        restart budget and its gates; never a command from here. 'restart' says whether it was
+        taken, or why not."""
+        if set(data) != {'action', 'requestId', 'model'} or not isinstance(data.get('model'), str):
+            raise ValueError('A restart takes the model and a request ID.')
+        try:
+            request_id = str(uuid.UUID(data.get('requestId', '')))
+        except (ValueError, TypeError, AttributeError):
+            raise ValueError('A valid request ID is required.') from None
+        answer = self.o.stall.ask_restart(request_id, data['model'])
+        return {**self.snapshot(), 'restart': answer}
+
+    def force_restart_action(self, data):
+        """Force restart ({'action', 'requestId'}) from the Overview's long-request notice:
+        Optimizer.force_restart checks that Darkbloom says one request is past the long-request
+        line (serving_now.long_request_seconds: 12 minutes, or the model's own), then sends
+        `darkbloom restart --force` from a worker. 'restart' says whether it was taken, or why not."""
+        if set(data) != {'action', 'requestId'}:
+            raise ValueError('A force restart takes only a request ID.')
+        try:
+            request_id = str(uuid.UUID(data.get('requestId', '')))
+        except (ValueError, TypeError, AttributeError):
+            raise ValueError('A valid request ID is required.') from None
+        return {**self.snapshot(), 'restart': self.o.force_restart(request_id)}
+
+    def end_trial_action(self, data):
+        """Go back now ({'action': 'end-excursion', 'requestId'}; 'end-trial', the older name,
+        does the same): your trial, or a trip your switch rule started, ends and the Manager goes
+        back to the home model (manager.end_excursion_now), through its normal move; a rule trip
+        ended this way holds that rule for an hour. On the Mac and the phone; a repeated request
+        ID is answered again, never repeated."""
+        if set(data) != {'action', 'requestId'}:
+            raise ValueError('Go back now takes only a request ID.')
+        try:
+            request_id = str(uuid.UUID(data.get('requestId', '')))
+        except (ValueError, TypeError, AttributeError):
+            raise ValueError('A valid request ID is required.') from None
+        signature = digest(data)
+        o = self.o
+        with o.lock:
+            old = next((row for row in self.requests if row['id'] == request_id), None)
+            if old:
+                if old['signature'] != signature:
+                    raise ValueError('This request ID was already used for another action.')
+                return self.snapshot()
+        with o.lock:
+            state = getattr(o, 'state', None) or {}
+            trial = state.get('manualTrial')
+            manual = isinstance(trial, dict) and not manager.active(state)
+            if manual:
+                # Your trial with the Manager off: the next tick queues the switch back (or, while
+                # its switch still runs, as soon as that lands): optimizer.manual_trial_tick.
+                trial['ended'] = True
+                o.save()
+        if manual:
+            pass
+        elif data['action'] == 'end-trial':
+            o.manager.end_trial(time.time())
+        else:
+            o.manager.end_excursion_now(time.time())
+        with o.lock:
+            before = copy.deepcopy(self.requests)
+            self.requests = (self.requests + [{'id': request_id, 'signature': signature}])[-32:]
+            try:
+                self.save()
+            except Exception:
+                self.requests = before
+                raise
+            with self.cache_lock:
+                self.view['lastRequestId'] = request_id
+        self.wake.set()
+        return self.snapshot()
+
     def release_pin(self, data):
-        """Manager: release the user's pin so the manager chooses home again. Same receipts and
-        control-version check as On/Manual; the return home is a normal, confirmed move.
-        'keep-current' (with the model) cancels a planned home change by pinning that model."""
-        keep = data.get('action') == 'keep-current'
-        if keep:
-            if set(data) != {'action', 'requestId', 'expectedControl', 'model'} or not isinstance(
-                data.get('model'), str
-            ):
-                raise ValueError(
-                    'Keeping a model takes the model, a request ID and the control version.'
-                )
-        elif set(data) != {'action', 'requestId', 'expectedControl'}:
+        """Manager: release your pick so the Manager runs Recommended again. Same receipts and
+        control-version check as On/Manual; the move is a normal, confirmed one. ('keep-current',
+        which pinned the model ahead of a planned home change, went with the home model in 1.66.)"""
+        if set(data) != {'action', 'requestId', 'expectedControl'}:
             raise ValueError('Releasing a pin takes only a request ID and the control version.')
         try:
             request_id = str(uuid.UUID(data.get('requestId', '')))
@@ -428,14 +805,17 @@ class OptimizerControl:
                 if old['signature'] != signature:
                     raise ValueError('This request ID was already used for another action.')
                 return self.snapshot()
+            # A running change first: it also changes the control version, and "wait for it"
+            # is the useful answer (not "the status changed").
+            busy = manager.change_busy(o.state, 'release the pin')
+            if busy:
+                raise busy
             view = self.snapshot()
             if not self.context or data.get('expectedControl') != view['controlVersion']:
                 raise ValueError('The control status changed. Refresh it before trying again.')
             o.update_guard.require_available()
-            if keep:
-                o.manager.keep_current(data['model'], time.time())
-            else:
-                o.manager.release_pin(time.time())
+            o.manager.release_pin(time.time())
+            o.chosen_at = time.time()  # a mode choice (setup's Manager-on waits for none)
             before = copy.deepcopy(self.requests)
             self.requests = (self.requests + [{'id': request_id, 'signature': signature}])[-32:]
             try:
@@ -449,17 +829,96 @@ class OptimizerControl:
                 if isinstance(self.view.get('manager'), dict):
                     self.view['manager'] = {
                         **self.view['manager'],
-                        'pinned': keep,
+                        'pinned': False,
                         'homeNotice': None,
-                        **({'home': data['model'], 'homeSource': 'manual'} if keep else {}),
                     }
         self.wake.set()
         return self.snapshot()
 
+    def follow_action(self, data):
+        """Manager: run Recommended ({'action': 'follow-recommended', 'on': true}; it releases your
+        pick), with the same receipts and control-version check as release_pin. Off is refused
+        since 1.66 (manager.set_following): choose a model on Run to keep one."""
+        if set(data) != {'action', 'requestId', 'expectedControl', 'on'} or type(
+            data.get('on')
+        ) is not bool:
+            raise ValueError(
+                'Running Recommended takes on or off, a request ID and the control version.'
+            )
+        try:
+            request_id = str(uuid.UUID(data.get('requestId', '')))
+        except (ValueError, TypeError, AttributeError):
+            raise ValueError('A valid request ID is required.') from None
+        signature = digest(data)
+        o = self.o
+        with o.lock:
+            old = next((row for row in self.requests if row['id'] == request_id), None)
+            if old:
+                if old['signature'] != signature:
+                    raise ValueError('This request ID was already used for another action.')
+                return self.snapshot()
+            busy = manager.change_busy(o.state, 'change what the Manager runs')
+            if busy:
+                raise busy
+            view = self.snapshot()
+            if not self.context or data.get('expectedControl') != view['controlVersion']:
+                raise ValueError('The control status changed. Refresh it before trying again.')
+            o.update_guard.require_available()
+            o.manager.set_following(data['on'], time.time())
+            before = copy.deepcopy(self.requests)
+            self.requests = (self.requests + [{'id': request_id, 'signature': signature}])[-32:]
+            try:
+                self.save()
+            except Exception:
+                self.requests = before
+                raise
+            with self.cache_lock:
+                self.view['lastRequestId'] = request_id
+                self.view['controlVersion'] = digest([o.control_version(), request_id])
+        self.wake.set()
+        return self.snapshot()
+
+    def explore_action(self, data):
+        """Settings: Let the Manager try new models ({'action': 'manager-explore', 'on': bool};
+        explore.py). On by default; off stops new trials (a trial under way runs its hour)."""
+        if set(data) != {'action', 'on'} or type(data.get('on')) is not bool:
+            raise ValueError('Trying new models takes on or off.')
+        o = self.o
+        with o.lock:
+            explore.set_on(o.state.setdefault('manager', {}), data['on'])
+            o.save()
+        self.wake.set()
+        return self.snapshot()
+
+    @control_log.logged
     def action(self, data, source='mac'):
         """Only validate cached state and persist intent; never inspect or dispatch."""
-        if isinstance(data, dict) and data.get('action') == 'keep-current':
-            return self.release_pin(data)  # same receipts and version check
+        if isinstance(data, dict) and data.get('action') == 'follow-recommended':
+            return self.follow_action(data)
+        if isinstance(data, dict) and data.get('action') == 'manager-explore':
+            return self.explore_action(data)
+        if isinstance(data, dict) and data.get('action') == 'keep-earning':
+            return self.keep_earning_action(data, source)
+        if isinstance(data, dict) and data.get('action') == 'keep-loaded':
+            return self.keep_loaded_action(data, source)  # own receipts; writes off-thread
+        if isinstance(data, dict) and data.get('action') == 'battery-pause':
+            return self.battery_pause_action(data, source)  # own receipts
+        if isinstance(data, dict) and data.get('action') == 'recheck-warmup':
+            # The Pulse meter's Re-check (59): nothing but this session's warm-up check.
+            if set(data) != {'action'}:
+                raise ValueError('Re-check takes no options.')
+            return self.o.recheck_warmup()
+        if isinstance(data, dict) and data.get('action') == 'restart-darkbloom':
+            return self.restart_action(data)
+        if isinstance(data, dict) and data.get('action') == 'force-restart-darkbloom':
+            return self.force_restart_action(data)
+        if isinstance(data, dict) and data.get('action') in ('end-trial', 'end-excursion'):
+            return self.end_trial_action(data)
+        if isinstance(data, dict) and data.get('action') == 'confirm-mode':
+            # Beta 59's Confirm: the mode with its models and options in one request.
+            from mode_confirm import ModeConfirm
+
+            return ModeConfirm(self).action(data, source)
         allowed = {
             'action',
             'enabled',
@@ -483,7 +942,7 @@ class OptimizerControl:
             raise ValueError('A valid request ID is required.') from None
         refresh = data['action'] == 'refresh'
         if refresh and set(data) != {'action', 'requestId', 'expectedControl'}:
-            raise ValueError('Refresh does not change optimizer settings.')
+            raise ValueError('Refresh does not change Manager settings.')
         if not refresh and type(data.get('enabled')) is not bool:
             raise ValueError('Choose On or Manual.')
         signature = digest(data)
@@ -529,6 +988,15 @@ class OptimizerControl:
             if enable:
                 o.update_guard.require_available()
                 if not view['automatic']['canEnable']:
+                    blocker = view['automatic'].get('blocker') or {}
+                    if blocker.get('code') == autopilot.AutopilotOwns.code:
+                        raise autopilot.AutopilotOwns(
+                            view['automatic']['detail'], phase=blocker.get('phase')
+                        )
+                    if blocker.get('code') == autopilot.DarkbloomCantTakeCommands.code:
+                        raise autopilot.DarkbloomCantTakeCommands(
+                            blocker.get('version') or '0.9.15', view['automatic']['detail']
+                        )
                     raise ValueError(view['automatic']['detail'])
                 if not context['firstPlan'] and set(data) & {'models', 'demandPolicy'}:
                     raise ValueError('On resumes the saved plan without replacing its settings.')
@@ -544,8 +1012,14 @@ class OptimizerControl:
                     if context['firstPlan']
                     else o.state.get('demandPolicy')
                 )
+                # A selection the Manager can't hold: On takes over (projection's 'takeover').
+                takeover = (
+                    copy.deepcopy(view['automatic'].get('takeover'))
+                    if not context['firstPlan']
+                    else None
+                )
                 scope = scope_error(view['currentModel'], policy)
-                if scope:
+                if scope and not takeover:
                     raise ValueError(scope)
                 if context['firstPlan']:
                     models = data.get('models')
@@ -572,6 +1046,8 @@ class OptimizerControl:
                 o.pause_automatic(source)
             before = copy.deepcopy((self.requests, self.operation))
             self.requests = (self.requests + [{'id': request_id, 'signature': signature}])[-32:]
+            if not refresh:
+                o.chosen_at = time.time()  # a mode choice (setup's Manager-on waits for none)
             if enable:
                 now = time.time()
                 self.operation = {
@@ -593,6 +1069,7 @@ class OptimizerControl:
                     'models': models,
                     'policy': policy,
                     'startRequested': False,
+                    **({'takeover': takeover} if takeover else {}),
                 }
             try:
                 self.save()
@@ -601,6 +1078,7 @@ class OptimizerControl:
                 raise
             if enable:
                 self.deadline = time.monotonic() + INTENT_SECONDS
+                self.note_step('turn-on', 'pending')
             if refresh:
                 o.next_discovery = 0
                 o.next_identity = 0
@@ -621,6 +1099,11 @@ class OptimizerControl:
                         'detail': self.operation['detail'],
                         'intentId': request_id,
                         'canEnable': False,
+                        **(
+                            {'takeover': copy.deepcopy(self.operation['takeover'])}
+                            if self.operation.get('takeover')
+                            else {}
+                        ),
                     }
                 elif not refresh:
                     self.view['actualMode'] = 'observe'
@@ -635,9 +1118,52 @@ class OptimizerControl:
 
     def block(self, detail, code='review', action='retry'):
         self.operation.update(
-            status='blocked', detail=detail, blocker={'code': code, 'action': action}
+            status='blocked',
+            detail=detail,
+            blocker={'code': code, 'action': action},
+            blockedAt=time.time(),
         )
+        self.note_blocked(code, action)
         self.save()
+
+    def note_step(self, step, status):
+        """Event log only: the turn-on moved to a new step or status (a repeat is not written)."""
+        bloom_events.emit_changed('op.step', 'op.step', step=step, status=status)
+
+    def note_wait(self, step, status, op, now, provider):
+        """Event log only: the turn-on waits at `step` (op.wait now, then once a minute)."""
+        self.note_step(step, status)
+        try:
+            raw = provider.get('raw')
+            raw = raw if isinstance(raw, dict) else {}
+            _, running, waiting = serving_now.busiest(raw)
+            bloom_events.emit_throttled(
+                'wait:' + step,
+                60,
+                'op.wait',
+                step=step,
+                waited=waited_seconds(op, now),
+                running=running,
+                waiting=waiting,
+                admission=serving_now.admission_word(raw, now),
+            )
+        except Exception:
+            pass
+
+    def note_blocked(self, code, action):
+        """Event log only: the same block within a minute is written once."""
+        try:
+            bloom_events.emit_throttled(
+                'blocked:%s:%s' % (code, action),
+                60,
+                'op.blocked',
+                code=code,
+                why=BLOCK_WHY.get(code, 'blocked'),
+                action=action,
+            )
+            self.note_step('turn-on', 'blocked')
+        except Exception:
+            pass
 
     def matches_plan(self, op):
         o = self.o
@@ -670,7 +1196,38 @@ class OptimizerControl:
             op = copy.deepcopy(self.operation)
             if not op or op.get('status') not in ('pending', 'starting', 'waiting'):
                 return
-            if now >= op['expiresAt'] or self.deadline is None or time.monotonic() >= self.deadline:
+            expired = (
+                now >= op['expiresAt'] or self.deadline is None or time.monotonic() >= self.deadline
+            )
+            policy = op.get('policy') if op['firstPlan'] else o.state.get('demandPolicy')
+            if (
+                expired
+                and not op['startRequested']
+                and manager.enabled(policy)
+                and (o.live or {}).get('provider', {}).get('online')
+                and op.get('extended', 0) < MANAGER_ON_ROUNDS
+            ):
+                # Oct 24: the 600 s limit is a provider Start's. The Manager's On over a Darkbloom
+                # that runs waits longer (its refusals say why), but not for ever: a wait that
+                # never clears (a catalog that keeps failing) ends in the blocker below.
+                self.operation['expiresAt'] = op['expiresAt'] = now + INTENT_SECONDS
+                self.operation['extended'] = op['extended'] = op.get('extended', 0) + 1
+                self.deadline = time.monotonic() + INTENT_SECONDS
+                self.save()
+            elif expired and op.get('extended'):
+                bloom_events.emit(
+                    'op.timeout', step='readiness', waited=waited_seconds(op, now), code='timeout'
+                )
+                self.block(
+                    'The Manager could not turn on: %s Automatic switching stays Manual; once that clears, turn the Manager on again.'
+                    % (op.get('waitReason') or 'Darkbloom never became ready.'),
+                    'timeout',
+                )
+                return
+            elif expired:
+                bloom_events.emit(
+                    'op.timeout', step='readiness', waited=waited_seconds(op, now), code='timeout'
+                )
                 self.block(
                     'On timed out while waiting for verified readiness. The saved plan is kept; review the status and try again.',
                     'timeout',
@@ -727,6 +1284,7 @@ class OptimizerControl:
                         startRequested=True,
                     )
                     self.save()
+                    self.note_step('provider-start', 'starting')
                 o.provider_control.action(
                     {
                         'action': 'provider-start',
@@ -741,6 +1299,7 @@ class OptimizerControl:
                 self.update_operation(
                     op, status='waiting', detail='Waiting for fresh provider status.'
                 )
+                self.note_wait('provider-status', 'waiting', op, now, provider)
                 return
         else:
             with o.lock:
@@ -754,6 +1313,7 @@ class OptimizerControl:
                 )
                 return
             if result.get('status') == 'working' or worker_running:
+                self.note_wait('provider-start', 'starting', op, now, provider)
                 return
             if result.get('status') != 'completed':
                 self.fail_operation(
@@ -766,7 +1326,7 @@ class OptimizerControl:
             if provider['status'] != 'running':
                 self.fail_operation(
                     op,
-                    'The provider is not running after Start. Check the model controls in Optimizer → Overview before trying again.',
+                    'The provider is not running after Start. Check the model controls in Control → Now before trying again.',
                     'provider-stopped',
                     'controller',
                 )
@@ -794,6 +1354,7 @@ class OptimizerControl:
                     status='waiting',
                     detail='Waiting for the current provider operation to finish.',
                 )
+                self.note_wait('provider-busy', 'waiting', op, now, provider)
                 return
         try:
             if op['firstPlan']:
@@ -801,31 +1362,38 @@ class OptimizerControl:
                     demandPolicy=op.get('policy') or saved.get('demandPolicy'),
                     models=op['models'],
                     startedAt=now,
-                    endsAt=None,
                     account=op['account'],
                     device=op['device'],
                     expectedModel=op['currentModel'],
                 )
-            current, live, raw, allowed = o.demand_resume_context(saved, op['currentModel'])
+            if op.get('takeover'):
+                current, live, raw = o.takeover_context(saved, op)
+                allowed = None
+            else:
+                current, live, raw, allowed = o.demand_resume_context(saved, op['currentModel'])
             if op['firstPlan'] and set(op['models']) != allowed:
-                raise ValueError(
-                    'Some reviewed models are no longer available. Review the model selection before turning On.'
+                raise Refusal(
+                    'Some reviewed models are no longer available. Review the model selection before turning On.',
+                    'model-selection',
+                    'configure',
                 )
         except ValueError as error:
+            # By the refusal's code, never its words (Oct 24: "then wait until the model is
+            # loaded" waited out the 600 s and the mode read Manual again).
             detail = str(error)
-            waiting = any(
-                text in detail.lower()
-                for text in ('wait', 'stale', 'battery', 'hot', 'refresh the model catalog')
-            )
-            if waiting:
-                self.update_operation(op, status='waiting', detail=detail)
+            policy = op.get('policy') if op['firstPlan'] else saved.get('demandPolicy')
+            if isinstance(error, EndpointSetup):
+                self.fail_operation(op, detail, ENDPOINT_CODE, 'controller')
+            elif isinstance(error, Refusal) and error.wait:
+                reason = detail
+                if op.get('extended') and manager.enabled(policy):
+                    detail = 'Turning the Manager on: %s' % detail  # past the Start's 600 s
+                self.update_operation(op, status='waiting', detail=detail, waitReason=reason)
+                self.note_wait('readiness', 'waiting', op, now, provider)
+            elif isinstance(error, Refusal):
+                self.fail_operation(op, detail, error.code, error.action)
             else:
-                self.fail_operation(
-                    op,
-                    detail,
-                    'readiness',
-                    'configure' if 'selection' in detail or 'model' in detail else 'controller',
-                )
+                self.fail_operation(op, detail, 'readiness', 'controller')
             return
         with o.lock:
             if not self.intent_current(op['id']):
@@ -859,16 +1427,16 @@ class OptimizerControl:
                     detail='Waiting for fresh verified readiness before turning On.',
                 )
                 self.save()
+                self.note_wait('readiness', 'waiting', op, now, provider)
                 return
             o.update_guard.require_available()
             before = copy.deepcopy(o.state)
+            bloom_events.hint('user-on')
             if op['firstPlan']:
                 o.state.update(
                     mode='demand',
                     models=[current] + [m for m in op['models'] if m != current],
-                    blockHours=2,
                     startedAt=now,
-                    endsAt=None,
                     originalModel=current,
                     expectedModel=current,
                     lastSwitchAt=raw['started_at'],
@@ -877,34 +1445,85 @@ class OptimizerControl:
                     device=op['device'],
                     demandPolicy=op['policy'],
                 )
+            elif op.get('takeover'):
+                # One state change: the Manager on, its takeover recorded (its ONE start goes
+                # through ManagerControl.take_over), what serves now as the expected selection
+                # (None for a set of 3+), and the mode change that keeps the stall ladder quiet
+                # for MODE_CHANGE_QUIET_SECONDS. The target is the Manager's home from now.
+                target = op['takeover']['target']
+                o.state.update(mode='demand', expectedModel=current, modeChangedAt=now)
+                o.state.pop('rollbackModel', None)
+                m = o.state.get('manager')
+                m = m if isinstance(m, dict) else {}
+                o.state['manager'] = m
+                home = m.get('home') or {}
+                m['takeover'] = {
+                    'id': op['id'],
+                    'target': target,
+                    'from': current or ' + '.join(manager.serving_list(raw)),
+                    'detail': op['takeover'].get('detail'),
+                    'at': now,
+                }
+                if not manager.held_home(home) and home.get('model') != target:
+                    # Home from now; a takeover that never sends its start gives it back
+                    # (manager.end_takeover): the home it replaced, or None for no home.
+                    m['takeover']['previousHome'] = copy.deepcopy(m.get('home'))
+                    m['home'] = {'model': target, 'source': 'current', 'at': now}
             else:
                 if current != o.state.get('expectedModel'):
                     o.state.update(expectedModel=current, lastSwitchAt=now)
                     o.state.pop('rollbackModel', None)
                 o.state['mode'] = 'demand'
+            if op.get('confirm'):
+                # Beta 59's Confirm (mode_confirm.py): the mode change and its options land in
+                # this one state change, or not at all (a blocked or expired On applies neither).
+                o.state['modeChangedAt'] = now
+                if op.get('releasePin'):
+                    m = o.state.get('manager')
+                    if isinstance(m, dict) and manager.pinned(m.get('home')):
+                        m.pop('home')  # the Manager runs Recommended (mode_confirm, Oct 30)
+                choice = op.get('homeChoice')
+                if isinstance(choice, str) and choice:
+                    m = o.state.get('manager')
+                    m = m if isinstance(m, dict) else {}
+                    o.state['manager'] = m
+                    m['home'] = manager.chosen_home(choice, now)
+                    if isinstance(m.get('takeover'), dict):
+                        m['takeover'].pop('previousHome', None)  # your home, kept either way
             o.state.pop('demandProposal', None)
             try:
                 o.save()
             except Exception:
                 o.state = before
                 raise
+            # On with admission closed (a stop or drain that timed out): yours to have repaired
+            # (manager.user_started; Review A1 leaves anyone else's alone).
+            o.manager.user_started(now)
             o.proposal = None
             o.status = 'optimizing'
-            o.detail = 'Automatic switching is on. The saved plan and history are preserved.'
+            o.detail = (
+                op['takeover'].get('detail')
+                if op.get('takeover')
+                else 'Automatic switching is on. The saved plan and history are preserved.'
+            )
             self.operation.update(
                 status='active',
                 detail=o.detail,
                 plan=digest({key: o.state.get(key) for key in PLAN_FIELDS}),
             )
             self.save()
+            self.note_step('turn-on', 'active')
         o.store.event(
             op['account'],
             op['device'],
             now,
             'started' if op['firstPlan'] else 'resumed',
-            current,
+            current or (op.get('takeover') or {}).get('target'),
             'Demand following enabled from the explicit On control.'
             if op['firstPlan']
+            else 'Manager turned on: it takes over from a selection it can’t keep. %s'
+            % op['takeover'].get('detail')
+            if op.get('takeover')
             else 'Saved demand plan resumed after explicit On and fresh readiness verification.',
         )
 
@@ -921,12 +1540,17 @@ class OptimizerControl:
                     and self.operation.get('id') == intent_id
                     and self.operation.get('status') in ('pending', 'starting', 'waiting')
                 ):
-                    self.block(
-                        str(error)
-                        if isinstance(error, ValueError)
-                        else 'The request could not be verified. Automatic switching stays Manual; review the status and try again.',
-                        'verification',
-                    )
+                    if isinstance(error, EndpointSetup):
+                        self.block(str(error), ENDPOINT_CODE, 'controller')
+                    elif isinstance(error, Refusal):
+                        self.block(str(error), error.code, error.action)
+                    else:
+                        self.block(
+                            str(error)
+                            if isinstance(error, ValueError)
+                            else 'The request could not be verified. Automatic switching stays Manual; review the status and try again.',
+                            'verification',
+                        )
         self.projection(now)
 
     def run(self):

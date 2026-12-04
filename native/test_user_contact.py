@@ -1,4 +1,5 @@
-"""Optional contact details: sent only with consent, confirmed before saving, removable."""
+"""Stay in touch's saved contact (beta 56 and earlier): removed once on start, website first;
+the page and /api/contact are gone (58)."""
 
 import json
 import unittest
@@ -8,6 +9,8 @@ from unittest.mock import Mock, patch
 
 import test_support_reports as base
 import user_contact as contact
+
+SAVED = {'contact': 'andrew@example.com', 'id': 'a' * 32, 'secret': 'b' * 64, 'savedAt': 1790000000}
 
 
 class FakeHistory:
@@ -25,13 +28,8 @@ class UserContactTests(unittest.TestCase):
     def setUp(self):
         self.history = FakeHistory()
         self.calls = []
-        self.code = {'POST': 200, 'DELETE': 204}
-        self.user = contact.UserContact(
-            self.history,
-            transport=self.transport,
-            now=lambda: 1790000000,
-            app_version=lambda: '1.36.35',
-        )
+        self.code = {'DELETE': 204}
+        self.user = contact.UserContact(self.history, transport=self.transport)
 
     def transport(self, method, url, body, headers, timeout):
         self.calls.append((method, url, json.loads(body), headers))
@@ -40,82 +38,50 @@ class UserContactTests(unittest.TestCase):
             raise code
         return code
 
-    def save(self, value='andrew@example.com', consent=True):
-        return self.user.action({'action': 'save', 'contact': value, 'consent': consent})
+    def save(self):
+        """A contact saved by Stay in touch before beta 56."""
+        self.history.cache(contact.CACHE_KEY, SAVED)
 
-    def test_nothing_is_saved_or_sent_by_default(self):
-        self.assertEqual(
-            self.user.status(),
-            {'schema': 1, 'contact': None, 'kind': None, 'savedAt': None, 'canChange': True},
-        )
+    def test_only_a_well_formed_saved_contact_counts(self):
+        for bad in ({}, {**SAVED, 'contact': 'nope'}, {**SAVED, 'id': 'x'}, {**SAVED, 'secret': 'y'}, 'x'):
+            with self.subTest(bad=bad):
+                self.history.cache(contact.CACHE_KEY, bad)
+                self.assertEqual(self.user.retire(), 'none')
         self.assertEqual(self.calls, [])
+        self.assertEqual((contact.kind('@copyfax'), contact.kind('a@b.co'), contact.kind('x')), ('slack', 'email', None))
 
-    def test_save_sends_once_with_a_per_install_secret_then_updates_the_same_entry(self):
-        self.assertEqual(self.save(' andrew@example.com ')['contact'], 'andrew@example.com')
-        method, url, body, headers = self.calls[0]
-        self.assertEqual((method, url), ('POST', contact.ENDPOINT))
-        self.assertEqual(set(body), {'schema', 'id', 'contact', 'kind', 'appVersion'})
-        self.assertEqual((body['kind'], body['appVersion']), ('email', '1.36.35'))
-        secret = headers['Authorization'].removeprefix('Bearer ')
-        self.assertRegex(secret, r'^[0-9a-f]{64}$')
-        self.assertNotIn(secret, json.dumps(self.user.status()))
-        self.assertEqual(self.save('@andrew s')['kind'], 'slack')
-        self.assertEqual(self.calls[1][2]['id'], body['id'])
-        self.assertEqual(self.calls[1][3]['Authorization'], headers['Authorization'])
-
-    def test_requires_consent_and_a_recognisable_contact(self):
-        for value, consent in (
-            ('andrew@example.com', False),
-            ('andrew@example.com', 'yes'),
-            ('andrew', True),
-            ('@', True),
-            ('a@b', True),
-            ('x' * 250 + '@example.com', True),
-            ('@bad\nname', True),
-            (5, True),
-        ):
-            with self.subTest(value=value, consent=consent), self.assertRaises(ValueError):
-                self.save(value, consent)
-        with self.assertRaises(ValueError):
-            self.user.action(
-                {'action': 'save', 'contact': 'a@example.com', 'consent': True, 'extra': 1}
-            )
+    def test_a_saved_contact_is_removed_once_on_start_now_stay_in_touch_is_gone(self):
+        # Beta 56 dropped Stay in touch from the UI, so nothing else could delete it.
+        self.assertEqual(self.user.retire(), 'none')
         self.assertEqual(self.calls, [])
-        self.assertIsNone(self.user.status()['contact'])
-
-    def test_unconfirmed_save_keeps_nothing(self):
-        for failure in (503, 409, OSError('offline')):
-            self.code['POST'] = failure
-            with self.subTest(failure=failure), self.assertRaises(contact.ContactError):
-                self.save()
-            self.assertIsNone(self.user.status()['contact'])
-
-    def test_remove_deletes_the_website_copy_before_forgetting(self):
         self.save()
-        ident = self.calls[0][2]['id']
-        self.code['DELETE'] = 503
-        with self.assertRaises(contact.ContactError):
-            self.user.action({'action': 'remove'})
-        self.assertEqual(self.user.status()['contact'], 'andrew@example.com')
-        self.code['DELETE'] = 204
-        self.assertIsNone(self.user.action({'action': 'remove'})['contact'])
-        self.assertEqual(
-            self.calls[-1][0:3], ('DELETE', contact.ENDPOINT, {'schema': 1, 'id': ident})
-        )
-        self.user.action({'action': 'remove'})
-        self.assertEqual(len(self.calls), 3)
+        ident, secret = SAVED['id'], 'Bearer ' + SAVED['secret']
+        with self.assertLogs('bloom.contact', 'INFO') as logged:
+            self.assertEqual(self.user.retire(), 'removed')
+        self.assertEqual(self.calls, [('DELETE', contact.ENDPOINT, {'schema': 1, 'id': ident}, self.calls[0][3])])
+        self.assertEqual(self.calls[0][3]['Authorization'], secret)
+        self.assertEqual(self.history.data[contact.CACHE_KEY], {})
+        self.assertNotIn('andrew@example.com', '\n'.join(logged.output))
+        # Once: nothing saved any more, nothing sent at the next start.
+        self.assertEqual(self.user.retire(), 'none')
+        self.assertEqual(len(self.calls), 1)
 
-    def test_phone_and_offline_copies_cannot_change_it(self):
-        with self.assertRaises(contact.ContactError) as result:
-            self.user.action(
-                {'action': 'save', 'contact': 'a@example.com', 'consent': True}, remote=True
-            )
-        self.assertEqual(result.exception.status, 'phone')
-        self.assertFalse(self.user.status(remote=True)['canChange'])
+    def test_an_unconfirmed_removal_keeps_it_and_the_next_start_tries_again(self):
+        self.save()
+        for failure in (503, OSError('offline')):
+            self.code['DELETE'] = failure
+            with self.subTest(failure=failure), self.assertLogs('bloom.contact', 'INFO'):
+                self.assertEqual(self.user.retire(), 'failed')
+            self.assertEqual(self.history.data[contact.CACHE_KEY]['contact'], 'andrew@example.com')
+        self.code['DELETE'] = 404  # the website no longer has it: gone here too
+        self.assertEqual(self.user.retire(), 'removed')
+        self.assertEqual(self.history.data[contact.CACHE_KEY], {})
+        # A copy that can't reach the website (setup preview) sends nothing.
+        self.save()
+        sent = len(self.calls)
         self.user.network_enabled = False
-        with self.assertRaises(contact.ContactError):
-            self.save()
-        self.assertEqual(self.calls, [])
+        self.assertEqual(self.user.retire(), 'unavailable')
+        self.assertEqual(len(self.calls), sent)
 
     def test_transport_identifies_bloom_and_never_follows_redirects(self):
         response = Mock(status=200)
@@ -126,7 +92,7 @@ class UserContactTests(unittest.TestCase):
         with patch.object(contact.urllib.request, 'build_opener', return_value=opener) as build:
             self.assertEqual(
                 contact._transport(
-                    'POST', contact.ENDPOINT, b'{}', {'Authorization': 'Bearer x'}, 8
+                    'DELETE', contact.ENDPOINT, b'{}', {'Authorization': 'Bearer x'}, 8
                 ),
                 200,
             )
@@ -135,8 +101,11 @@ class UserContactTests(unittest.TestCase):
         self.assertEqual(build.call_args.args[0].proxies, {})
         self.assertIsInstance(build.call_args.args[1], contact._NoRedirect)
         response.read.assert_not_called()
-        with self.assertRaises(ValueError):
-            contact._transport('POST', 'https://example.com/', b'{}', {}, 8)
+        for method, url in (('DELETE', 'https://example.com/'), ('POST', contact.ENDPOINT)):
+            with self.assertRaises(ValueError):
+                contact._transport(method, url, b'{}', {}, 8)
+
+
 
 
 class ContactHTTPTests(unittest.TestCase):
@@ -144,56 +113,32 @@ class ContactHTTPTests(unittest.TestCase):
     tearDown = base.SupportHTTPTests.tearDown
     url = base.SupportHTTPTests.url
 
-    def request(self, data=None, server=None, headers=None):
-        server = server or self.local
-        url = self.url(server, '/api/contact')
-        if data is None:
-            request = urllib.request.Request(url, headers=headers or {})
-        else:
+    def test_the_route_is_gone(self):
+        for data in (None, b'{"action": "remove"}'):
             request = urllib.request.Request(
-                url,
-                data=json.dumps(data).encode(),
-                headers=headers
-                if headers is not None
-                else {'Content-Type': 'application/json', 'X-Bloom-Action': 'contact'},
+                self.url(self.local, '/api/contact'),
+                data=data,
+                headers={'Content-Type': 'application/json', 'X-Bloom-Action': 'contact'},
             )
-        with urllib.request.urlopen(request, timeout=3) as response:
-            self.assertEqual(response.headers['Cache-Control'], 'no-store')
-            return json.load(response)
+            with self.subTest(post=data is not None), self.assertRaises(urllib.error.HTTPError) as result:
+                urllib.request.urlopen(request, timeout=3)
+            self.assertIn(result.exception.code, (403, 404, 501))  # an unknown route
+            result.exception.close()
 
-    def test_status_save_and_remove_over_http(self):
-        sent = []
-        self.collector.contact.network_enabled = True
-        self.collector.contact.transport = lambda method, url, body, headers, timeout: (
-            sent.append(method) or (200 if method == 'POST' else 204)
-        )
-        self.assertIsNone(self.request()['contact'])
-        self.assertEqual(
-            self.request({'action': 'save', 'contact': '@copyfax', 'consent': True})['contact'],
-            '@copyfax',
-        )
-        self.assertEqual(self.request()['kind'], 'slack')
-        self.assertIsNone(self.request({'action': 'remove'})['contact'])
-        self.assertEqual(sent, ['POST', 'DELETE'])
-
-    def test_rejects_missing_action_header_phone_and_bad_input(self):
-        self.collector.contact.network_enabled = True
-        self.collector.contact.transport = Mock(return_value=200)
-        with self.assertRaises(urllib.error.HTTPError) as result:
-            self.request({'action': 'remove'}, headers={'Content-Type': 'application/json'})
-        self.assertEqual(result.exception.code, 403)
-        with self.assertRaises(urllib.error.HTTPError) as result:
-            self.request(
-                {'action': 'save', 'contact': 'a@example.com', 'consent': True},
-                self.phone,
-                {**self.phone_headers, 'X-Bloom-Action': 'contact'},
-            )
-        self.assertEqual(result.exception.code, 403)
-        with self.assertRaises(urllib.error.HTTPError) as result:
-            self.request({'action': 'save', 'contact': 'nope', 'consent': True})
-        self.assertEqual(result.exception.code, 400)
-        self.assertIn('Slack handle', json.load(result.exception)['error'])
-        self.collector.contact.transport.assert_not_called()
+    def test_collector_start_removes_a_saved_contact_once_after_startup(self):
+        started = []
+        with patch('collector.threading.Thread') as thread, patch.object(
+            self.collector.contact, 'retire', side_effect=lambda: started.append(1)
+        ), patch.object(self.collector.stop, 'wait', return_value=False) as wait, patch.multiple(
+            self.collector, network=Mock(), optimizer=Mock(), web_push=Mock(),
+            outside_alarm=None, darkbloom_setup=None,
+        ):
+            self.collector.contact.network_enabled = True
+            self.collector.start()
+            # The last thread started is the one-shot removal: run it here.
+            thread.call_args_list[-1].kwargs['target']()
+        self.assertEqual(started, [1])
+        wait.assert_called_with(30)
 
 
 if __name__ == '__main__':

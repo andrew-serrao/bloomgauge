@@ -177,7 +177,7 @@ class ForecastJournal:
                 'at': now,
                 'recordedPackets': count,
                 'models': sorted(result, key=lambda r: r['model']),
-                'basis': 'Immutable issued forecasts; hourly checkpoints with non-overlapping fully warm same-model paid outcomes. Missing or switched windows are censored, not zero.',
+                'basis': 'Immutable issued estimates; hourly checkpoints with non-overlapping fully warm same-model paid outcomes. Missing or switched windows are censored, not zero.',
                 'creditOutcomeStatus': 'Outcomes use the currently settled ledger and may change with later corrections; issued predictions never change.',
                 'intervalCalibration': 'not_available',
             }

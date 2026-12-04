@@ -1,0 +1,208 @@
+/* Earnings detail (widgets.tsx EarningsPanel and CreditsPanel; redesign pass 2, spec §4).
+   Semantic tokens only (app/instrument.css). This file loads before globals.css, so every rule
+   carries two classes to win over the older .earnings-panel rules. */
+
+/* The card's header: the plain title, then the metric and the period on the right (under the
+   title on a phone, side by side). */
+.earnings-panel.earnings-detail {
+  gap: 0;
+}
+.earnings-detail .earnings-detail-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+  min-width: 0;
+}
+.earnings-detail .earnings-detail-head > .std-card-title {
+  margin: 0;
+}
+.earnings-detail .earnings-detail-pickers {
+  display: flex;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.earnings-detail .earnings-detail-pickers .range-picker {
+  display: flex;
+  gap: var(--space-2);
+}
+/* The model filter: its own row, never clipped ("All models + rewards" at 390 px). */
+.earnings-detail .earnings-detail-filter {
+  display: flex;
+  min-width: 0;
+  margin: var(--space-2) 0 var(--space-4);
+}
+.earnings-detail .earnings-detail-filter .choice[data-slot='select-trigger'] {
+  width: auto;
+  min-width: 220px;
+  max-width: 100%;
+}
+@media (max-width: 680px) {
+  .earnings-detail .earnings-detail-pickers {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+  .earnings-detail .earnings-detail-pickers .range-picker,
+  .earnings-detail
+    .earnings-detail-pickers
+    .choice[data-slot='select-trigger'] {
+    width: 100%;
+    min-width: 0;
+  }
+  .earnings-detail .earnings-detail-filter .choice[data-slot='select-trigger'] {
+    width: 100%;
+    min-width: 0;
+  }
+}
+
+/* The period's total and the chart. */
+.earnings-detail.earnings-panel .chart-summary {
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+}
+.earnings-detail.earnings-panel .chart-summary strong {
+  font-size: 34px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-1);
+}
+.earnings-detail.earnings-panel .chart-summary > span {
+  color: var(--text-2);
+}
+/* The chart inside the card's padding: its y-axis labels line up with the title (pass 3). */
+.earnings-detail.earnings-panel .earnings-chart {
+  margin-inline: 0;
+}
+.earnings-detail.earnings-panel .projection-legend {
+  margin-top: 0;
+  color: var(--text-2);
+}
+.earnings-detail .earnings-detail-projection {
+  margin: var(--space-2) 0 0;
+  font-size: 14px;
+  color: var(--text-2);
+}
+.earnings-detail .earnings-detail-projection strong {
+  font-weight: 600;
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+}
+
+/* By model: a plain heading over the list. */
+.earnings-detail.earnings-panel .model-period-caption {
+  margin: var(--space-5) 0 var(--space-3);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.earnings-detail.earnings-panel .earnings-breakdown {
+  border-top-color: var(--line);
+}
+.earnings-detail.earnings-panel .earnings-breakdown span {
+  color: var(--text-2);
+  text-transform: none;
+}
+.earnings-detail.earnings-panel .model-share-track {
+  background: var(--surface-2);
+}
+.earnings-detail.earnings-panel > .std-rows-foot {
+  margin-top: var(--space-4);
+}
+.earnings-detail.earnings-panel .std-row-more > p {
+  margin: 0;
+}
+
+/* Credits: the plain title, the summary folded. */
+.credits-panel.std-card > .std-card-title {
+  margin-bottom: var(--space-2);
+}
+.credits-panel.std-card .credit-summary-fold .credit-summary {
+  margin: 0;
+}
+/* The pickers: one row from the left on a Mac; two by two on a phone, each the full cell. */
+.credits-panel.std-card > .chart-toolbar {
+  justify-content: flex-start;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+@media (max-width: 680px) {
+  .credits-panel.std-card > .chart-toolbar {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-2);
+    margin-bottom: var(--space-4);
+  }
+  .credits-panel.std-card > .chart-toolbar > *,
+  .credits-panel.std-card > .chart-toolbar .choice[data-slot='select-trigger'],
+  .credits-panel.std-card > .chart-toolbar .range-picker {
+    width: 100%;
+    min-width: 0;
+  }
+}
+/* The summary: four stats in one block, two by two, divided by hairlines (spec §3: a stat is
+   never a card of its own). */
+.credits-panel.std-card .credit-summary {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0;
+}
+.credits-panel.std-card .credit-summary > div {
+  gap: 2px;
+  padding: var(--space-3) 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+.credits-panel.std-card .credit-summary > div:nth-child(odd) {
+  padding-right: var(--space-4);
+}
+.credits-panel.std-card .credit-summary > div:nth-child(even) {
+  padding-left: var(--space-4);
+  border-left: 1px solid var(--line);
+}
+.credits-panel.std-card .credit-summary > div:nth-child(n + 3) {
+  border-top: 1px solid var(--line);
+}
+.credits-panel.std-card .credit-summary span {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+.credits-panel.std-card .credit-summary small {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-2);
+}
+.credits-panel.std-card .credit-summary strong {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 28px;
+  color: var(--text-1);
+}
+/* On a Mac: the four in one row. */
+@media (min-width: 681px) {
+  .credits-panel.std-card .credit-summary {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .credits-panel.std-card .credit-summary > div:nth-child(n) {
+    padding: var(--space-3) var(--space-4);
+    border-top: 0;
+    border-left: 1px solid var(--line);
+  }
+  .credits-panel.std-card .credit-summary > div:first-child {
+    padding-left: 0;
+    border-left: 0;
+  }
+}
+/* The list: neutral rows, hairlines between them; amounts in text-1, not green. */
+.credits-panel.std-card .credit-row {
+  border-bottom-color: var(--line);
+}
+.credits-panel.std-card .credit-row > div > span {
+  color: var(--text-2);
+}
+.credits-panel.std-card .credit-row > strong {
+  color: var(--text-1);
+}

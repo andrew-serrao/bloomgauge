@@ -1,0 +1,495 @@
+/* "Instrument" design layer (design pass, 1.63). Loaded after globals.css, so at equal
+   specificity it wins. Approved direction (Andrew, Oct 19): 6 type sizes (11, 12, 14, 17,
+   22, 34), 3 weights (400, 500, 600), a 4 px grid, 2 radii (6 controls, 10 panels) plus a
+   pill, tabular numerals everywhere, one selected state (raised surface, never green), and
+   green only for "pays well / serving". The semantic tokens below are the names new code
+   should use; the generated --c-<hex> palette (theme-palette.css) stays for older rules.
+   The CSS in globals.css and components/dashboard/*.css was snapped to the same scale. */
+
+:root,
+.dark {
+  --surface-0: #0b0e13;
+  --surface-1: #11151c;
+  --surface-2: #1a212c;
+  --line: #232b38;
+  --line-strong: #344054;
+  --text-1: #edf1f7;
+  --text-2: #a3aebf;
+  --text-3: #7d8899;
+  --accent: #5fe0a0;
+  --accent-bg: rgba(95, 224, 160, 0.13);
+  --zone-great: #5fe0a0;
+  --zone-good: #3fa874;
+  --zone-fair: #5e6f86;
+  --warn: #e8c170;
+  --bad: #ff8f96;
+  --info: #6fa8ff;
+  --series-1: #5fe0a0;
+  --series-2: #e8c170;
+  --series-3: #6fa8ff;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --radius-control: 6px;
+  --radius-panel: 10px;
+  --target: 32px;
+  /* Pass 2 kit: the gap between a screen's cards and the page's side gutter (phone values
+     below). */
+  --card-gap: 16px;
+  --gutter: 24px;
+  /* The shadcn names follow the new surfaces. */
+  --background: var(--surface-0);
+  --foreground: var(--text-1);
+  --card: var(--surface-1);
+  --muted: var(--surface-2);
+  --muted-foreground: var(--text-2);
+  --border: var(--line);
+  --radius: 10px;
+}
+:root[data-theme='light'] {
+  --surface-0: #f3f5f8;
+  --surface-1: #ffffff;
+  --surface-2: #eceff4;
+  --line: #e0e5ec;
+  --line-strong: #c5cdd9;
+  --text-1: #0f1720;
+  --text-2: #465366;
+  --text-3: #667386;
+  --accent: #0b7f4f;
+  --accent-bg: rgba(11, 127, 79, 0.1);
+  --zone-great: #0b7f4f;
+  --zone-good: #3e9e70;
+  --zone-fair: #8a97ab;
+  --warn: #9a6a00;
+  --bad: #c23a44;
+  --info: #1f5fcc;
+  --series-1: #0b7f4f;
+  --series-2: #b07a00;
+  --series-3: #1f5fcc;
+}
+@media (max-width: 680px) {
+  :root,
+  .dark {
+    --target: 44px;
+  }
+}
+
+/* Base: 14/20 body, tabular numerals on the whole app so columns line up. */
+body {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+button,
+input,
+select,
+textarea {
+  font-variant-numeric: inherit;
+}
+.eyebrow {
+  font-size: 11px;
+  line-height: 14px;
+  letter-spacing: 0.06em;
+  font-weight: 600;
+  color: var(--text-3);
+}
+.panel {
+  border-radius: var(--radius-panel);
+  padding: var(--space-4);
+}
+.panel-heading {
+  margin-bottom: var(--space-4);
+}
+
+/* Desktop chrome: bar 48, tabs 32, sub tabs 36 with an underline, content gutter 24. */
+@media (min-width: 681px) {
+  .dashboard {
+    max-width: 1280px;
+    padding: 0 var(--space-5);
+  }
+  .topbar {
+    height: 48px;
+    border-bottom-color: var(--line);
+  }
+  .desktop-primary-nav {
+    gap: var(--space-1);
+    margin: 0;
+    padding: var(--space-2) 0;
+    border-bottom: 0;
+  }
+  .desktop-primary-nav button {
+    gap: var(--space-2);
+    min-height: var(--target);
+    height: var(--target);
+    padding: 0 var(--space-3);
+    border: 0;
+    border-radius: var(--radius-control);
+    color: var(--text-2);
+    font-size: 14px;
+    font-weight: 500;
+  }
+  .desktop-primary-nav button[aria-current='page'] {
+    background: var(--surface-2);
+    border: 0;
+    color: var(--text-1);
+  }
+  .desktop-subnav {
+    gap: var(--space-5);
+    margin-bottom: var(--space-4);
+    border-bottom: 1px solid var(--line);
+  }
+  .desktop-subnav button {
+    min-height: 36px;
+    padding: 0;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    margin-bottom: -1px;
+    background: transparent;
+    color: var(--text-2);
+    font-size: 14px;
+    font-weight: 500;
+  }
+  .desktop-subnav button[aria-current='page'] {
+    background: transparent;
+    border-bottom-color: var(--text-1);
+    color: var(--text-1);
+  }
+  .desktop-subnav .app-subnav-here {
+    min-height: 36px;
+  }
+}
+
+/* A More page's name beside "← More" (pass 3, app-navigation.tsx): drawn as the selected sub
+   tab, since the header says only "More". */
+.app-subnav-here {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  margin-bottom: -1px;
+  border-bottom: 2px solid var(--text-1);
+  color: var(--text-1);
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Phone chrome: 44 px targets, underline sub tabs, a quiet bottom bar. */
+@media (max-width: 680px) {
+  .app-subnav {
+    gap: var(--space-5);
+    min-height: 44px;
+    padding: 0 var(--gutter);
+    margin-bottom: var(--space-3);
+    border-bottom: 1px solid var(--line);
+    background: var(--surface-0);
+  }
+  .app-subnav button {
+    flex: 0 0 auto;
+    min-height: 44px;
+    padding: 0;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    margin-bottom: -1px;
+    color: var(--text-2);
+    font-size: 14px;
+    font-weight: 500;
+  }
+  .app-subnav button[aria-current='page'] {
+    background: transparent;
+    border-bottom-color: var(--text-1);
+    color: var(--text-1);
+  }
+  .app-subnav .app-subnav-here {
+    min-height: 44px;
+  }
+  .app-bottom-nav {
+    border-top: 1px solid var(--line);
+    background: var(--surface-0);
+    box-shadow: none;
+  }
+  .app-bottom-nav button {
+    min-height: 48px;
+    border-radius: var(--radius-control);
+    color: var(--text-3);
+    font-size: 11px;
+    font-weight: 500;
+  }
+  .app-bottom-nav button[aria-current='page'] {
+    background: transparent;
+    color: var(--text-1);
+    font-weight: 600;
+  }
+  .mobile-app .topbar {
+    background: var(--surface-0);
+  }
+}
+
+/* One segmented control for ranges, tabs and toggles. */
+[data-slot='tabs-list'],
+.app-result-toggle {
+  min-height: var(--target);
+  height: auto;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: calc(var(--radius-control) + 2px);
+  background: var(--surface-1);
+}
+[data-slot='tabs-trigger'],
+.app-result-toggle button {
+  min-height: calc(var(--target) - 6px);
+  border-radius: var(--radius-control);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+@media (max-width: 680px) {
+  [data-slot='tabs-trigger'],
+  .app-result-toggle button {
+    font-size: 14px;
+  }
+}
+[data-slot='tabs-trigger'][data-active],
+.app-result-toggle button[aria-pressed='true'] {
+  background: var(--surface-2) !important;
+  /* The ring is the selected mark: no border under it (globals.css's green one went). */
+  box-shadow: 0 0 0 1px var(--line-strong);
+  color: var(--text-1) !important;
+}
+
+/* The glyph stays 22 px; the tappable box grows to the target. */
+.info-tip-button {
+  position: relative;
+}
+.info-tip-button::after {
+  content: '';
+  position: absolute;
+  inset: calc((22px - var(--target)) / 2);
+}
+
+/* One selected state: a raised surface with a ring and brighter text, never a green fill.
+   Calendar-style cells (.daily-cell, .weekly-cell) keep their own marks. Not Control's mode
+   tiles (one choice that must read at a glance) nor the Rules picker (the kit's segmented
+   control): both are below (pass 3). */
+
+/* Control › Now's mode tiles (Manual · Manager · Autopilot), pass 3: the one that's on reads at a
+   glance in both themes, as the chosen model row does: the accent border, a pale accent fill
+   and a check (optimizer-control.tsx). A preview is the same tile with its Preview tag. */
+.optimizer-mode-picker button[aria-pressed='true'] {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  color: var(--text-1);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.optimizer-mode-picker button[aria-pressed='true'] > svg {
+  color: var(--accent);
+}
+.optimizer-mode-picker button {
+  position: relative;
+}
+.optimizer-mode-picker .mode-check {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+  width: 18px;
+  height: 18px;
+  color: var(--accent);
+}
+
+/* Manager Switching Rules' Off · Default rules · Custom rules: the kit's one segmented control
+   (.app-result-toggle above), as wide as its words, full width on a phone (pass 3). */
+.switch-rules-who.app-result-toggle {
+  gap: 0;
+  margin: 0 0 0 auto;
+}
+.switch-rules-who.app-result-toggle button {
+  flex: 0 1 auto;
+  padding: 0 var(--space-3);
+  border: 0;
+  font-weight: 500;
+  white-space: nowrap;
+}
+@media (max-width: 680px) {
+  .switch-rules-who.app-result-toggle {
+    width: 100%;
+    margin: 0;
+  }
+  .switch-rules-who.app-result-toggle button {
+    flex: 1 1 0;
+    padding: 0 var(--space-2);
+  }
+}
+/* One switch everywhere (pass 3): the offline notices' switches (.manager-excursions, More ›
+   Settings) and a rule's Allowed switch draw the kit's SwitchRow switch (std-rows.css
+   .std-switch-row input): a raised track with a muted knob off, the green track with a light
+   knob on, in both themes. */
+.manager-excursions input[type='checkbox'],
+.rule-switch {
+  width: 44px;
+  height: 26px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--line-strong);
+}
+.manager-excursions input[type='checkbox']::after {
+  background: var(--text-3);
+}
+.manager-excursions input[type='checkbox']:checked,
+.rule-switch[aria-checked='true'] {
+  background: var(--zone-good);
+  border-color: var(--zone-good);
+}
+.manager-excursions input[type='checkbox']:checked::after,
+.rule-switch[aria-checked='true'] span {
+  background: var(--text-1);
+}
+:root[data-theme='light']
+  .manager-excursions
+  input[type='checkbox']:checked::after,
+:root[data-theme='light'] .rule-switch[aria-checked='true'] span {
+  background: var(--surface-1);
+}
+.manager-excursions input[type='checkbox']:focus-visible,
+.rule-switch:focus-visible {
+  outline: 2px solid var(--info);
+  outline-offset: 3px;
+}
+.rule-switch {
+  padding: 4px;
+}
+.rule-switch span {
+  width: 18px;
+  height: 18px;
+  background: var(--text-3);
+}
+/* "Control › Now" inside the Rules answer or note: an inline link in the line's own words. */
+.switch-rules-link {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-1);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.switch-rules-link:hover {
+  color: var(--accent);
+}
+
+/* Selects and the small buttons next to them share one control height and radius. */
+.app-result-toggle button:not([aria-pressed='true']) {
+  background: transparent;
+  border-color: transparent;
+}
+[data-slot='select-trigger'],
+.choice[data-slot='select-trigger'] {
+  min-height: var(--target);
+  border-radius: var(--radius-control);
+  border: 1px solid var(--line);
+  background: var(--surface-1);
+  color: var(--text-1);
+  font-weight: 500;
+}
+
+/* Pass 2 kit: an outline button shows its edge (the default border is the card's hairline, so
+   "Stop" or "Restart" read as plain text) and is a full target: 44 px tall on a phone. */
+[data-slot='button'].border-border {
+  border-color: var(--line-strong);
+  min-height: var(--target);
+}
+[data-slot='button'].border-border:hover:not(:disabled) {
+  border-color: var(--text-3);
+}
+@media (max-width: 680px) {
+  [data-slot='button']:is(.h-8, .h-7, .h-9) {
+    min-height: var(--target);
+  }
+}
+
+/* The settings segmented controls (View, Appearance, Temperature) are the one segmented style
+   too, with its one selected state: a raised surface with a ring, never a green fill. */
+.appearance-choices {
+  gap: 0;
+  min-height: var(--target);
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: calc(var(--radius-control) + 2px);
+  background: var(--surface-1);
+}
+.appearance-choices button {
+  min-height: calc(var(--target) - 6px);
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-control);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+.appearance-choices button:hover {
+  background: transparent;
+  color: var(--text-1);
+}
+.appearance-choices button[aria-checked='true'] {
+  background: var(--surface-2);
+  box-shadow: 0 0 0 1px var(--line-strong);
+  color: var(--text-1);
+  font-weight: 500;
+}
+@media (max-width: 680px) {
+  .appearance-choices button {
+    min-height: calc(var(--target) - 6px);
+    font-size: 14px;
+  }
+}
+
+/* Design pass, slice 2 (1.63): the phone's side gutter and card gap, bold text on the 3-weight
+   scale, and one look for an empty state. */
+@media (max-width: 680px) {
+  :root,
+  .dark {
+    --gutter: 16px;
+    --card-gap: 12px;
+  }
+}
+/* The browser's bold is 700; the scale stops at 600. */
+strong,
+b,
+th {
+  font-weight: 600;
+}
+/* Empty states, two looks. A note says in one sentence why a card has nothing yet (14/20, quiet,
+   flush with the card's own text). A panel stands where a chart or table would be: the same
+   words in a dashed box the height of what is missing, centred. `.dashboard` raises the weight
+   over each component's own rule. */
+.dashboard :is(.analysis-compare-note, .control-setup-first, .home-empty) {
+  margin: 0;
+  padding: 0;
+  max-width: none;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--text-2);
+}
+.dashboard
+  :is(.empty, .pulse-bars-empty, .mly-empty, .contribution-empty, .layout-empty) {
+  display: grid;
+  place-content: center;
+  gap: var(--space-2);
+  min-height: 120px;
+  margin: 0;
+  padding: var(--space-4) var(--space-5);
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-panel);
+  color: var(--text-2);
+  font-size: 14px;
+  line-height: 20px;
+  text-align: center;
+}

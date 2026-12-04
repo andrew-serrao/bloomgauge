@@ -179,8 +179,7 @@ class ManualRuntimeTests(unittest.TestCase):
     def test_stale_or_forged_manual_ack_cannot_admit_automatic_switch(self):
         self.o.state.update(requestedVerifyRuntime=True)
         self.o.state['pending'] = {
-            'kind': 'automatic',
-            'automaticMode': 'week',
+            'kind': 'demand',
             'model': 'b',
             'verifyRuntime': True,
         }

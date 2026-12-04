@@ -17,7 +17,6 @@ const snapshot = () => ({
   status: 'ready',
   detail: 'Recording observations',
   selected: ['model-a'],
-  blockHours: 2,
   busy: false,
   canManage: true,
   controlVersion: 'revision',
@@ -34,11 +33,7 @@ const snapshot = () => ({
       },
     },
   ],
-  combinations: {
-    candidates: [{ id: 'pair', models: ['model-a', 'model-b'] }],
-    results: [],
-    plan: null,
-  },
+  pairResults: [],
   events: [{ at: 99, detail: 'Provider became busy' }],
   warmup: { status: 'ready', detail: 'Ready for work' },
 });
@@ -59,13 +54,13 @@ test('incomplete success payloads cannot replace the ready optimizer', () => {
     { ...snapshot(), models: null },
     { ...snapshot(), selected: 'model-a' },
     { ...snapshot(), events: [null] },
-    { ...snapshot(), blockHours: null },
+    { ...snapshot(), controlVersion: null },
   ]) {
     assert.equal(validOptimizerResponse(value), false);
   }
 });
 
-test('malformed nested model and combination evidence is rejected before rendering', () => {
+test('malformed nested model and pair evidence is rejected before rendering', () => {
   const malformed = [
     { models: [{ id: 'a', name: 'A', available: true, evidence: null }] },
     {
@@ -73,19 +68,11 @@ test('malformed nested model and combination evidence is rejected before renderi
         { id: 'a', name: 'A', available: true, evidence: { timeSlots: {} } },
       ],
     },
+    { pairResults: { id: 'pair' } },
     {
-      combinations: {
-        candidates: [{ id: 'pair', models: 'a+b' }],
-        results: [],
-      },
-    },
-    {
-      combinations: {
-        candidates: [],
-        results: [
-          { id: 'pair', name: 'Pair', evidence: { perModel: { a: null } } },
-        ],
-      },
+      pairResults: [
+        { id: 'pair', name: 'Pair', evidence: { perModel: { a: null } } },
+      ],
     },
   ];
   for (const changed of malformed)
@@ -103,12 +90,11 @@ const demand = () => ({
   policy: {
     minRunMinutes: 60,
     confirmationMinutes: 10,
-    improvementPercent: 20,
-    planningMinutes: 60,
-    minimumNetUsd: 0.02,
     maxSwitchesPerDay: 4,
     maxDowntimeMinutes: 20,
     memoryHeadroomGB: 2,
+    managerStrategy: 1,
+    managerExcursions: 1,
   },
   planningMinutes: 60,
   baseline: null,
@@ -123,73 +109,7 @@ const demand = () => ({
   runs: [],
   confirmation: null,
 });
-test('baseline learning validates policy and sample coverage without requiring old responses to have it', () => {
-  const base = {
-    ...snapshot(),
-    mode: 'demand',
-    demandAuto: {
-      ...demand(),
-      baselineLearning: { enabled: true, trialsUsed: 1 },
-    },
-  };
-  assert.equal(validOptimizerResponse(base), true);
-  for (const value of [
-    { enabled: 'true', trialsUsed: 1 },
-    { enabled: true, trialsUsed: null },
-  ])
-    assert.equal(
-      validOptimizerResponse({
-        ...base,
-        demandAuto: { ...base.demandAuto, baselineLearning: value },
-      }),
-      false,
-    );
-  assert.equal(
-    validOptimizerResponse({
-      ...base,
-      demandAuto: {
-        ...base.demandAuto,
-        policy: { ...demand().policy, baselineLearningEnabled: 5 },
-      },
-    }),
-    false,
-  );
-});
-test('data gathering status is optional and rejects malformed windows', () => {
-  const base = { ...snapshot(), mode: 'demand', demandAuto: { ...demand() } };
-  for (const value of [
-    undefined,
-    { active: false },
-    {
-      active: true,
-      startedAt: 1,
-      endsAt: 86401,
-      seconds: 86400,
-      remainingSeconds: 3600,
-    },
-  ])
-    assert.equal(
-      validOptimizerResponse({
-        ...base,
-        demandAuto: { ...base.demandAuto, dataGathering: value },
-      }),
-      true,
-    );
-  for (const value of [
-    {},
-    { active: 'yes' },
-    { active: true, startedAt: 1, endsAt: null, remainingSeconds: 5 },
-    [],
-  ])
-    assert.equal(
-      validOptimizerResponse({
-        ...base,
-        demandAuto: { ...base.demandAuto, dataGathering: value },
-      }),
-      false,
-    );
-});
-test('recorded decision history and partial trial fields reject malformed containers', () => {
+test('recorded decision history rejects malformed containers', () => {
   const entry = {
     id: 1,
     at: 90,
@@ -260,361 +180,77 @@ test('demand mode accepts empty evidence and rejects malformed live decision con
     );
 });
 
-test('trial progress and unknown money render safely while malformed metrics are rejected', () => {
-  const trial = {
-    runId: 1,
-    model: 'nemotron',
-    current: true,
-    status: 'running',
-    warmSeconds: 300,
-    trialMinutes: 20,
-    requests: 0,
-    tokens: 0,
-    paidWarmSeconds: 180,
-    usd: 0,
-    usdPerHour: 0,
-    firstTrafficSeconds: null,
-    idlePercent: 100,
-  };
-  const base = {
-    ...snapshot(),
-    mode: 'demand',
-    demandAuto: {
-      ...demand(),
-      activity: { fresh: true, idleSeconds: 300 },
-      trial,
-    },
-  };
-  assert.equal(validOptimizerResponse(base), true);
-  for (const changed of [
-    { warmSeconds: null },
-    { usd: {} },
-    { firstTrafficSeconds: NaN },
-    { status: {} },
-    { model: [] },
-    { paidWarmSeconds: undefined },
-  ]) {
-    assert.equal(
-      validOptimizerResponse({
-        ...base,
-        demandAuto: { ...base.demandAuto, trial: { ...trial, ...changed } },
-      }),
-      false,
-    );
-  }
-  assert.equal(
-    validOptimizerResponse({
-      ...base,
-      demandAuto: {
-        ...base.demandAuto,
-        activity: { fresh: true, idleSeconds: {} },
-      },
-    }),
-    false,
-  );
-  assert.equal(
-    validOptimizerResponse({
-      ...base,
-      demandAuto: {
-        ...base.demandAuto,
-        policy: { ...demand().policy, idleEscapeMinutes: NaN },
-      },
-    }),
-    false,
-  );
-});
-
-test('fallback preference accepts old responses and validates live reliability metrics and opt-out', () => {
-  const f = {
-    model: 'gpt-oss-20b',
-    enabled: true,
-    qualified: true,
-    current: false,
-    eligible: true,
-    status: 'ready',
-    reason: 'Recent paid traffic',
-    holdReason: null,
-    selection: null,
-    warmMinutes: 60,
-    windows: 12,
-    trafficWindows: 11,
-    trafficPercent: 91.67,
-    usdPerHour: 0.04,
-    paidJobs: 50,
-    asOf: 99,
-    expiresAt: 86499,
-  };
-  const base = {
-    ...snapshot(),
-    mode: 'demand',
-    demandAuto: {
-      ...demand(),
-      policy: { ...demand().policy, fallbackEnabled: 0 },
-      fallback: f,
-    },
-  };
-  assert.equal(validOptimizerResponse(base), true);
-  for (const change of [
-    { qualified: 1 },
-    { trafficWindows: undefined },
-    { warmMinutes: null },
-    { usdPerHour: {} },
-    { model: [] },
-    { holdReason: {} },
-    { status: null },
-  ])
-    assert.equal(
-      validOptimizerResponse({
-        ...base,
-        demandAuto: { ...base.demandAuto, fallback: { ...f, ...change } },
-      }),
-      false,
-    );
-  for (const v of [true, -1, 2, '1'])
-    assert.equal(
-      validOptimizerResponse({
-        ...base,
-        demandAuto: {
-          ...base.demandAuto,
-          policy: { ...base.demandAuto.policy, fallbackEnabled: v },
-        },
-      }),
-      false,
-    );
-});
-
-test('earnings target and preferred return validate unknown money, policy and malformed data', () => {
-  const target = {
-    usdPerHour: 0.12,
-    dailyUsd: 2.88,
-    rate: null,
-    fastRate: null,
-    warmMinutes: 0,
-    asOf: null,
-    ready: false,
-    belowTarget: false,
-    status: 'learning',
-    reason: 'Learning',
-    nextCheckAt: null,
-  };
-  const preferred = {
-    model: 'gemma',
-    qualified: false,
-    eligible: false,
-    rate: null,
-    hours: 0,
-    asOf: null,
-    scope: 'all_observed_hours',
-    reason: 'Learning',
-    selection: null,
-  };
-  const a = {
+test('sections, policy keys and run fields from builds before 58 are ignored, even malformed', () => {
+  // Build 57 (still on Andrew's Mac while 58 is tested) sends the demand-following fields.
+  const legacy = {
     ...demand(),
-    policy: { ...demand().policy, targetUsdPerHour: 0.12 },
-    earningsTarget: target,
-    preferredReturn: preferred,
-  };
-  const valid = { ...snapshot(), mode: 'demand', demandAuto: a };
-  assert.equal(validOptimizerResponse(valid), true);
-  for (const change of [
-    { rate: {} },
-    { warmMinutes: null },
-    { ready: 1 },
-    { reason: [] },
-    { dailyUsd: NaN },
-    { nextCheckAt: {} },
-  ])
-    assert.equal(
-      validOptimizerResponse({
-        ...valid,
-        demandAuto: { ...a, earningsTarget: { ...target, ...change } },
-      }),
-      false,
-    );
-  for (const change of [
-    { model: null },
-    { qualified: 1 },
-    { rate: {} },
-    { hours: undefined },
-    { reason: [] },
-  ])
-    assert.equal(
-      validOptimizerResponse({
-        ...valid,
-        demandAuto: { ...a, preferredReturn: { ...preferred, ...change } },
-      }),
-      false,
-    );
-  for (const value of [0, 0.121, '0.12', true, NaN])
-    assert.equal(
-      validOptimizerResponse({
-        ...valid,
-        demandAuto: { ...a, policy: { ...a.policy, targetUsdPerHour: value } },
-      }),
-      false,
-    );
-});
-
-test('exceptional spike experiment safely validates unknown and malformed comparisons', () => {
-  const spikeReview = {
-    runId: 1,
-    incumbent: 'gemma',
-    referenceRate: 0.12,
-    trialRate: null,
-    liveRate: null,
-    status: 'measuring',
-    reason: 'Measuring',
-    at: 100,
-    deadline: 2500,
-  };
-  const base = {
-    ...snapshot(),
-    mode: 'demand',
-    demandAuto: { ...demand(), spikeReview },
-  };
-  assert.equal(validOptimizerResponse(base), true);
-  for (const change of [
-    { referenceRate: {} },
-    { incumbent: [] },
-    { trialRate: NaN },
-    { reason: null },
-    { deadline: null },
-    { status: 1 },
-  ])
-    assert.equal(
-      validOptimizerResponse({
-        ...base,
-        demandAuto: {
-          ...base.demandAuto,
-          spikeReview: { ...spikeReview, ...change },
-        },
-      }),
-      false,
-    );
-  assert.equal(
-    validOptimizerResponse({
-      ...base,
-      demandAuto: { ...base.demandAuto, fallback: {} },
-    }),
-    false,
-  );
-});
-
-test('live spike retention accepts missing legacy data but rejects malformed new fields', () => {
-  const evidence = {
-    status: 'faded',
-    reason: 'Demand faded',
-    sourceAt: 99,
-    load: 100,
-    pressure: 1.2,
-    referenceLoad: 275,
-    referencePressure: 3.4,
-  };
-  const spikeReview = {
-    runId: 1,
-    incumbent: 'gemma',
-    referenceRate: 0.12,
-    trialRate: 0,
-    liveRate: 0,
-    status: 'return',
-    reason: 'Early return',
-    at: 100,
-    deadline: 2500,
-    learning: false,
-    demand: evidence,
-  };
-  const base = {
-    ...snapshot(),
-    mode: 'demand',
-    demandAuto: { ...demand(), spikeReview },
-  };
-  assert.equal(validOptimizerResponse(base), true);
-  assert.equal(
-    validOptimizerResponse({
-      ...base,
-      demandAuto: {
-        ...base.demandAuto,
-        spikeReview: {
-          ...spikeReview,
-          demand: {
-            ...evidence,
-            status: 'unknown',
-            load: null,
-            pressure: null,
-            sourceAt: null,
-          },
+    policy: {
+      ...demand().policy,
+      managerStrategy: 0,
+      improvementPercent: 20,
+      planningMinutes: 60,
+      targetUsdPerHour: 5,
+      baselineLearningEnabled: 7,
+      trialMinutes: 'soon',
+    },
+    savedPolicy: { ...demand().policy, protectUsdPerHour: 0.2 },
+    trial: { runId: 'x' },
+    fallback: [],
+    spikeReview: { rateBasis: 'per_request' },
+    paidAlternative: { model: '' },
+    earningsTarget: { highEarnings: { rates: [1, 2, 3, 4, 5] } },
+    preferredReturn: 1,
+    baselineLearning: { enabled: 'yes' },
+    dataGathering: { active: 'yes' },
+    explorationTrigger: 3,
+    economicRevision: [],
+    limits: { ...demand().limits, sampling: { minutesUsed: -1 } },
+    opportunities: [
+      {
+        model: 'b',
+        selected: true,
+        current: false,
+        eligible: false,
+        reason: 'Holding',
+        signal: { status: 'normal', load: 2, pressure: 1 },
+        outboundSeconds: 70,
+        returnSeconds: 70,
+        extraMemoryGB: 1,
+        costScope: 'model',
+        kind: 7,
+        spike: 'yes',
+        learning: { qualified: 'no' },
+        historyWeight: 'x',
+        fallbackPreferred: 1,
+        selectionReason: [],
+        trialCooldownUntil: 'later',
+      },
+    ],
+    runs: [
+      {
+        id: 1,
+        at: 90,
+        model: 'b',
+        result: 'switched',
+        downtime: 70,
+        decision: {
+          kind: 'explore',
+          reason: 'Trial',
+          candidate: {},
+          planningMinutes: 'soon',
+          outcome: { runId: 'x' },
+          trialResolution: 5,
         },
       },
-    }),
-    true,
-  );
-  for (const value of [
-    [],
-    { ...evidence, reason: null },
-    { ...evidence, pressure: NaN },
-    { ...evidence, referencePressure: {} },
-    { ...evidence, sourceAt: '99' },
-  ])
-    assert.equal(
-      validOptimizerResponse({
-        ...base,
-        demandAuto: {
-          ...base.demandAuto,
-          spikeReview: { ...spikeReview, demand: value },
-        },
-      }),
-      false,
-    );
+    ],
+  };
+  const value = { ...snapshot(), mode: 'demand', demandAuto: legacy };
+  assert.equal(validOptimizerResponse(value), true);
+  const read = readOptimizerResponse(value);
+  assert.deepEqual(read.unreadable, []);
+  assert.equal(read.value.demandAuto.opportunities.length, 1);
+  assert.equal(read.value.demandAuto.runs.length, 1);
 });
-
-test('high earnings hold accepts observed rates and rejects malformed states', () => {
-  const highEarnings = {
-    active: true,
-    threshold: 0.2,
-    windowMinutes: 15,
-    coveredMinutes: 15,
-    rates: [0.21, 0.23, 0.22],
-    reason: 'Holding trials',
-  };
-  const earningsTarget = {
-    usdPerHour: 0.12,
-    dailyUsd: 2.88,
-    warmMinutes: 30,
-    ready: false,
-    belowTarget: false,
-    status: 'high_earnings',
-    reason: 'Holding trials',
-    highEarnings,
-  };
-  const base = {
-    ...snapshot(),
-    mode: 'demand',
-    demandAuto: { ...demand(), earningsTarget },
-  };
-  assert.equal(validOptimizerResponse(base), true);
-  for (const change of [
-    { active: 'true' },
-    { threshold: {} },
-    { rates: [{}] },
-    { rates: null },
-    { coveredMinutes: null },
-    { reason: [] },
-  ])
-    assert.equal(
-      validOptimizerResponse({
-        ...base,
-        demandAuto: {
-          ...base.demandAuto,
-          earningsTarget: {
-            ...earningsTarget,
-            highEarnings: { ...highEarnings, ...change },
-          },
-        },
-      }),
-      false,
-    );
-});
-
 test('resume controls reject malformed reasons and incomplete available states', () => {
   const resume = {
     hasSavedPlan: true,
@@ -684,250 +320,6 @@ test('multi-model reporting has its own validated aggregate status', () => {
       validOptimizerResponse({
         ...snapshot(),
         reporting: { ...reporting, ...bad },
-      }),
-      false,
-    );
-});
-
-const economicTrial = () => ({
-  runId: 1,
-  model: 'a',
-  current: true,
-  status: 'productive',
-  warmSeconds: 1200,
-  trialMinutes: 20,
-  requests: 1,
-  tokens: 3000,
-  paidWarmSeconds: 1200,
-  settled: true,
-  paymentSeen: true,
-  clock: {
-    start: 100,
-    end: 1420,
-    seconds: 1320,
-    usd: 0.029333,
-    usdPerHour: 0.08,
-    coveragePercent: 100,
-    qualified: true,
-  },
-  occupancy: { start: 130, end: 1720, ended: false },
-  competitive: {
-    outcome: 'win',
-    rateBasis: 'settled_inference_per_elapsed_selection_hour',
-    comparison: {
-      qualified: true,
-      lower: 0.057,
-      upper: 0.063,
-      observedAt: 0,
-      capturedAt: 100,
-      warmMinutes: 40,
-      liveRate: 0.06,
-    },
-    regime: { providerVersion: 'fixture', model: 'a' },
-    revision: 'paid-trials-v1',
-  },
-});
-const economicResponse = (trial) => ({
-  ...snapshot(),
-  mode: 'demand',
-  demandAuto: { ...demand(), trial },
-});
-test('paid work can be economically worse, while legacy and incomplete coverage stay uncertain', () => {
-  const trial = economicTrial();
-  assert.equal(validOptimizerResponse(economicResponse(trial)), true);
-  assert.equal(
-    validOptimizerResponse(
-      economicResponse({
-        ...trial,
-        competitive: { ...trial.competitive, outcome: 'loss' },
-        clock: { ...trial.clock, usd: 0.007333, usdPerHour: 0.02 },
-      }),
-    ),
-    true,
-  );
-  assert.equal(
-    validOptimizerResponse(
-      economicResponse({
-        ...trial,
-        clock: {
-          ...trial.clock,
-          qualified: false,
-          usd: null,
-          usdPerHour: null,
-          coveragePercent: 99,
-        },
-        competitive: { ...trial.competitive, outcome: 'uncertain' },
-      }),
-    ),
-    true,
-  );
-  assert.equal(
-    validOptimizerResponse(
-      economicResponse({
-        ...trial,
-        clock: {},
-        occupancy: null,
-        competitive: {
-          ...trial.competitive,
-          outcome: 'uncertain',
-          comparison: {},
-          regime: null,
-          revision: null,
-        },
-      }),
-    ),
-    true,
-  );
-  for (const change of [
-    { settled: false },
-    { paymentSeen: 'yes' },
-    { clock: { ...trial.clock, qualified: false } },
-    { clock: { ...trial.clock, end: 99 } },
-    { clock: { ...trial.clock, usdPerHour: NaN } },
-    { competitive: { ...trial.competitive, comparison: { qualified: false } } },
-    { occupancy: { start: 10, end: 5, ended: true } },
-  ])
-    assert.equal(
-      validOptimizerResponse(economicResponse({ ...trial, ...change })),
-      false,
-    );
-});
-test('ordinary review allows unknown incumbent money and validates elapsed sampling holds', () => {
-  const spikeReview = {
-    runId: 1,
-    incumbent: 'b',
-    referenceRate: null,
-    trialRate: null,
-    liveRate: null,
-    status: 'waiting',
-    reason: 'Missing comparison',
-    at: 100,
-    deadline: 2500,
-    ordinary: true,
-    rateBasis: 'settled_inference_per_elapsed_selection_hour',
-  };
-  const sampling = {
-    minutesUsed: 100,
-    minutesLimit: 120,
-    reservationMinutes: 40,
-    unknownLifecycles: 1,
-    qualified: false,
-    cohort: 'paid-trials-v1',
-  };
-  const a = {
-    ...demand(),
-    spikeReview,
-    limits: { ...demand().limits, sampling },
-  };
-  const valid = { ...snapshot(), mode: 'demand', demandAuto: a };
-  assert.equal(validOptimizerResponse(valid), true);
-  // With a steady trial rate the backend measures per warm hour after the first
-  // paid work (trial_economics.py ordinary_review).
-  const warm = {
-    ...spikeReview,
-    rateBasis: 'settled_inference_per_warm_hour_after_first_work',
-    rampSeconds: 61,
-  };
-  assert.equal(
-    validOptimizerResponse({
-      ...valid,
-      demandAuto: { ...a, spikeReview: warm },
-    }),
-    true,
-  );
-  assert.equal(
-    validOptimizerResponse({
-      ...valid,
-      demandAuto: {
-        ...a,
-        spikeReview: { ...warm, ordinary: false, referenceRate: 0.05 },
-      },
-    }),
-    true,
-  );
-  for (const change of [
-    { referenceRate: {} },
-    { ordinary: 'true' },
-    { rateBasis: 'warm_hour' },
-    { rateBasis: 'per_request' },
-  ])
-    assert.equal(
-      validOptimizerResponse({
-        ...valid,
-        demandAuto: { ...a, spikeReview: { ...spikeReview, ...change } },
-      }),
-      false,
-    );
-  for (const change of [
-    { minutesUsed: -1 },
-    { reservationMinutes: NaN },
-    { qualified: 1 },
-    { unknownLifecycles: 0.5 },
-    { availableAt: 'soon' },
-  ])
-    assert.equal(
-      validOptimizerResponse({
-        ...valid,
-        demandAuto: {
-          ...a,
-          limits: { ...a.limits, sampling: { ...sampling, ...change } },
-        },
-      }),
-      false,
-    );
-  // Learning time off (limit 0) and a projected next start are both valid.
-  for (const change of [
-    { minutesLimit: 0, minutesUsed: 0 },
-    { availableAt: 1790650800 },
-    { availableAt: null },
-  ])
-    assert.equal(
-      validOptimizerResponse({
-        ...valid,
-        demandAuto: {
-          ...a,
-          limits: { ...a.limits, sampling: { ...sampling, ...change } },
-        },
-      }),
-      true,
-    );
-});
-
-test('current paid alternative validates its blocker, eligibility and timestamp', () => {
-  const alternative = {
-    model: 'gemma',
-    eligible: false,
-    reason: 'Memory safety margin',
-    at: 100,
-  };
-  const a = {
-    ...snapshot(),
-    mode: 'demand',
-    demandAuto: { ...demand(), paidAlternative: alternative },
-  };
-  assert.ok(validOptimizerResponse(a));
-  assert.ok(
-    validOptimizerResponse({
-      ...a,
-      demandAuto: { ...a.demandAuto, paidAlternative: null },
-    }),
-  );
-  for (const change of [
-    { model: '' },
-    { model: null },
-    { eligible: 'false' },
-    { reason: [] },
-    { reason: '' },
-    { at: NaN },
-    { at: null },
-  ])
-    assert.equal(
-      validOptimizerResponse({
-        ...a,
-        demandAuto: {
-          ...a.demandAuto,
-          paidAlternative: { ...alternative, ...change },
-        },
       }),
       false,
     );
@@ -1006,9 +398,9 @@ test('a stall-recovery restart in the run history does not block the optimizer p
   };
   assert.equal(validOptimizerResponse(base), true);
   for (const decision of [
-    { ...restart.decision, planningMinutes: 'soon' },
-    { ...restart.decision, candidate: {} },
-    { ...restart.decision, candidate: {}, planningMinutes: 60 },
+    null,
+    { ...restart.decision, kind: 5 },
+    { ...restart.decision, reason: [] },
   ])
     assert.equal(
       validOptimizerResponse({
@@ -1045,8 +437,8 @@ test('one malformed history row is dropped instead of blanking the optimizer pag
 });
 
 test('the run chip reads the real view=run payload from collector.run_view', () => {
-  // Generated by native/test_collector.py (run_view_outputs): the manager holding its
-  // home model, and a legacy trial with a paid alternative and a spike review.
+  // Generated by native/test_collector.py (run_view_outputs): two readings of the manager
+  // holding its home model. From beta 58 demandAuto is only {enabled, runs: []}.
   const [hold, trial] = JSON.parse(
     readFileSync(
       new URL('./optimizer_run_view_fixture.json', import.meta.url),
@@ -1068,10 +460,13 @@ test('the run chip reads the real view=run payload from collector.run_view', () 
   const held = pulseRunStatus(readRunView(hold), session, now);
   assert.equal(held.label, 'Normal run');
   assert.equal(held.detail, hold.detail);
-  const measuring = pulseRunStatus(readRunView(trial), session, now);
-  assert.equal(measuring.label, 'Demand-spike trial');
-  assert.equal(measuring.alternative.model, 'gpt-oss-20b');
-  assert.notEqual(measuring.label, 'Run status unavailable');
+  for (const value of [hold, trial])
+    assert.deepEqual(Object.keys(value.demandAuto).sort(), ['enabled', 'runs']);
+  // Trial fields an older build sent are never read (test_pulse_run_status.mjs).
+  const second = pulseRunStatus(readRunView(trial), session, now);
+  assert.equal(second.label, 'Normal run');
+  assert.equal(second.progress, undefined);
+  assert.equal('alternative' in second, false);
   for (const bad of [
     null,
     [],
@@ -1101,14 +496,12 @@ test('one malformed optional section is dropped and named; the rest of the page 
       opportunities: [{ model: 'b', signal: {} }, {}],
     },
   });
+  // The trial, its review and learning time (builds before 58) are not read, so not named.
   assert.deepEqual(read.unreadable.sort(), [
-    'learning time',
     'multi-model reporting',
     'some model comparisons',
     'some model evidence',
     'the saved plan',
-    'the trial',
-    'the trial review',
     'warm-up status',
   ]);
   assert.equal(validOptimizerResponse(read.value), true);
@@ -1117,9 +510,35 @@ test('one malformed optional section is dropped and named; the rest of the page 
     ['model-a'],
   );
   assert.equal(read.value.warmup, undefined);
-  assert.equal(read.value.demandAuto.trial, undefined);
+  assert.equal(read.value.demandAuto.savedPolicy, undefined);
   assert.equal(read.value.demandAuto.policy.minRunMinutes, 60);
   assert.equal(read.value.demandAuto.limits.switchLimit, 4);
+});
+
+test('a failed cache cleanup says whether it still blocks; a bad value drops the memory section alone', () => {
+  const base = { ...snapshot(), mode: 'demand', demandAuto: demand() };
+  const failed = {
+    status: 'failed',
+    code: 'cache-permission',
+    detail: 'Enable cache cleanup in Model & service details on Control → Now.',
+    at: 90,
+  };
+  // Builds before this one send no `blocking`; the page then keeps showing the failure.
+  for (const blocking of [false, true, undefined]) {
+    const read = readOptimizerResponse({
+      ...base,
+      memory: { cacheRecovery: { ...failed, blocking } },
+    });
+    assert.deepEqual(read.unreadable, []);
+    assert.equal(read.value.memory.cacheRecovery.blocking, blocking);
+  }
+  const bad = readOptimizerResponse({
+    ...base,
+    memory: { cacheRecovery: { ...failed, blocking: 'no' } },
+  });
+  assert.deepEqual(bad.unreadable, ['memory status']);
+  assert.equal(bad.value.memory, undefined);
+  assert.equal(validOptimizerResponse(bad.value), true);
 });
 
 test('a plan that cannot render is dropped alone; missing response fields still fail', () => {
@@ -1139,12 +558,12 @@ test('a plan that cannot render is dropped alone; missing response fields still 
     {},
     { ...base, models: null },
     { ...base, mode: 'sometimes' },
-    { ...base, blockHours: 0 },
+    { ...base, busy: 'no' },
   ])
     assert.equal(readOptimizerResponse(value), null);
 });
 
-test('values the backend sends today are read: a paused manager with one model, the warm-hour rate basis', () => {
+test('values the backend sends today are read: a paused manager with one model', () => {
   const read = readOptimizerResponse({
     ...snapshot(),
     mode: 'observe',
@@ -1156,27 +575,11 @@ test('values the backend sends today are read: a paused manager with one model, 
       availableCount: 1,
       reason: null,
     },
-    demandAuto: {
-      ...demand(),
-      spikeReview: {
-        runId: 1,
-        incumbent: 'b',
-        referenceRate: 0.05,
-        trialRate: 0.08,
-        liveRate: null,
-        status: 'measuring',
-        reason: 'Measuring the ordinary trial.',
-        at: 100,
-        deadline: 2500,
-        ordinary: true,
-        rampSeconds: 61,
-        rateBasis: 'settled_inference_per_warm_hour_after_first_work',
-      },
-    },
+    demandAuto: { ...demand(), kind: 'home' },
   });
   assert.deepEqual(read.unreadable, []);
   assert.equal(read.value.resumeDemand.availableCount, 1);
-  assert.equal(read.value.demandAuto.spikeReview.trialRate, 0.08);
+  assert.equal(read.value.demandAuto.kind, 'home');
 });
 
 test('lists at or over the backend limits are clamped, not rejected', () => {
@@ -1205,28 +608,10 @@ test('lists at or over the backend limits are clamped, not rejected', () => {
     history,
     totals: [],
   };
-  const highEarnings = {
-    active: false,
-    reason: 'Learning',
-    threshold: 0.2,
-    windowMinutes: 15,
-    coveredMinutes: 20,
-    rates: [0.1, 0.2, 0.3, 0.4],
-  };
-  const earningsTarget = {
-    usdPerHour: 0.12,
-    dailyUsd: 2.88,
-    warmMinutes: 60,
-    ready: true,
-    belowTarget: false,
-    status: 'ok',
-    reason: 'On target',
-    highEarnings,
-  };
   const value = {
     ...snapshot(),
     mode: 'demand',
-    demandAuto: { ...demand(), execution, earningsTarget },
+    demandAuto: { ...demand(), execution },
   };
   assert.equal(validOptimizerResponse(value), false);
   const read = readOptimizerResponse(value);
@@ -1235,10 +620,6 @@ test('lists at or over the backend limits are clamped, not rejected', () => {
   const kept = read.value.demandAuto.execution.history;
   assert.equal(kept.length, 30);
   assert.equal(kept[0].id, 31); // newest first
-  assert.deepEqual(
-    read.value.demandAuto.earningsTarget.highEarnings.rates,
-    [0.2, 0.3, 0.4],
-  );
   // The input is not modified.
   assert.equal(value.demandAuto.execution.history.length, 31);
 });

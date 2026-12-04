@@ -28,9 +28,12 @@ import {
   type SupportIssue,
 } from '@/lib/support-issues';
 import {
+  powerSurveyLine,
   quickSupportReport,
   readAutoSend,
   supportRequest,
+  updateStateLine,
+  updateTimingLine,
   validSupportPreview,
   validSupportReceipt,
   writeAutoSend,
@@ -39,12 +42,20 @@ import {
   type SupportReport,
   SEND_TIMEOUT_MS,
 } from '@/lib/support-report';
+import {
+  countFeature,
+  finishFeatureTask,
+  startFeatureTask,
+} from '@/lib/feature-counts';
 
 export function SupportReporting({ children }: { children: ReactNode }) {
   useEffect(() => {
     // Never inspect or retain an Error, rejection reason, URL, stack or DOM text.
     const runtime = (event: Event) => {
-      if (event instanceof ErrorEvent) recordSupportIssue('ui');
+      // A thrown error carries one. A browser notice such as "ResizeObserver loop completed
+      // with undelivered notifications" does not, and is no problem with a view.
+      if (event instanceof ErrorEvent && event.error != null)
+        recordSupportIssue('ui');
     };
     const rejection = () => recordSupportIssue('ui');
     const polling = (event: Event) => {
@@ -82,7 +93,7 @@ class ReportingBoundary extends Component<
     return this.state.failed ? (
       <aside className="support-report-fallback">
         <a
-          href="https://bloomformac.com/support"
+          href="https://bloomgauge.io/support"
           target="_blank"
           rel="noreferrer"
         >
@@ -104,7 +115,7 @@ type Phase =
 const contextNames = {
   overview: 'Overview',
   setup: 'Setup',
-  models: 'Models',
+  models: 'Control',
   phone: 'Phone access',
   earnings: 'Earnings',
   hardware: 'Hardware',
@@ -128,6 +139,24 @@ const modeNames: Record<string, string> = {
   demand: 'Demand',
   unknown: 'Unknown mode',
 };
+/**
+ * While a report prompt shows, its height is --support-prompt-height on the page. On phones
+ * the page then ends above the prompt; wider pages scroll on past it (globals.css). Either
+ * way it never hides a control, such as More → Help.
+ */
+function reservePromptSpace(prompt: HTMLElement | null) {
+  if (!prompt) return;
+  const style = document.documentElement.style;
+  const measure = () =>
+    style.setProperty('--support-prompt-height', `${prompt.offsetHeight}px`);
+  measure();
+  const observer = new ResizeObserver(measure);
+  observer.observe(prompt);
+  return () => {
+    observer.disconnect();
+    style.removeProperty('--support-prompt-height');
+  };
+}
 const readable = (value: string) => value.replace(/[-_]/g, ' ');
 function ReportSummary({ report }: { report: SupportReport }) {
   const d = report.diagnostics;
@@ -169,13 +198,13 @@ function ReportSummary({ report }: { report: SupportReport }) {
         </dd>
       </div>
       <div>
-        <dt>Optimizer</dt>
+        <dt>Manager</dt>
         <dd>
           {modeNames[d.optimizerMode]}
           {d.optimizerStrategy === 'manager'
             ? ' (Manager)'
             : d.optimizerStrategy === 'legacy'
-              ? ' (older optimizer)'
+              ? ' (older mode)'
               : ''}{' '}
           · {readable(d.optimizerStatus)}
           <span>
@@ -184,6 +213,22 @@ function ReportSummary({ report }: { report: SupportReport }) {
           </span>
         </dd>
       </div>
+      {(d.updateState || d.updateTiming) && (
+        <div>
+          <dt>Updates</dt>
+          <dd>
+            {d.updateState && updateStateLine(d.updateState)}
+            {d.updateState && d.updateTiming && ' · '}
+            {d.updateTiming && updateTimingLine(d.updateTiming)}
+          </dd>
+        </div>
+      )}
+      {d.powerSurvey && (
+        <div>
+          <dt>Power sensor</dt>
+          <dd>{powerSurveyLine(d.powerSurvey)}</dd>
+        </div>
+      )}
       <div>
         <dt>Your notes</dt>
         <dd className="support-report-verbatim">
@@ -266,6 +311,7 @@ function SupportReportHost() {
       setError('');
     }
     setOpen(true);
+    startFeatureTask('report_problem'); // anonymous feature counts: done when sent
   }, [notifications.request, phase]);
   useEffect(() => {
     setSupportReporting(open);
@@ -352,6 +398,8 @@ function SupportReportHost() {
       if (own !== generation.current) return;
       if (!validSupportReceipt(result, preview.report.id))
         throw Error('unconfirmed');
+      countFeature('action.report_problem_sent');
+      finishFeatureTask('report_problem');
       setPhase('sent');
     } catch (error) {
       if (own === generation.current) {
@@ -393,6 +441,7 @@ function SupportReportHost() {
       )}
       {autoNotice && !notifications.prompt && (
         <aside
+          ref={reservePromptSpace}
           className="support-report-prompt"
           role="status"
           aria-label="Automatic problem report"
@@ -508,8 +557,9 @@ function SupportReportHost() {
                     details. No contact information is filled in automatically.
                   </p>
                   <p className="footnote">
-                    The preview includes basic app/Mac information and safe
-                    connection or model failure categories. It excludes
+                    The preview includes basic app/Mac information, update
+                    status and safe connection or model failure categories.
+                    It excludes
                     earnings, account IDs, model names and raw logs. Usage
                     sharing stays separate.
                   </p>
@@ -574,7 +624,7 @@ function SupportReportHost() {
               )}
               <a
                 className="text-link"
-                href="https://bloomformac.com/support"
+                href="https://bloomgauge.io/support"
                 target="_blank"
                 rel="noreferrer"
               >
@@ -587,7 +637,7 @@ function SupportReportHost() {
             optional contact information if you want a reply; keep your report
             ID to request deletion.{' '}
             <a
-              href="https://bloomformac.com/privacy"
+              href="https://bloomgauge.io/privacy"
               target="_blank"
               rel="noreferrer"
             >
@@ -633,6 +683,7 @@ function QuickReportPrompt({
         { ...issue, description: note.trim(), contact: contact.trim() },
         control.current.signal,
       );
+      countFeature('action.report_problem_sent');
       setPhase('sent');
       setTimeout(clearSupportPrompt, 6000);
     } catch (error) {
@@ -640,13 +691,14 @@ function QuickReportPrompt({
       setError(
         error instanceof SupportRequestError && error.status === 'rate_limited'
           ? 'Reporting limit reached for this hour. Nothing else was sent.'
-          : 'Couldn’t confirm it was sent. Try again, or use More → Help & feedback.',
+          : 'Couldn’t confirm it was sent. Try again, or use More → Help.',
       );
     }
   }
   if (phase === 'sent')
     return (
       <aside
+        ref={reservePromptSpace}
         className="support-report-prompt"
         role="status"
         aria-label="Problem report sent"
@@ -668,6 +720,7 @@ function QuickReportPrompt({
     );
   return (
     <aside
+      ref={reservePromptSpace}
       className="support-report-prompt quick"
       role="status"
       aria-label="Send a problem report"
@@ -688,7 +741,7 @@ function QuickReportPrompt({
         </span>
         {includedOpen && (
           <small className="support-included">
-            App version, Mac chip and memory size, and connection and optimizer
+            App version, Mac chip and memory size, and connection and Manager
             status codes. Never earnings, account details, model names or logs.
           </small>
         )}

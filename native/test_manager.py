@@ -1,23 +1,26 @@
 """Manager strategy: hold home, no blind trials, recover instead of pausing, watchdog."""
 
 import copy
+import subprocess
+from types import SimpleNamespace
 import threading
 import unittest
 import uuid
 from unittest.mock import Mock, patch
 
 import manager
+import recommend
+import switch_rules
 from demand_fallback import MODEL as GPT_OSS
-from demand_optimizer import POLICY_REVISION, PREVIOUS_DEFAULTS, policy, upgraded_policy
+from demand_optimizer import POLICY_REVISION, policy, upgraded_policy
 from demand_targets import GEMMA
-from model_combinations import pair_candidates, selection_key
+from model_combinations import selection_key
 from optimizer import Optimizer, session_key
 from prewarm import WarmupError
 import test_demand_controller as controller
 import test_optimizer as fixtures
 import test_stall_recovery as stall_fixtures
-from test_demand_fallback import choose as legacy_trial, rows as trial_rows
-from test_demand_optimizer import NOW, decision as legacy_upgrade
+from test_fixtures_demand import NOW, decision as base_view
 
 # Andrew's saved revision-2 policy (optimizer-settings, Sep 27), before managerStrategy existed.
 SAVED = {
@@ -72,35 +75,46 @@ def managed(legacy, current='a', home='a', state=None, **kwargs):
     return manager.decide(legacy, state, context(current, home, **kwargs), NOW)
 
 
+def estimate(usd):
+    """An estimate as recommend.gather gives it: this Mac's own recent pay."""
+    return {'usdPerHour': usd, 'low': usd / 3, 'high': usd * 3, 'tier': 'own', 'switchable': True}
+
+
+def custom_rules():
+    """A plan with Custom switch rules saved (none set: switch_rules.propose is patched)."""
+    rules = {'version': 1, 'revision': 1, 'mode': 'custom', 'rules': {}}
+    return {'mode': 'demand', 'demandPolicy': policy(), switch_rules.STATE_KEY: rules}
+
+
 def holds(test, d, home='a'):
     test.assertIsNone(d['target'])
     test.assertIsNone(d['kind'])
-    test.assertIsNone(d['explorationTrigger'])
-    test.assertFalse(d['escapeReady'])
-    test.assertIsNone(d['paidAlternative'])
-    test.assertFalse(any(r['confirmationEligible'] for r in d['opportunities']))
-    test.assertTrue(d['reason'].startswith('Holding home model ' + home), d['reason'])
+    test.assertTrue(d['reason'].startswith('Running %s until' % home), d['reason'])
     test.assertEqual(d['manager']['action'], 'hold')
+
+
+# What a policy saved under demand following keeps (beta 58 drops its own keys).
+KEPT = {k: SAVED[k] for k in ('minRunMinutes', 'confirmationMinutes', 'maxSwitchesPerDay',
+                               'maxDowntimeMinutes', 'memoryHeadroomGB')}  # fmt: skip
 
 
 class PolicyMigrationTests(unittest.TestCase):
     def test_saved_revision_two_policy_loads_as_manager_and_keeps_every_choice(self):
         result = upgraded_policy(copy.deepcopy(SAVED), 2)
-        self.assertEqual(POLICY_REVISION, 3)
-        self.assertEqual(result, {**SAVED, 'managerStrategy': 1, 'managerExcursions': 1})
+        self.assertEqual(POLICY_REVISION, 5)
+        self.assertEqual(result, {**KEPT, 'managerStrategy': 1, 'managerExcursions': 1})
         self.assertEqual(manager.strategy(result), 'manager')
 
-    def test_only_revision_one_defaults_are_upgraded(self):
-        old = {**policy(), **PREVIOUS_DEFAULTS}
-        old.pop('managerStrategy')
-        self.assertEqual(upgraded_policy(old, 0)['minRunMinutes'], 30)
-        # A revision-2 user who chose 60 minutes keeps it through the revision-3 bump.
-        self.assertEqual(upgraded_policy(old, 2)['minRunMinutes'], 60)
-        self.assertEqual(upgraded_policy({**SAVED, 'managerStrategy': 0}, 3)['managerStrategy'], 0)
+    def test_the_removed_strategy_loads_as_the_manager_once(self):
+        self.assertEqual(upgraded_policy({**SAVED, 'managerStrategy': 0}, 3)['managerStrategy'], 1)
+        # A beta 57 save (revision 4, switching turned off once) may still have it.
+        self.assertEqual(upgraded_policy({**SAVED, 'managerStrategy': 0}, 4)['managerStrategy'], 1)
+        with self.assertRaises(ValueError):  # a revision-5 save never has it
+            upgraded_policy({**SAVED, 'managerStrategy': 0}, 5)
 
-    def test_strategy_accepts_only_zero_or_one(self):
-        self.assertEqual(manager.strategy(policy({'managerStrategy': 0})), 'legacy')
-        for bad in (2, True, 'manager', 0.5, None):
+    def test_strategy_accepts_only_the_manager(self):
+        self.assertEqual(manager.strategy(policy()), 'manager')
+        for bad in (0, 2, True, 'manager', 0.5, None):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 policy({'managerStrategy': bad})
 
@@ -112,10 +126,11 @@ class PolicyMigrationTests(unittest.TestCase):
         f.o.save()
         reopened = Optimizer(f.h, f.net, f.tmp.name, threading.Event(), Mock())
         self.assertEqual(reopened.state['mode'], 'demand')
+        # Beta 57: model switching on evidence is turned off once on reopening (Autopilot floor).
         self.assertEqual(
-            reopened.state['demandPolicy'], {**SAVED, 'managerStrategy': 1, 'managerExcursions': 1}
+            reopened.state['demandPolicy'], {**KEPT, 'managerStrategy': 1, 'managerExcursions': 0}
         )
-        self.assertEqual(reopened.state['demandPolicyRevision'], 3)
+        self.assertEqual(reopened.state['demandPolicyRevision'], 5)
         # A key this build doesn't know (another build saved it) no longer turns the manager
         # off after an update: it is dropped and every known choice kept (test_field_reports).
         f.o.state['demandPolicy'] = {**SAVED, 'futureKey': 1}
@@ -123,131 +138,133 @@ class PolicyMigrationTests(unittest.TestCase):
         reopened = Optimizer(f.h, f.net, f.tmp.name, threading.Event(), Mock())
         self.assertEqual(reopened.state['mode'], 'demand')
         self.assertEqual(
-            reopened.state['demandPolicy'], {**SAVED, 'managerStrategy': 1, 'managerExcursions': 1}
+            reopened.state['demandPolicy'], {**KEPT, 'managerStrategy': 1, 'managerExcursions': 0}
         )
 
 
 class HomeTests(unittest.TestCase):
-    def home(self, earned, saved=None, current='x', allowed=None, runs=(), last_switch=0):
-        return manager.choose_home(
-            {'home': saved} if saved else {},
-            earned,
-            lambda: list(runs),
-            current,
-            set(allowed or earned) | {current},
-            NOW,
-            last_switch,
-        )
+    def home(self, saved=None, current='x', allowed=(), recommended=None):
+        m = {'home': saved} if saved else {}
+        if recommended:
+            m['recommended'] = recommended
+        return manager.choose_home(m, current, set(allowed) | {current}, NOW)
 
-    @staticmethod
-    def days(rates, hours=4, end=NOW):
-        """`hours` ready hours on each of consecutive days (the first ending at `end`)."""
-        return [m for i, r in enumerate(rates) for m in minutes(r, hours, end - i * 86400)]
-
-    def test_best_lower_bound_over_three_days_in_thirty(self):
-        earned = {
-            GEMMA: {'minutes': minutes(0.108, 120)},  # five days
-            'qwen': {'minutes': minutes(0.30, 20)},  # better, but on one day only
-            GPT_OSS: {'minutes': minutes(0.02, 200)},
-            'old': {'minutes': self.days([0.5] * 3, 4, NOW - 31 * 86400)},  # outside 30 days
-            selection_key([GEMMA, 'b']): {'minutes': minutes(0.9, 50)},  # combos never
-        }
-        home = self.home(earned)
-        self.assertEqual(home['model'], GEMMA)
-        self.assertEqual(home['source'], 'history')
-        self.assertAlmostEqual(home['usdPerHour'], 0.108)
-        self.assertEqual(home['days'], 6)  # 120 h to noon cross six local calendar days
-        self.assertAlmostEqual(home['hours'], 120, delta=0.1)
-
-    def test_saved_history_home_needs_a_day_old_home_and_a_challenger_lower_bound(self):
-        earned = {GEMMA: {'minutes': self.days([0.10] * 5)}}
-        earned['b'] = {'minutes': self.days([0.20, 0.05, 0.14])}  # mean 0.13, too noisy
-        fresh = {'model': GEMMA, 'source': 'history', 'at': NOW - 3600}
-        old = {**fresh, 'at': NOW - 2 * 86400}
-        self.assertEqual(self.home(earned, fresh)['model'], GEMMA)
-        self.assertEqual(self.home(earned, old)['model'], GEMMA)  # lower bound 0.048 < 0.10
-        earned['b'] = {'minutes': self.days([0.2, 0.18, 0.22])}  # lower bound 0.178
-        self.assertEqual(self.home(earned, fresh)['model'], GEMMA)  # held for a day
-        self.assertEqual(self.home(earned, old)['model'], 'b')
-
-    def test_pin_wins_and_current_is_the_last_resort_but_never_a_fallback_pick(self):
-        earned = {GEMMA: {'minutes': minutes(0.108, 120)}}
-        pin = manager.pin('b', NOW)
-        self.assertEqual(self.home(earned, pin)['model'], 'b')
-        self.assertEqual(self.home({}, current='b'), {'model': 'b', 'source': 'current', 'at': NOW})
-        fallback = {
-            'result': 'switched',
-            'model': GPT_OSS,
-            'completedAt': NOW - 600,
-            'decision': {'kind': 'explore', 'candidate': {'selectionReason': 'fallback'}},
-        }
-        self.assertIsNone(self.home({}, current=GPT_OSS, runs=[fallback], last_switch=NOW - 600))
-        manual_later = {**fallback, 'completedAt': NOW - 7200}
+    def test_pin_wins_then_recommendeds_target_then_the_model_serving(self):
+        target = {'on': True, 'target': {'model': 'c', 'since': NOW - 60}}
+        self.assertEqual(self.home(manager.pin('b', NOW), recommended=target)['model'], 'b')
         self.assertEqual(
-            self.home({}, current=GPT_OSS, runs=[manual_later], last_switch=NOW - 600)['model'],
-            GPT_OSS,
+            self.home(recommended=target, current='b'),
+            {'model': 'c', 'source': recommend.SOURCE, 'at': NOW - 60},
         )
+        self.assertEqual(self.home(current='b'), {'model': 'b', 'source': 'current', 'at': NOW})
+        # The model it ran is not kept once another serves: only your pick stays as saved.
         saved = {'model': 'b', 'source': 'current', 'at': NOW - 60}
-        self.assertEqual(self.home({}, saved, current='c', allowed={'b'})['model'], 'b')  # sticky
-        # ...while it is allowed: deselected or unavailable, it is dropped.
-        self.assertEqual(self.home({}, saved, current='c')['model'], 'c')
+        self.assertEqual(self.home(saved, current='c', allowed={'b'})['model'], 'c')
 
 
 class DecisionTests(unittest.TestCase):
-    """Replays of legacy decisions that used to move the Mac off a good model."""
+    """The Manager's decisions over demand_optimizer.view's display."""
 
-    def test_noise_that_used_to_start_trials_holds_home(self):
-        without_new = trial_rows()
-        without_new[2]['selected'] = False
-        cases = {
-            'idle escape': legacy_trial(idle=1200),
-            'gpt-oss fallback': legacy_trial(without_new, idle=1200),
-            'paid upgrade': legacy_upgrade(),
-            'failed trial': legacy_trial(failed=True),
-        }
-        for trigger in ('earnings_target', 'baseline_learning', 'demand_spike', 'failed_trial'):
-            cases[trigger] = {
-                **legacy_upgrade(),
-                'kind': 'explore',
-                'explorationTrigger': trigger,
-                'escapeReady': True,
-            }
-        for name, legacy in cases.items():
-            with self.subTest(name):
-                self.assertIsNotNone(legacy['target'], name)
-                d = managed(legacy)
-                holds(self, d)
-                self.assertIn('$0.108 per ready hour', d['reason'])
-                self.assertIsNone(legacy.get('manager'))  # the input is not mutated
+    def test_a_better_paying_model_alone_never_moves_the_mac(self):
+        """The view shows b paying more here (what demand following took as a paid upgrade);
+        the Manager runs Recommended's target."""
+        shown = base_view()
+        b = next(r for r in shown['opportunities'] if r['model'] == 'b')
+        self.assertGreater(b['netGainUsd'], 0)
+        d = managed(shown, source=recommend.SOURCE)
+        self.assertIsNone(d['target'])
+        self.assertEqual(d['manager']['action'], 'hold')
+        self.assertEqual(d['reason'], 'Running the recommended model a (about $0.108/h here).')
+        holds(self, managed(shown))  # the model it ran, until a model is recommended
+        self.assertIsNone(shown.get('manager'))  # the input is not mutated
 
-    def test_off_home_returns_home_unless_memory_retry_or_failed_pin_hold_it(self):
-        d = managed(legacy_upgrade(), current='b')
-        self.assertEqual((d['target'], d['kind']), ('a', 'home'))
-        self.assertEqual(d['reason'], 'Returning to home model a.')
+    def test_it_moves_to_the_target_unless_memory_retry_or_failed_pin_hold_it(self):
+        follow = {'source': recommend.SOURCE}
+        d = managed(base_view(), current='b', **follow)
+        self.assertEqual((d['target'], d['kind']), ('a', recommend.KIND))
+        self.assertEqual(d['reason'], 'Moving to the recommended model a (about $0.108/h here).')
         self.assertEqual(d['sourceAt'], NOW)
-        short = managed(legacy_upgrade(), current='b', rows=[row('a', after=30.5), row('b')])
+        short = managed(base_view(), current='b', rows=[row('a', after=30.5), row('b')], **follow)
         self.assertIsNone(short['target'])
         self.assertIn(
-            'Waiting to return to home model a: waiting for enough free memory', short['reason']
+            'Waiting to move to the recommended model a: waiting for enough free memory',
+            short['reason'],
         )
         state = {
             'mode': 'demand',
             'demandPolicy': policy(),
             'manager': {'homeRetry': {'model': 'a', 'until': NOW + 60, 'failures': 1}},
         }
-        self.assertIsNone(managed(legacy_upgrade(), current='b', state=state)['target'])
+        self.assertIsNone(managed(base_view(), current='b', state=state, **follow)['target'])
         state['manager'] = {'retryAt': NOW + 60}
-        self.assertIsNone(managed(legacy_upgrade(), current='b', state=state)['target'])
+        self.assertIsNone(managed(base_view(), current='b', state=state, **follow)['target'])
         pinned = context('b', 'a', source='manual')
         pinned['home']['failedAt'] = NOW - 5
-        d = manager.decide(legacy_upgrade(), {'mode': 'demand'}, pinned, NOW)
+        d = manager.decide(base_view(), {'mode': 'demand'}, pinned, NOW)
         self.assertIsNone(d['target'])
         self.assertIn('Your pick a could not be restored', d['reason'])
 
-    def test_pin_is_held_and_never_offered_an_excursion(self):
+    def test_the_retry_hold_names_when_the_load_failed_and_when_it_ends(self):
+        """Oct 15: a load that failed at 6:03 PM read "retrying after a failed load at 7:03 PM",
+        the end of the one-hour hold, which looked like a wrong clock. Both times are named."""
+        hold = {'model': 'a', 'until': NOW + 3600, 'failures': 1}
+        state = {'mode': 'demand', 'demandPolicy': policy(), 'manager': {'homeRetry': hold}}
+        saved_before = (  # a hold kept from before the failure time was saved ('at')
+            'Waiting to move to the recommended model a: its last load failed, so BloomGauge tries again '
+            'at %s.' % manager.clock(NOW + 3600)
+        )
+        d = managed(base_view(), current='b', state=state, source=recommend.SOURCE)
+        self.assertIsNone(d['target'])
+        self.assertIn(saved_before, d['reason'])
+        hold['at'] = NOW
+        d = managed(base_view(), current='b', state=state, source=recommend.SOURCE)
+        self.assertIsNone(d['target'])
+        self.assertIn(
+            'Waiting to move to the recommended model a: its load failed at %s, so BloomGauge tries again '
+            'at %s.' % (manager.clock(NOW), manager.clock(NOW + 3600)),
+            d['reason'],
+        )
+        self.assertNotIn('retrying after a failed load', d['reason'])
+        self.assertIsNone(manager.retry_hold(state['manager'], 'a', NOW + 3601))  # over
+        self.assertIsNone(manager.retry_hold(state['manager'], 'b', NOW))  # another model
+
+    def test_a_start_failed_in_darkbloom_s_drain_needs_the_same_session_and_a_failed_drain(self):
+        """The CLI's drain gave up (lifecycle timedOut) in the provider session that was running
+        when the command went out; anything else is a start that failed on its own."""
+        raw = {
+            'attestation_public_key': 'k',
+            'started_at': 100,
+            'pid': 1,
+            'advertised_models': ['a'],
+        }
+        before = session_key(raw)
+        failed = {**raw, 'lifecycle': {'outcome': 'timedOut', 'remaining': 1}}
+        self.assertTrue(manager.drain_timed_out(before, failed))
+        for what, after in (
+            ('still draining', {**raw, 'lifecycle': {'outcome': 'draining'}}),
+            ('not failed', raw),
+            ('a failed model switch', {**raw, 'model_switch': {'outcome': 'failed'}}),
+            ('another process', {**failed, 'pid': 2}),
+            ('another session', {**failed, 'started_at': 200}),
+            ('another model list', {**failed, 'advertised_models': ['b']}),
+            ('unreadable', None),
+        ):
+            with self.subTest(what):
+                self.assertFalse(manager.drain_timed_out(before, after))
+        self.assertFalse(manager.drain_timed_out(None, failed))  # nothing known before the command
+        # `darkbloom switch` (1.64) keeps the process: its drain ends in model_switch, and only
+        # for a switch BloomGauge sent
+        switched = {**raw, 'model_switch': {'outcome': 'timedOut', 'remaining': 1}}
+        self.assertTrue(manager.drain_timed_out(before, switched, switch=True))
+        self.assertTrue(manager.drain_timed_out(before, {**raw, 'model_switch': {'outcome': 'failed'}}, True))
+        self.assertFalse(manager.drain_timed_out(before, switched))
+        self.assertFalse(manager.drain_timed_out(before, {**raw, 'model_switch': {'outcome': 'draining'}}, True))
+        self.assertFalse(manager.drain_timed_out(before, {**switched, 'started_at': 200}, True))
+
+    def test_pin_is_held_and_never_offered_your_switch_rules_trip(self):
         proposal = Mock(return_value={'target': 'b', 'reason': 'x', 'predictedUsdPerHour': 1})
-        with patch('manager.manager_excursion', proposal):
-            d = managed(legacy_upgrade(), current='a', source='manual')
+        with patch('switch_rules.propose', proposal):
+            d = managed(base_view(), current='a', source='manual', state=custom_rules())
         self.assertIsNone(d['target'])
         self.assertEqual(
             d['reason'], 'Holding your pick a. BloomGauge will not switch away from it.'
@@ -255,15 +272,16 @@ class DecisionTests(unittest.TestCase):
         self.assertTrue(d['manager']['pinned'])
         proposal.assert_not_called()
 
-    def test_excursion_hook_contract(self):
-        good = {'target': 'b', 'reason': 'public demand for b doubled.', 'predictedUsdPerHour': 0.2}
-        with patch('manager.manager_excursion', Mock(return_value=good)) as hook:
-            d = managed(legacy_upgrade())
-        state, now, ctx = hook.call_args.args
+    def test_your_switch_rules_proposal_contract(self):
+        """Custom rules are the one way a trip leaves now (the evidence lane went with the home
+        model): a good proposal is taken, a bad one holds."""
+        good = {'target': 'b', 'reason': 'your rule for b.', 'predictedUsdPerHour': 0.2}
+        with patch('switch_rules.propose', Mock(return_value=good)) as hook:
+            d = managed(base_view(), state=custom_rules())
+        state, ctx, _ruling, now = hook.call_args.args
         self.assertEqual((now, ctx['current'], ctx['home']['model']), (NOW, 'a', 'a'))
         self.assertEqual((d['target'], d['kind']), ('b', 'excursion'))
-        self.assertEqual(d['reason'], 'Excursion to b: public demand for b doubled.')
-        self.assertEqual(d['manager']['proposal'], good)
+        self.assertTrue(d['reason'].startswith('Excursion to b: your rule for b.'), d['reason'])
         for bad, kwargs in (
             ({**good, 'target': 'a'}, {}),
             ({**good, 'predictedUsdPerHour': None}, {}),
@@ -272,61 +290,49 @@ class DecisionTests(unittest.TestCase):
             (good, {'rows': [row('a'), row('b', available=False)]}),
         ):
             with self.subTest(bad=bad, kwargs=kwargs):
-                with patch('manager.manager_excursion', Mock(return_value=bad)):
-                    holds(self, managed(legacy_upgrade(), **kwargs))
+                with patch('switch_rules.propose', Mock(return_value=bad)):
+                    holds(self, managed(base_view(), state=custom_rules(), **kwargs))
+        with patch('switch_rules.propose', Mock(return_value=good)) as hook:
+            holds(self, managed(base_view()))  # Off: no trip is proposed
+        hook.assert_not_called()
 
-    def test_active_excursion_holds_until_it_ends_then_returns_home(self):
-        excursion = {
+    def test_a_trial_holds_until_it_ends_then_returns_and_a_retired_trip_comes_back(self):
+        trial = {
+            'kind': manager.TRIAL_KIND,
             'target': 'b',
             'from': 'a',
             'startedAt': NOW - 600,
-            'reason': 'demand',
             'maxMinutes': 60,
         }
-        state = {'mode': 'demand', 'demandPolicy': policy(), 'manager': {'excursion': excursion}}
-        d = managed(legacy_upgrade(), current='b', state=state)
+        state = {'mode': 'demand', 'demandPolicy': policy(), 'manager': {'excursion': trial}}
+        d = managed(base_view(), current='b', state=state)
         self.assertIsNone(d['target'])
-        self.assertEqual(d['reason'], 'Excursion to b: demand')
-        excursion['startedAt'] = NOW - 3600
-        d = managed(legacy_upgrade(), current='b', state=state)
+        self.assertEqual(d['manager']['action'], 'excursion')
+        self.assertTrue(d['reason'].startswith('Trying b, as you asked.'), d['reason'])
+        trial['startedAt'] = NOW - 3600
+        d = managed(base_view(), current='b', state=state)
         self.assertEqual(
             (d['target'], d['kind'], d['manager']['action']), ('a', 'home', 'end-excursion')
         )
-        excursion['startedAt'] = NOW - 600
-        manager.end_excursion(state, 'realized pay fell below half the prediction', NOW)
-        d = managed(legacy_upgrade(), current='b', state=state)
+        trial['startedAt'] = NOW - 600
+        manager.end_excursion(state, 'you ended it', NOW)
+        d = managed(base_view(), current='b', state=state)
         self.assertEqual(d['target'], 'a')
-        self.assertIn('realized pay fell below half the prediction', d['reason'])
-        with patch('manager.manager_excursion_end', Mock(return_value='evidence faded')):
-            state['manager']['excursion'].pop('endReason')
-            self.assertEqual(managed(legacy_upgrade(), current='b', state=state)['target'], 'a')
+        self.assertIn('you ended it', d['reason'])
+        # A trip of the evidence lane, saved by an older build, comes back at once.
+        old = {'target': 'b', 'from': 'a', 'startedAt': NOW - 600, 'reason': 'demand'}
+        state['manager'] = {'excursion': old}
+        d = managed(base_view(), current='b', state=state)
+        self.assertEqual((d['target'], d['kind']), ('a', 'home'))
+        self.assertIn('removed in 1.66', d['reason'])
 
     def test_control_errors_and_missing_home_hold_the_current_model(self):
-        d = managed({**legacy_upgrade(), 'controlError': 'Demand following compares solo models.'})
+        d = managed({**base_view(), 'controlError': 'Demand following compares solo models.'})
         self.assertIsNone(d['target'])
         self.assertEqual(d['reason'], 'Demand following compares solo models.')
-        d = managed(legacy_upgrade(), home=None)
+        d = managed(base_view(), home=None)
         self.assertIsNone(d['target'])
-        self.assertIn('No home model yet', d['reason'])
-
-
-class CombinationTests(unittest.TestCase):
-    hardware = {'memoryTotalGB': 128, 'memoryAvailableGB': 100}
-
-    def test_gemma_is_never_paired_under_the_manager(self):
-        rows = [
-            {'id': m, 'name': m, 'available': True, 'memoryGB': 10}
-            for m in (GEMMA, 'b', 'c')
-        ]
-        pairs = pair_candidates(
-            rows, self.hardware, {'memoryGB': 0}, 0, None, manager.SOLO_MODELS
-        )
-        pairs = {r['id']: r for r in pairs}
-        self.assertFalse(pairs[selection_key([GEMMA, 'b'])]['available'])
-        self.assertIn('Served alone only', pairs[selection_key([GEMMA, 'c'])]['reason'])
-        self.assertTrue(pairs[selection_key(['b', 'c'])]['available'])
-        legacy = pair_candidates(rows, self.hardware, {'memoryGB': 0})
-        self.assertTrue(all(r['available'] for r in legacy))
+        self.assertIn('No model to run yet', d['reason'])
 
 
 class Harness(unittest.TestCase):
@@ -391,6 +397,15 @@ class Harness(unittest.TestCase):
             )
         ]
 
+    def target(self, model):
+        """Recommended's target (recommend.follow) is `model`: the model the Manager runs."""
+        since = self.now - 90000
+        self.o.state['manager']['recommended'] = {
+            'on': True,
+            'at': since,
+            'target': {'model': model, 'since': since},
+        }
+
     def restores(self):
         return [c.args[0] for c in self.o.command.call_args_list]
 
@@ -415,13 +430,68 @@ class WatchdogTests(Harness):
         self.assertIn('Watchdog restored a after', self.events('manager-notice')[0])
 
     def test_restart_restores_another_home_without_force(self):
-        self.o.state['manager']['home']['model'] = 'b'
+        self.target('b')
         self.dark()
         self.ticks(0, 600)
         self.assertEqual((self.restores(), self.loads()), (['b'], []))
         self.assertEqual(self.o.verify_started.call_args.args[4], manager.MEMORY_WAIT_SECONDS)
         self.assertEqual(self.o.state['expectedModel'], 'b')
         self.assertIn('--force is never used', self.events('switching')[0])
+
+    def downloaded(self, *models):
+        """Optimizer.local: the models `darkbloom models list --all` shows on this Mac."""
+        self.o.local = [{**self.o.local[0], 'id': m} for m in models]
+
+    def listed_for_the_worker(self, listed):
+        """provider.toml reads `listed()` from the restore worker on (Darkbloom's app, the start
+        picker), after the dispatch."""
+        toml = self.o.home / '.config/darkbloom/provider.toml'
+        options = self.o.read_options.return_value
+
+        def read_options(*args, **kwargs):
+            if threading.current_thread() is not threading.main_thread():  # the worker
+                toml.parent.mkdir(parents=True, exist_ok=True)
+                toml.write_text(listed())
+            return options
+
+        self.o.read_options = Mock(side_effect=read_options)
+        return toml
+
+    def test_a_restore_never_replaces_a_list_of_three_or_more_models(self):
+        """MULTIMODEL-KEEP-EARNING.md (Oct 2): provider.toml comes to list four models between
+        the dispatch and the restore worker (Darkbloom's app, the start picker). The worker's
+        own check, under the command lock, refuses it like an outside change: nothing is sent,
+        and the restore waits to retry. Only two of the four are downloaded (the fixture's a
+        and b; Darkbloom fetches the others): the list still counts as written (b51)."""
+        self.target('b')
+        self.dark()
+        self.assertEqual(manager.downloaded_models(self.o, now=self.now), {'a', 'b'})
+        listed = '[backend]\nenabled_models = [ "a", "b", "c", "d" ]\n'
+        toml = self.listed_for_the_worker(lambda: listed)
+        self.ticks(0, 600)
+        self.assertEqual((self.restores(), self.loads()), ([], []))
+        self.assertEqual(toml.read_bytes(), listed.encode())
+        m = self.o.state['manager']
+        self.assertIn('Darkbloom is set to run 4 models', m.get('restoreBlocker') or '')
+        self.assertNotIn('lastSwitchResult', self.o.state)  # nothing was attempted
+        self.assertEqual(self.events('switching'), [])
+        # Two models listed are a selection like any other: the restore goes ahead.
+        listed = '[backend]\nenabled_models = [ "a", "b" ]\n'
+        self.o.state['manager'].pop('restoreAt', None)
+        self.ticks(660, 1200)
+        self.assertEqual(self.restores(), ['b'])
+
+    def test_a_restore_never_replaces_an_empty_list_that_serves_three_or_more_models(self):
+        """`enabled_models = []`: Darkbloom serves every downloaded model (Darkbloom.swift:
+        160-161), four here, and `start --model` would shrink them to one."""
+        self.target('b')
+        self.dark()
+        self.downloaded('a', 'b', 'c', 'd')
+        self.listed_for_the_worker(lambda: '[backend]\nenabled_models = []\n')
+        self.ticks(0, 600)
+        self.assertEqual((self.restores(), self.loads()), ([], []))
+        blocker = self.o.state['manager'].get('restoreBlocker') or ''
+        self.assertIn('Darkbloom is set to run 4 models', blocker)
 
     def test_window_covers_a_drain_and_three_median_loads(self):
         self.assertEqual(self.o.manager.window({'version': '0.9.8'}), 600)
@@ -452,6 +522,375 @@ class WatchdogTests(Harness):
         self.o.raw.update(warm_models=[], stats={'requests_served': 5, 'tokens_generated': 50})
         self.ticks(5100, 7000)
         self.assertEqual((self.restores(), self.loads()), ([], []))
+
+    def timed_out(self, command=None):
+        """Darkbloom's CLI drain timed out (darkbloom-code §3 B7): admission closed, the model
+        still loaded, the launch agent disabled, and nothing reopens it. `command`: the
+        BloomGauge command (optimizer.note_command) sent just before it."""
+        if command:
+            self.o.state['providerCommand'] = {'at': self.now, 'action': command, 'model': 'a'}
+        self.o.service_disabled.return_value = True
+        self.o.raw.update(
+            version='0.9.11',
+            warm_models=['a'],
+            lifecycle={'outcome': 'timedOut', 'remaining': 1},
+            inference_active=True,
+        )
+
+    def test_a_drain_that_timed_out_is_repaired_once_the_request_ends(self):
+        """BloomGauge's own start timed out in its drain (Guardian replay: 146 failed stall
+        restarts, dark until the user). Darkbloom says so outright (lifecycle timedOut) and
+        nothing will reopen it, so no ~10-min window: the watchdog restarts it as soon as the
+        Mac is quiet (Andrew, Oct 25: "repair restart waits for quiet, 30 min cap"; before, Sep 29,
+        at once). While the request its drain waited for still runs, a start would drain behind
+        that request, time out again and spend the restart budget, so nothing is sent. Never a
+        local reload. A restore that leaves the same state gets the usual window (W = 10 min, no
+        drain allowance), never a loop."""
+        self.timed_out('start')
+        self.assertEqual(manager.loaded(self.o.raw, self.now), (False, False))
+        self.o.manager.observed_since = self.now - 3600  # BloomGauge has run for an hour
+        self.ticks(0, 1500)  # 25 minutes behind the same request
+        self.assertEqual((self.restores(), self.loads()), ([], []))
+        self.assertIn('A request is still running', self.o.detail)
+        self.assertIn('Darkbloom takes nothing new meanwhile', self.o.detail)
+        self.o.raw['inference_active'] = False  # the request ended
+        self.at(1560)
+        self.assertEqual((self.restores(), self.loads()), (['a'], []))
+        # The fake restore "worked" but Darkbloom still reports the timed-out drain.
+        self.ticks(1620, 2100)
+        self.assertEqual((self.restores(), self.loads()), (['a'], []))
+        self.assertIn('Darkbloom has admitted no work since', self.o.detail)
+        self.ticks(2160, 2220)  # W = 10 min from that restore: no 600-s drain allowance on top
+        self.assertEqual((self.restores(), self.loads()), (['a', 'a'], []))
+        # A drain still in progress is waited out, as before.
+        self.assertIsNone(manager.provider_busy({'lifecycle': {'outcome': 'timedOut'}}))
+        self.assertEqual(manager.provider_busy({'lifecycle': {'outcome': 'draining'}}), 'draining')
+
+    def test_a_quiet_mac_is_repaired_at_once(self):
+        """Nothing in flight when the drain timed out: nothing to wait for, as before."""
+        self.timed_out('start')
+        self.o.raw['inference_active'] = False
+        self.o.manager.observed_since = self.now - 3600
+        self.at(0)
+        self.assertEqual((self.restores(), self.loads()), (['a'], []))
+
+    def capped(self, flag):
+        self.timed_out('start')
+        self.o.raw['inference_active'] = flag
+        self.o.manager.observed_since = self.now - 3600
+        self.ticks(0, 1740)
+        self.assertEqual(self.restores(), [])
+        self.assertIn('stops waiting at', self.o.detail)
+        self.ticks(1800, 1860)
+        self.assertEqual(self.restores(), ['a'])
+
+    def test_the_repair_stops_waiting_for_quiet_after_30_minutes(self):
+        """The cap runs from when the failed drain was first seen. At 30 minutes the repair goes
+        as it did before the wait existed (its restart drains behind the request, cancelling
+        nothing)."""
+        self.capped(True)
+
+    def test_an_unknown_request_state_waits_only_for_the_cap(self):
+        """Darkbloom not saying whether a request runs (None) counts as one, for the cap only."""
+        self.capped(None)
+
+    def test_the_30_minutes_survive_a_restart_of_the_app(self):
+        """The wait is measured from the failure's own time kept in the saved state, not from
+        when this app run first looked: reopening BloomGauge does not start it over."""
+        self.timed_out('start')
+        self.o.manager.observed_since = self.now - 3600
+        self.o.state['providerCommand']['at'] = self.now - 2400  # the start whose drain failed
+        self.o.state['lastSwitchFailure'] = {'model': 'a', 'stage': 'start', 'at': self.now - 1700}
+        self.o.manager.drain = None  # a fresh app run: no in-memory record
+        self.ticks(0, 60)
+        self.assertEqual(self.restores(), [])
+        self.assertEqual(self.o.state['manager']['quietWait']['since'], self.now - 1700)
+        self.ticks(120, 180)  # 1820 s and more after the failure
+        self.assertEqual(self.restores(), ['a'])
+
+    def test_a_failure_older_than_the_last_command_does_not_start_the_cap(self):
+        """lastSwitchFailure is never cleared. A start BloomGauge sends hours after an earlier
+        failure in the same Darkbloom session (a stall restart, a keep-loaded start) and whose own
+        drain times out behind a request is a new failure: the 30 minutes run from when it was
+        seen, not from the old one, whose 30 minutes were long over (Oct 25 review)."""
+        self.timed_out('start')  # BloomGauge's own start at `now`
+        self.o.manager.observed_since = self.now - 3600
+        self.o.raw['started_at'] = self.now - 14400  # the session is older than the failure
+        self.o.state['lastSwitchFailure'] = {'model': 'a', 'stage': 'start', 'at': self.now - 7200}
+        self.ticks(0, 1740)
+        self.assertEqual(self.restores(), [])
+        self.assertEqual(self.o.state['manager']['quietWait']['since'], self.now)
+        self.assertIn('stops waiting at', self.o.detail)
+        self.ticks(1800, 1860)
+        self.assertEqual(self.restores(), ['a'])
+
+    def test_a_command_record_that_is_not_readable_is_no_reason_to_distrust_the_failure(self):
+        self.timed_out('start')
+        self.o.manager.observed_since = self.now - 3600
+        self.o.state['providerCommand'] = 'unreadable'
+        self.o.state['lastSwitchFailure'] = {'model': 'a', 'stage': 'start', 'at': self.now - 1700}
+        self.ticks(0, 60)
+        self.assertEqual(self.restores(), [])
+        self.assertEqual(self.o.state['manager']['quietWait']['since'], self.now - 1700)
+
+    def failed_restore(self, session):
+        """The Manager's own restore of a (the home) died in its start: `session` is the provider
+        session it recorded when the command went out; Darkbloom's drain then timed out."""
+        self.timed_out('start')
+        self.o.read_state.return_value = copy.deepcopy(self.o.raw)
+        self.o.state['pending'] = {
+            'model': 'a',
+            'kind': 'manager-restore',
+            'purpose': 'watchdog',
+            'session': session,
+        }
+        self.o.manager.restored(
+            'a',
+            'watchdog',
+            'acct',
+            self.live['device'],
+            (self.now, self.now - 300),
+            (True, False, 'start', 'startup-command', ''),
+        )
+
+    def test_a_restore_that_failed_in_darkbloom_s_drain_does_not_hold_the_home_back(self):
+        """The Manager's own restore can die in the same drain (a request outlasted it): the
+        model was never started, so the home is not held back as a failed load, and the text
+        says what happened. The restore still counts as one of the watchdog's two tries."""
+        self.failed_restore(session_key(self.o.raw))
+        m = self.o.state['manager']
+        self.assertNotIn('homeRetry', m)
+        self.assertIn(
+            'A request outlasted Darkbloom’s 10-minute wait, so restoring a never started.',
+            self.o.detail,
+        )
+        self.assertNotIn('did not verify', self.o.detail)
+        self.assertEqual(self.o.state['lastSwitchFailure']['stage'], 'start')
+        self.assertEqual(m['watchdog']['attempts'], 1)
+
+    def test_a_restore_that_failed_on_its_own_still_holds_the_home_back(self):
+        """Nothing in Darkbloom's state says its drain failed in this session (a new process
+        replaced it, or the start itself failed): the failed load is held, as before."""
+        self.failed_restore('another-session')
+        m = self.o.state['manager']
+        self.assertEqual(m['homeRetry']['model'], 'a')
+        self.assertIn('Restoring a did not verify', self.o.detail)
+
+    def turn_on(self, offset):
+        """You turn the Manager On `offset` seconds from the start of the test."""
+        with self.o.lock:
+            self.o.manager.user_started(self.now + offset)
+
+    def test_on_into_a_dark_spell_goes_home_after_the_grace_not_the_window(self):
+        """G2 (stall report, Oct 14): the Mac had been dark 2 min 40 s when you turned the Manager
+        On, and the status promised the restore for the end of a window counted from the start of
+        that spell (13 min). The spell was already running when you decided: the first restore
+        goes at On, a restart of the home model, and not at the end of the window."""
+        self.target('b')
+        self.o.manager.observed_since = self.now - 3600
+        self.dark()
+        self.ticks(0, 240)
+        self.assertEqual((self.restores(), self.loads()), ([], []))
+        self.assertIn('BloomGauge restores b', self.o.detail)
+        self.turn_on(240)
+        self.at(300)
+        self.assertEqual((self.restores(), self.loads()), (['b'], []))
+        # One restore, not a loop: the next one follows the usual retry rules.
+        self.ticks(360, 420)
+        self.assertEqual(self.restores(), ['b'])
+
+    def test_on_never_restores_before_the_dark_spell_outlasted_the_grace(self):
+        """A model that is going to load by itself has done so within the grace a failed switch
+        gets (RESTORE_GRACE_SECONDS); On a minute into the spell waits for the rest of it."""
+        self.target('b')
+        self.o.manager.observed_since = self.now - 3600
+        self.dark()
+        self.ticks(0, 60)
+        self.turn_on(60)
+        self.at(120)
+        self.assertEqual(self.restores(), [])
+        self.at(manager.RESTORE_GRACE_SECONDS)
+        self.assertEqual(self.restores(), ['b'])
+
+    def test_a_dark_spell_that_begins_after_on_waits_the_whole_window(self):
+        """Only a spell that was running when you turned the Manager On gets the shorter wait."""
+        self.target('b')
+        self.turn_on(-60)
+        self.dark()
+        self.ticks(0, 540)
+        self.assertEqual((self.restores(), self.loads()), ([], []))
+        self.at(600)
+        self.assertEqual(self.restores(), ['b'])
+        # A model that was ready since On starts the next spell from scratch.
+        self.o.raw.update(warm_models=['a'], stats={'requests_served': 5, 'tokens_generated': 50})
+        self.ticks(660, 720)
+        self.assertIsNone(self.o.manager.on_at)
+
+    def test_every_gate_still_holds_after_on_into_a_dark_spell(self):
+        """G2 only shortens the wait: work in flight, a drain and an outage are waited out as
+        before, whenever On was pressed."""
+        self.target('b')
+        self.o.manager.observed_since = self.now - 3600
+        self.dark(version='0.9.9', lifecycle={'outcome': 'draining', 'remaining': 1})
+        self.ticks(0, 240)
+        self.turn_on(240)
+        self.ticks(300, 1500)
+        self.assertEqual(self.restores(), [])
+        self.assertIn('draining', self.o.detail)
+        self.o.raw.update(lifecycle={'outcome': 'serving', 'remaining': 0}, inference_active=None)
+        self.ticks(1560, 1800)
+        self.assertEqual(self.restores(), [])
+        self.assertIn('Work is in flight', self.o.detail)
+        self.o.raw['inference_active'] = False
+        self.at(1860)
+        self.assertEqual(self.restores(), ['b'])
+
+    def test_on_does_not_hurry_a_restore_that_already_failed(self):
+        """After the watchdog's first restore the retry follows its own grace and back-off; On
+        again does not start the first-restore shortcut over."""
+        self.target('b')
+        self.o.manager.observed_since = self.now - 3600
+        self.dark()
+        self.ticks(0, 240)
+        self.turn_on(240)
+        self.at(300)
+        self.assertEqual(self.restores(), ['b'])
+        self.o.command.reset_mock()
+        self.turn_on(330)
+        self.ticks(360, 420)
+        self.assertEqual(self.restores(), [])
+
+    def every_download(self, *downloaded):
+        """provider.toml says `enabled_models = []` (every downloaded model) and `downloaded`
+        are on this Mac; `darkbloom restart` is recorded, not run."""
+        toml = self.o.home / '.config/darkbloom/provider.toml'
+        toml.parent.mkdir(parents=True, exist_ok=True)
+        toml.write_text('[backend]\nenabled_models = []\nidle_timeout_mins = 60\n')
+        self.downloaded(*downloaded)
+        self.o.restart_service = Mock()
+        return toml, toml.read_bytes()
+
+    def test_a_restore_keeps_every_downloaded_model_with_a_plain_restart(self):
+        """B52 (Oct 3): with `enabled_models = []` and one or two models downloaded, the
+        restore's `start --model a` would write enabled_models = ["a"], and a model downloaded
+        later would no longer be served. The same restore is a plain `darkbloom restart`, and
+        provider.toml stays byte for byte."""
+        toml, before = self.every_download('a')
+        self.timed_out('start')
+        self.o.manager.observed_since = self.now - 3600
+        self.at(0)  # its request still runs: the restart waits for a quiet Mac (Oct 25)
+        self.assertEqual(self.o.restart_service.call_count, 0)
+        self.o.raw['inference_active'] = False
+        self.at(60)
+        self.assertEqual((self.restores(), self.loads()), ([], []))
+        self.assertEqual(self.o.restart_service.call_count, 1)
+        who, why = self.o.restart_service.call_args.args
+        self.assertEqual(who, 'manager.watchdog')
+        self.assertEqual(self.o.verify_started.call_args.args[0], 'a')
+        self.assertEqual(toml.read_bytes(), before)
+        self.assertEqual(self.o.state['lastSwitchResult']['outcome'], 'recovered')
+
+    def test_a_manager_pick_of_another_model_still_names_it(self):
+        """A target other than what Darkbloom serves by itself is the manager's own model
+        change: only `start --model` makes it (and it rewrites the list, as any pick does)."""
+        self.every_download('a', 'b')
+        self.target('b')
+        self.dark()
+        self.ticks(0, 600)
+        self.assertEqual(self.restores(), ['b'])
+        self.o.restart_service.assert_not_called()
+
+    def test_a_stop_whose_drain_timed_out_is_never_repaired(self):
+        """Review A1: `darkbloom stop`, Darkbloom's Pause or Stop in BloomGauge whose drain timed
+        out leaves the same shape. Unless BloomGauge's own command explains the drain, it is
+        left as it is: the status says what happened and what to do, one notice, no command."""
+        for command, words in ((None, 'not a BloomGauge command'), ('stop', 'Your Stop didn’t')):
+            with self.subTest(command=command):
+                self.h.db.execute("DELETE FROM opt_events WHERE kind='manager-notice'")
+                self.o.command.reset_mock()
+                self.o.manager.drain = None
+                self.o.state.pop('providerCommand', None)
+                self.timed_out(command)
+                self.ticks(0, 3600)
+                self.assertEqual((self.restores(), self.loads()), ([], []))
+                self.assertIn(words, self.o.detail)
+                self.assertIn('Stop Darkbloom in the model controls', self.o.detail)
+                self.assertEqual(len(self.events('manager-notice')), 1)
+        # You turned the manager On again with it like that: yours to have repaired, once the
+        # request its drain waited for ends (Oct 25: no start behind a request still running).
+        with self.o.lock:
+            self.o.manager.user_started(self.now + 3600)
+        self.ticks(3660, 3900)
+        self.assertEqual(self.restores(), [])
+        self.assertIn('A request is still running', self.o.detail)
+        self.o.raw['inference_active'] = False
+        self.ticks(3960, 4020)
+        self.assertEqual(self.restores(), ['a'])
+
+    def test_a_drain_darkbloom_finishes_itself_is_waited_out_quietly(self):
+        """A background drain (a self-update) is replaced by a new process within seconds: for
+        STUCK_GRACE_SECONDS nothing is said to you or restarted, only waited."""
+        self.o.raw.update(
+            version='0.9.11',
+            warm_models=[],
+            inference_active=False,
+            lifecycle={'outcome': 'drained', 'remaining': 0},
+        )
+        self.ticks(0, manager.STUCK_GRACE_SECONDS - 60)
+        self.assertEqual((self.restores(), self.loads()), ([], []))
+        self.assertIn('waits to see whether it starts again', self.o.detail)
+        self.assertEqual(self.events('manager-notice'), [])
+        self.o.raw.update(warm_models=['a'], lifecycle={'outcome': 'serving', 'remaining': 0},
+                          started_at=self.now + 170, pid=3)  # fmt: skip
+        self.ticks(manager.STUCK_GRACE_SECONDS, 900)
+        self.assertEqual(self.events('manager-notice'), [])
+        self.assertEqual((self.restores(), self.loads()), ([], []))
+
+    def test_whose_drain(self):
+        """manager.drain_owner: BloomGauge's command in flight or just before; your Stop."""
+        raw = {'started_at': 1000, 'lifecycle': {'outcome': 'timedOut', 'remaining': 1}}
+        owner = lambda state, now=2000, watching=500: manager.drain_owner(state, raw, now, watching)
+        self.assertIsNone(owner({}))
+        self.assertEqual(owner({'pending': {'kind': 'manager-restore'}}), 'bloomgauge')
+        stop = {'pending': {'kind': 'provider', 'requestId': 'r1'},
+                'providerRequests': [{'id': 'r1', 'action': 'provider-stop'}]}  # fmt: skip
+        self.assertEqual(owner(stop), 'stop')
+        start = {'providerCommand': {'at': 1950, 'action': 'start'}}
+        self.assertEqual(owner(start), 'bloomgauge')
+        self.assertEqual(owner({'providerCommand': {'at': 1950, 'action': 'stop'}}), 'stop')
+        # Seen live, a command long before the drain doesn't explain it; seen after a relaunch
+        # (BloomGauge was closed while it drained), one up to DRAIN_OWN_SECONDS old does.
+        self.assertIsNone(owner(start, now=1950 + manager.COMMAND_SLACK_SECONDS + 1))
+        late = 1950 + manager.DRAIN_OWN_SECONDS
+        self.assertEqual(owner(start, now=late, watching=late - 10), 'bloomgauge')
+        # A command before this session started made the session: it didn't drain it.
+        self.assertIsNone(owner({'providerCommand': {'at': 900, 'action': 'start'}}, now=950))
+        failure = {'lastSwitchFailure': {'stage': 'start', 'at': 1500, 'recovery': 'blocked'}}
+        self.assertIsNone(owner(failure))  # seen live: its drain had the pending marker
+        self.assertEqual(owner(failure, watching=1800), 'bloomgauge')  # after a relaunch
+
+    def test_the_watchdog_waits_out_a_darkbloom_outage(self):
+        """Sep 25: 85 min of "verification pending" across the fleet. Nothing on this Mac fixes
+        that: no restore, a local reload included; after the problem ends the watchdog's window
+        starts again from its end (plus the install's jitter)."""
+        outage = {'since': self.now - 60, 'scope': 'network', 'key': None, 'dropPct': 55}
+        state = {'outage': outage, 'ended': None}
+        self.o.network_health = SimpleNamespace(
+            jitter=30,
+            outage=lambda now=None, model=None: state['outage'],
+            signal=lambda now=None, model=None: 'warm',
+            ended_outage=lambda now=None, model=None: state['ended'],
+        )
+        self.dark()
+        self.ticks(0, 1800)
+        self.assertEqual((self.restores(), self.loads()), ([], []))
+        self.assertIn('Not restoring: nothing to fix on this Mac', self.o.detail)
+        state.update(outage=None, ended={**outage, 'end': self.now + 1800, 'how': 'recovered'})
+        self.ticks(1860, 1800 + 600 + 29)
+        self.assertEqual((self.restores(), self.loads()), ([], []))
+        self.assertIn('network problem ended at', self.o.detail)
+        self.at(1800 + 600 + 30)
+        self.assertEqual(self.loads(), ['a'])
 
     def test_load_then_restart_then_notifies_and_backs_off(self):
         self.o.perform_prewarm = Mock(side_effect=WarmupError('no', code='readiness-timeout'))
@@ -524,7 +963,34 @@ class WatchdogTests(Harness):
         self.assertEqual(self.restores(), [])
         self.assertEqual(self.o.purge_before_load.call_count, 1)
         self.assertEqual(self.o.state['purgeShortfall']['model'], 'a')
+        self.assertEqual(self.o.state['purgeShortfall']['kind'], 'restore')  # holds an hour
         self.assertIn('Not enough free memory to restore a', self.o.detail)
+
+    def short_on_file_cache(self):
+        self.dark()
+        self.o.live['provider']['memoryGB'] = 0
+        budget = self.o.selection_budget('a', self.o.live, self.o.raw)
+        self.o.live['hardware'].update(
+            memoryAvailableGB=budget['requiredGB'] - 1.1, cachedFilesGB=9.6
+        )
+
+    def test_a_restore_held_for_want_of_the_permission_says_the_cache_is_why(self):
+        """B13 (Oct 24): the text named memory only, with the cleanup that would fix it missing."""
+        self.o.manual_selection.permission_status = Mock(return_value={'status': 'required'})
+        self.short_on_file_cache()
+        self.ticks(0, 780)
+        self.assertEqual(self.restores(), [])
+        self.assertRegex(self.o.detail, 'file cache would free enough')
+        self.assertIn('Enable cache cleanup in Model & service details', self.o.detail)
+
+    def test_a_restore_with_the_permission_on_never_tells_to_enable_it(self):
+        self.o.manual_selection.permission_status = Mock(return_value={'status': 'ready'})
+        self.o.purge_before_load = Mock(return_value=False)
+        self.o.purge_skip = 'the last cleanup failed less than two minutes ago'
+        self.o.perform_prewarm = Mock(side_effect=WarmupError('no', code='readiness-timeout'))
+        self.short_on_file_cache()
+        self.ticks(0, 780)
+        self.assertNotIn('Enable cache cleanup', self.o.detail)
 
     def test_residual_mlx_memory_after_an_unload_is_not_a_load(self):
         raw = {'warm_models': [], 'capacity': {'gpu_memory_active_gb': 5.088746547698975e-06}}
@@ -633,6 +1099,15 @@ class RecoveryTests(unittest.TestCase):
             **changes,
         )
 
+    def target(self, model):
+        """Recommended's target (recommend.follow) is `model`: the model the Manager runs."""
+        since = self.now - 90000
+        self.o.state['manager']['recommended'] = {
+            'on': True,
+            'at': since,
+            'target': {'model': model, 'since': since},
+        }
+
     def restores(self):
         return [c.args[0] for c in self.o.command.call_args_list]
 
@@ -647,6 +1122,7 @@ class RecoveryTests(unittest.TestCase):
         hold = self.o.state['manager']['homeRetry']
         self.assertEqual((hold['model'], hold['failures']), ('b', 1))
         self.assertGreater(hold['until'], self.now + 3000)
+        self.assertEqual(hold['until'] - hold['at'], manager.HOME_RETRY_SECONDS)  # failed at 'at'
         self.assertIn('Restored a after the switch to b failed', self.events('manager-notice')[0])
 
     def test_auto_chosen_target_is_blocked_for_a_day_but_home_is_retried(self):
@@ -724,17 +1200,122 @@ class RecoveryTests(unittest.TestCase):
         self.assertIn('Automatic control stays on', self.events('manager-notice')[-1])
         self.assertIn('tries again at', self.o.detail)
 
-    def test_legacy_strategy_still_pauses(self):
-        self.o.state['demandPolicy'] = policy({'managerStrategy': 0})
-        self.value['policy'] = self.o.state['demandPolicy']
-        self.o.verify_started = Mock(side_effect=[False, True])
+    def drain_fails(self, in_flight=True):
+        """`darkbloom start --model b` died in Darkbloom's own drain (Oct 15): a request outlasted
+        the 600-s drain, so the old session (a) keeps running with admission closed and its
+        launch agent disabled, and b was never started."""
+        stuck = copy.deepcopy(self.o.raw)
+        stuck.update(
+            warm_models=['a'],
+            lifecycle={'outcome': 'timedOut', 'remaining': 1},
+            inference_active=in_flight,
+        )
+
+        def command(target, options, environment):
+            self.o.note_command('start', target)  # what Optimizer.command records first
+            self.o.raw.update(stuck)
+            self.o.read_state.return_value = copy.deepcopy(stuck)
+            self.o.service_disabled.return_value = True
+            raise subprocess.CalledProcessError(
+                1, ['darkbloom', 'start', '--model', target], stderr='Drain did not complete'
+            )
+
+        self.o.command = Mock(side_effect=command)
+
+    def test_a_start_that_died_in_darkbloom_s_drain_does_not_hold_the_target_back(self):
+        """Oct 15, 6:03 PM: one request outlasted the drain, and the home model, which was never
+        started, was held back an hour as a failed load while the status blamed a stopped
+        provider."""
+        self.drain_fails()
         self.switch()
-        self.assertEqual(self.o.state['mode'], 'observe')
+        m = self.o.state['manager']
+        self.assertEqual(self.restores(), ['b'])
+        self.assertNotIn('homeRetry', m)
+        self.assertNotIn('b', m.get('blocked') or {})
+        self.assertNotIn('blockCounts', m)
+        self.assertEqual((m['recovery']['failedTarget'], m['recovery']['previous']), ('b', 'a'))
+        self.assertIn(
+            'A request outlasted Darkbloom’s 10-minute wait, so the switch to b never started.',
+            self.o.detail,
+        )
+        self.assertIn('restores the model that was serving once that request ends', self.o.detail)
+        self.assertNotIn('provider stopped', self.o.detail)
+        self.assertEqual(self.o.state['mode'], 'demand')
+
+    def test_a_drain_that_shows_its_end_a_moment_late_still_counts(self):
+        """Darkbloom rewrites daemon-state about every 2 s and its CLI may exit first: a state
+        that still shows the drain running gets a few reads to show it gave up (Oct 15: a miss
+        held Gemma back an hour). One that never does, another session, or none is no drain."""
+        before = session_key(self.o.raw)
+        draining = {**self.o.raw, 'lifecycle': {'outcome': 'draining', 'remaining': 1}}
+        failed = {**self.o.raw, 'lifecycle': {'outcome': 'timedOut', 'remaining': 1}}
+        started = {**failed, 'pid': 99}
+        tries = manager.DRAIN_SETTLE_TRIES
+        with patch('manager.DRAIN_SETTLE_SECONDS', 0):
+            for what, reads, expected in (
+                ('already over', [failed], True),
+                ('over on the third read', [draining, draining, failed], True),
+                ('over after the last wait', [draining] * (tries - 1) + [failed], True),
+                ('never over', [draining] * tries, False),
+                ('the process was replaced', [draining, started], False),
+                ('no longer a drain', [draining, self.o.raw], False),
+            ):
+                with self.subTest(what):
+                    self.o.read_state.side_effect = list(reads)
+                    self.assertEqual(self.o.manager.start_drained(before), expected)
+            self.o.read_state.side_effect = OSError('gone')
+            self.assertFalse(self.o.manager.start_drained(before))
+            self.o.read_state.side_effect = [failed]
+            self.assertFalse(self.o.manager.start_drained(None))  # nothing known before the command
+
+    def test_a_start_that_failed_on_its_own_still_holds_the_target_back(self):
+        """Only Darkbloom saying its drain failed spares the target: any other failed start (its
+        state unchanged) is a failed load, as before."""
+        self.o.command = Mock(
+            side_effect=[subprocess.CalledProcessError(1, ['darkbloom', 'start']), None]
+        )
+        self.o.verify_started = Mock(return_value=True)
+        self.switch()
+        hold = self.o.state['manager']['homeRetry']
+        self.assertEqual((hold['model'], hold['failures']), ('b', 1))
+        self.assertNotIn('never started', self.o.detail)
+
+    def test_a_failed_drain_gets_no_grace_before_the_restore(self):
+        """The target never started, so nothing is loading and there is nothing to wait for: a
+        is restarted as soon as no request is in flight (Oct 25; Darkbloom's restart would wait
+        for it inside its own drain and time out again, spending the restart budget), not after
+        the 3-minute grace an unverified load gets (compare
+        test_unverified_switch_waits_for_the_target_then_restores_previous)."""
+        self.o.tick_demand = Mock()
+        self.drain_fails()
+        self.switch()
+        self.assertEqual(self.restores(), ['b'])
+        self.at(15)  # the request that outlasted the drain still runs
+        self.assertEqual(self.restores(), ['b'])
+        self.assertIn('A request is still running', self.o.detail)
+        self.assertNotIn('whether it loads', self.o.detail)
+        self.o.raw['inference_active'] = False
+        self.at(30)
+        self.assertEqual(self.restores(), ['b', 'a'])
+        self.assertNotIn('whether it loads', self.o.detail)
+
+    def test_a_failed_drain_is_repaired_after_30_minutes_behind_the_same_request(self):
+        """The cap runs from the failed start itself (lastSwitchFailure), so the restore goes at
+        30 minutes even though BloomGauge only looks again then."""
+        self.o.tick_demand = Mock()
+        self.drain_fails()
+        self.switch()
+        for offset in range(60, 1700, 60):
+            self.at(offset)
+        self.assertEqual(self.restores(), ['b'])
+        for offset in range(1740, 1900, 60):
+            self.at(offset)
+        self.assertEqual(self.restores(), ['b', 'a'])
 
 
 class ControllerTests(Harness):
     def decision(self, target=None, kind=None, reason='Holding home model a.', home='a'):
-        legacy = legacy_upgrade()
+        legacy = base_view()
         legacy.update(
             at=self.now,
             currentModel='a',
@@ -742,7 +1323,6 @@ class ControllerTests(Harness):
             kind=kind,
             reason=reason,
             policy=self.o.state['demandPolicy'],
-            explorationTrigger=None,
             manager={
                 'active': True,
                 'home': {'model': home, 'source': 'history', 'at': self.now - 90000},
@@ -751,29 +1331,18 @@ class ControllerTests(Harness):
         return legacy
 
     def test_demand_status_says_what_the_manager_is_doing(self):
-        legacy = legacy_trial(idle=1200)
+        legacy = base_view()
         legacy['currentModel'] = 'a'
         self.o.demand_auto.evaluate = Mock(return_value=legacy)
-        earned = {
-            # 96 h: 72 h ending late in the evening leave only 2 full-day stints (a flake).
-            'a': {'minutes': minutes(0.108, 96, self.now)},
-            'b': {'minutes': minutes(0.02, 96, self.now)},
-        }
-        self.o.demand_auto.evidence = Mock(return_value=(earned, {}))
+        estimates = {'a': estimate(0.108), 'b': estimate(0.02)}
         self.o.state['manager'] = {}
-        d = Optimizer.demand_decision(self.o, self.now)
+        with patch('recommend.gather', return_value=estimates):
+            d = Optimizer.demand_decision(self.o, self.now)
         self.assertIsNone(d['target'])
-        self.assertEqual(
-            d['reason'],
-            'Holding home model a (best paid on this Mac: $0.108 per ready hour over the last 30 days).',
-        )
+        self.assertEqual(d['reason'], 'Running the recommended model a (about $0.108/h here).')
         self.assertEqual(d['manager']['home']['model'], 'a')
         self.assertEqual(d['manager']['strategy'], 'manager')
         self.assertTrue(d['manager']['active'])
-        self.assertFalse(d['dataGathering']['active'])
-        self.o.state['demandPolicy'] = policy({'managerStrategy': 0})
-        self.o.demand_auto.evaluate.return_value = legacy_trial(idle=1200)
-        self.assertEqual(Optimizer.demand_decision(self.o, self.now)['target'], 'new')
 
     def test_home_return_dispatches_a_recorded_manager_move_without_confirming(self):
         self.o.state['lastSwitchAt'] = self.now - 4000
@@ -830,7 +1399,7 @@ class ControllerTests(Harness):
         raw = {**self.o.raw, 'advertised_models': ['b']}
         rows = [row('a'), row('b')]
         d = self.o.manager.decide(
-            {**legacy_upgrade(), 'currentModel': 'b', 'policy': policy()},
+            {**base_view(), 'currentModel': 'b', 'policy': policy()},
             self.o.state,
             self.o.live,
             raw,
@@ -900,32 +1469,6 @@ class ControllerTests(Harness):
         row_ = reopened.demand_auto.runs('acct', self.live['device'], self.now + 60)[0]
         self.assertEqual(row_['result'], 'interrupted')
 
-    def test_learning_boost_is_refused_under_the_manager(self):
-        with self.assertRaisesRegex(ValueError, 'Learning boost is off'):
-            self.o.set_data_gathering(
-                {
-                    'action': 'data-gathering',
-                    'seconds': 86400,
-                    'expectedControl': self.o.control_version(),
-                },
-                'mac',
-            )
-
-    def test_gemma_pairs_are_not_offered_for_combination_tests(self):
-        self.o.catalog = [{'id': m, 'active': True, 'min_ram_gb': 24} for m in ('a', GEMMA)]
-        self.o.local = [
-            {'id': m, 'estimated_memory_gb': 10, 'size_bytes': 1, 'template_render_ok': True}
-            for m in ('a', GEMMA)
-        ]
-        self.o.state['models'] = ['a', GEMMA]
-        live = {**self.o.live, 'hardware': {**self.o.live['hardware'], 'memoryTotalGB': 128}}
-        candidates = self.o.candidates({}, {}, live, self.o.state)
-        snap = self.o.combo_snapshot(self.o.state, live, self.o.raw, candidates, {})
-        self.assertFalse(snap['candidates'][0]['available'])
-        legacy = {**self.o.state, 'demandPolicy': policy({'managerStrategy': 0})}
-        snap = self.o.combo_snapshot(legacy, live, self.o.raw, candidates, {})
-        self.assertIsNone(snap['candidates'][0]['reason'])
-
 
 class StallTests(unittest.TestCase):
     setUp = stall_fixtures.ControlTests.setUp
@@ -937,9 +1480,8 @@ class StallTests(unittest.TestCase):
         for at, step in ((stall_fixtures.T0 + 300, 'probe'), (stall_fixtures.T0 + 480, 'restart')):
             self.store.event('acct', 'mac', at, 'stall-' + step, 'a', step)
         c.tick(stall_fixtures.T0 + 1100, self.settings, self.live, self.raw, 'a', [], {})
-        self.assertFalse(c.escape_active(stall_fixtures.T0 + 1110))
         self.assertEqual(self.store.events[-1][0], 'stall-hold')
-        self.assertIn('Holding the home model', self.store.events[-1][2])
+        self.assertIn('Holding the Manager’s model', self.store.events[-1][2])
         self.store.event(
             'acct', 'mac', stall_fixtures.T0 + 1101, 'manager-notice', 'a', 'Watchdog restored a.'
         )
@@ -951,12 +1493,25 @@ class StallTests(unittest.TestCase):
             titles, ['BloomGauge · no work arriving', 'BloomGauge · model recovery']
         )
 
+class StandingViewTests(unittest.TestCase):
+    def test_a_failing_standing_leaves_it_out_instead_of_failing_the_view(self):
+        with patch.object(manager.model_standing, 'build', side_effect=ValueError('boom')):
+            with self.assertLogs('bloom.manager', level='ERROR'):
+                self.assertIsNone(manager.standing_view({}, None, None, None, 0))
+
+    def test_a_working_standing_is_passed_through(self):
+        with patch.object(manager.model_standing, 'build', return_value={'rows': []}) as build:
+            self.assertEqual(manager.standing_view({'excursions': {'own': 7}}, 'e', 'r', 'x', 5), {'rows': []})
+        build.assert_called_once_with({'excursions': {'own': 7}}, 'e', 'r', 'x', 7, 5)
+
 
 if __name__ == '__main__':
     unittest.main()
 
 
 QWEN = 'qwen3.5-35b-a3b'
+# Status lines and events name models by display name (beta 57), never the raw id.
+QWEN_NAME, GEMMA_NAME = 'Qwen 3.5 35B A3B', 'Gemma 4 26B'
 OPTIONS = ['--coordinator-url', 'wss://api.darkbloom.dev/ws/provider', '--local-endpoint']
 MEMORY_WAIT = (
     'Waiting for enough available memory to pre-warm. Cache recovery only runs for a cold '
@@ -997,22 +1552,24 @@ class AndrewSep27Tests(Harness):
         self.o.live['provider'].update(model=GEMMA, memoryGB=17)
         self.o.live['hardware'].update(memoryTotalGB=48, memoryAvailableGB=20)
         self.o.state.update(expectedModel=GEMMA, models=[GEMMA, QWEN])
-        self.o.state['manager'] = {
-            'home': {'model': GEMMA, 'source': 'history', 'at': self.now - 90000}
-        }
-        self.o.demand_auto.evidence = Mock(
-            return_value=(
-                {
-                    GEMMA: {'minutes': minutes(0.1066, 205, self.now)},
-                    QWEN: {'minutes': minutes(0.2, 3, self.now)},
-                },
-                {},
-            )
-        )
+        self.o.state['manager'] = {}
+        # Gemma served all day and pays well over qwen (recommend.gather): Recommended's target.
+        self.target(GEMMA)
+        estimates = {GEMMA: estimate(0.1066), QWEN: estimate(0.02)}
+        gather = patch('recommend.gather', side_effect=lambda *a: copy.deepcopy(estimates))
+        gather.start()
+        self.addCleanup(gather.stop)
         self.o.verify_local_target = Mock()
         self.o.recovery_identity = Mock(return_value=False)  # 15:40: restore "not verified"
         self.commands = []
         self.o.command = Mock(side_effect=self.started)
+        # The Manager's change of models is `darkbloom switch` on this provider (1.64): the replay
+        # records the move the same way.
+        self.o.command_switch = Mock(
+            side_effect=lambda models, options, environment, note, target=None: self.started(
+                note, options, environment
+            )
+        )
         self.o.verify_started = Mock(side_effect=self.verified)
         self.o.read_state.return_value = copy.deepcopy(self.o.raw)
         self.o.warmup = {
@@ -1059,10 +1616,7 @@ class AndrewSep27Tests(Harness):
         self.o.read_state.return_value = copy.deepcopy(self.o.raw)
 
     def test_1538_learning_trial_to_qwen_is_never_taken_by_the_manager(self):
-        import data_gathering
-
-        self.o.state['dataGathering'] = data_gathering.start(86400, self.now)  # learning boost
-        legacy = legacy_upgrade()
+        legacy = base_view()
         legacy.update(
             at=self.now,
             currentModel=GEMMA,
@@ -1072,13 +1626,12 @@ class AndrewSep27Tests(Harness):
             explorationTrigger='baseline_learning',
             reason='Learning boost: collect 50 complete paid token samples across 10 paid '
             'minutes, up to 15 warm minutes, then compare with the previous model.',
-            policy=data_gathering.relaxed(policy()),
+            policy=policy(),
         )
         self.o.demand_auto.evaluate = Mock(return_value=copy.deepcopy(legacy))
         d = Optimizer.demand_decision(self.o, self.now)
-        self.assertFalse(self.o.demand_auto.evaluate.call_args.kwargs['gathering']['active'])
         self.assertIsNone(d['target'])
-        self.assertTrue(d['reason'].startswith('Holding home model ' + GEMMA), d['reason'])
+        self.assertTrue(d['reason'].startswith('Running the recommended model Gemma 4'), d['reason'])
         # A legacy move already queued when the manager takes over is rechecked and dropped.
         self.o.state['pending'] = {'model': QWEN, 'kind': 'demand', 'demandKind': 'explore'}
         self.o.switch(GEMMA, QWEN, 'acct', self.live['device'])
@@ -1089,7 +1642,7 @@ class AndrewSep27Tests(Harness):
     def test_failed_switch_that_never_loads_is_restored_to_gemma_within_ten_minutes(self):
         # The same failure on a manager move (an excursion is the only way off home).
         move = {
-            **legacy_upgrade(),
+            **base_view(),
             'at': self.now,
             'currentModel': GEMMA,
             'target': QWEN,
@@ -1114,9 +1667,9 @@ class AndrewSep27Tests(Harness):
         for offset in range(15, 601, 15):
             self.at(offset)
             if offset == 60:
-                self.assertIn(QWEN + ' never loaded after the switch at', self.o.detail)
+                self.assertIn(QWEN_NAME + ' never loaded after the switch at', self.o.detail)
                 self.assertIn('(waiting for enough available memory to pre-warm)', self.o.detail)
-                self.assertIn('then restoring ' + GEMMA, self.o.detail)
+                self.assertIn('then restoring ' + GEMMA_NAME, self.o.detail)
             if restored_at is None and len(self.commands) == 2:
                 restored_at = offset
         self.assertEqual([c[0] for c in self.commands], [QWEN, GEMMA])
@@ -1130,7 +1683,7 @@ class AndrewSep27Tests(Harness):
         self.assertTrue(manager.loaded(self.o.raw, self.now + 600)[0])  # earning again
         self.assertNotIn('recovery', self.o.state['manager'])
         self.assertIn(
-            'Restored %s after the switch to %s failed' % (GEMMA, QWEN),
+            'Restored %s after the switch to %s failed' % (GEMMA_NAME, QWEN_NAME),
             self.events('manager-notice')[0],
         )
 
@@ -1179,12 +1732,6 @@ class AndrewSep27Tests(Harness):
     def test_turning_on_with_a_cold_model_is_admitted_and_restores_gemma_at_once(self):
         self.live_state()
         saved = copy.deepcopy(self.o.state)
-        with self.assertRaisesRegex(ValueError, 'Warm and ready before resuming'):
-            self.o.identity_ok = True
-            self.o.demand_resume_context(
-                {**saved, 'demandPolicy': policy({'managerStrategy': 0})}, QWEN
-            )
-        self.o.identity_ok = False
         self.o.demand_resume_context(saved, QWEN)  # the manager's On is not refused
         self.o.resume_demand(
             {'action': 'resume-demand', 'expectedControl': self.o.control_version(), 'currentModel': QWEN},
@@ -1200,19 +1747,13 @@ class AndrewSep27Tests(Harness):
         self.assertIn('Restoring ' + GEMMA + ' and verifying it is warm', detail)
         self.assertEqual(self.o.state['mode'], 'demand')
         self.assertEqual(self.o.state['lastSwitchResult']['outcome'], 'recovered')
-        self.assertIn('Watchdog restored ' + GEMMA, self.events('manager-notice')[0])
+        self.assertIn('Watchdog restored ' + GEMMA_NAME, self.events('manager-notice')[0])
 
     def test_turning_on_on_battery_is_admitted_and_restores_gemma(self):
         # Sep 28 22:50: On sat at "Model switching waits while the Mac is on battery power".
         self.live_state()
         self.o.on_ac_power = Mock(return_value=False)
         saved = copy.deepcopy(self.o.state)
-        with self.assertRaisesRegex(ValueError, 'battery'):
-            self.o.identity_ok = True
-            self.o.demand_resume_context(
-                {**saved, 'demandPolicy': policy({'managerStrategy': 0})}, QWEN
-            )
-        self.o.identity_ok = False
         self.o.demand_resume_context(saved, QWEN)
         self.o.resume_demand(
             {'action': 'resume-demand', 'expectedControl': self.o.control_version(), 'currentModel': QWEN},
@@ -1242,10 +1783,11 @@ class AndrewSep27Tests(Harness):
         self.at(0)
         self.assertEqual(self.commands, [])
         view = self.o.manager.watchdog_view(self.o.state, self.o.raw, self.now)
-        self.assertIn(QWEN + ' never loaded after the switch at', view['reason'])
-        self.assertIn('BloomGauge restores ' + GEMMA, view['reason'])
+        self.assertIn(QWEN_NAME + ' never loaded after the switch at', view['reason'])
+        self.assertIn('BloomGauge restores ' + GEMMA_NAME, view['reason'])
         self.assertEqual(view['darkSince'], self.now - 5400)
 
+    @patch('optimizer.MANUAL_LIVE_SWITCH', False)  # these two model the restart a pick used to be
     def test_1712_manual_pick_that_leaves_no_provider_running_is_started_again(self):
         self.cold_qwen(-600)
         self.o.state['expectedModel'] = QWEN
@@ -1288,12 +1830,13 @@ class AndrewSep27Tests(Harness):
             for offset in (15, 30, 60):
                 self.at(offset, online=False, written=False)
             self.assertEqual(len(self.commands), 1)
-            self.assertIn('Starting ' + GEMMA + ' at', self.o.detail)
+            self.assertIn('Starting ' + GEMMA_NAME + ' at', self.o.detail)
             self.at(105, online=False, written=False)
         self.assertEqual([c[0] for c in self.commands], [GEMMA, GEMMA])
-        self.assertIn('Started %s again' % GEMMA, self.events('manager-notice')[-1])
+        self.assertIn('Started %s again' % GEMMA_NAME, self.events('manager-notice')[-1])
         self.assertEqual(self.o.state['mode'], 'demand')
 
+    @patch('optimizer.MANUAL_LIVE_SWITCH', False)  # these two model the restart a pick used to be
     def test_a_switch_that_lands_in_startup_preload_is_not_a_failed_switch(self):
         """0.9.10 preloads its models at every start and, until it registers, rewrites
         daemon-state only every 30 s: mid-preload it is starting, not stopped."""
@@ -1380,6 +1923,36 @@ class AndrewSep27Tests(Harness):
         self.o.read_state.return_value = {**self.o.raw, 'advertised_models': [QWEN]}
         self.assertEqual(self.o.read_options()[0], QWEN)
 
+    def test_start_picker_list_left_in_the_launch_agent_yields_to_provider_toml(self):
+        # JMe, Oct 3: four picker models stay as --model after `darkbloom switch` or a
+        # provider.toml edit and restart; Darkbloom serves enabled_models' pair.
+        import plistlib
+
+        four = [GEMMA, QWEN, GPT_OSS, 'qwen3.8-flash-next']
+        pair = selection_key([GEMMA, QWEN])
+        self.o.read_options = Optimizer.read_options.__get__(self.o)
+        self.o.plist_path.parent.mkdir(parents=True, exist_ok=True)
+        args = [str(self.o.binary), 'start']
+        for model in four:
+            args += ['--model', model]
+        self.o.plist_path.write_bytes(plistlib.dumps({'ProgramArguments': args + OPTIONS}))
+        toml = self.o.home / '.config/darkbloom/provider.toml'
+        toml.parent.mkdir(parents=True, exist_ok=True)
+        toml.write_text("[backend]\nenabled_models = [ '%s', '%s' ]\n" % (GEMMA, QWEN))
+        self.o.read_state.return_value = {**self.o.raw, 'advertised_models': [QWEN, GEMMA]}
+        self.assertEqual(self.o.read_options(), (pair, OPTIONS, {}))
+        # Still no 1-2 selection without the pair actually running, or from the plist alone.
+        refusal = 'Select one or two distinct serving models in Darkbloom'
+        with self.assertRaisesRegex(ValueError, refusal):
+            self.o.read_options(plist_only=True)
+        self.o.read_state.return_value = {**self.o.raw, 'advertised_models': four}
+        with self.assertRaisesRegex(ValueError, refusal):
+            self.o.read_options()
+        listed = ', '.join("'%s'" % m for m in four)
+        toml.write_text('[backend]\nenabled_models = [ %s ]\n' % listed)
+        with self.assertRaisesRegex(ValueError, refusal):
+            self.o.read_options()
+
     def test_admission_counts_memory_held_by_the_loaded_model(self):
         self.o.raw.update(advertised_models=[QWEN], warm_models=[QWEN])
         self.o.raw['capacity']['gpu_memory_active_gb'] = 0  # not reported by the provider
@@ -1412,16 +1985,16 @@ class PairHoldTests(unittest.TestCase):
         self.assertTrue(manager.in_pool('a', ['a']))
         self.assertFalse(manager.in_pool(None, ['a']))
 
-    def test_a_pair_without_history_becomes_home_and_is_held(self):
+    def test_a_serving_pair_without_gemma_is_run_and_held(self):
         pair = selection_key(['a', 'b'])
-        home = manager.choose_home({}, {}, lambda: [], pair, {'a', 'b'}, NOW)
+        home = manager.choose_home({}, pair, {'a', 'b'}, NOW)
         self.assertEqual(home, {'model': pair, 'source': 'current', 'at': NOW})
         gemma_pair = selection_key([GEMMA, 'a'])
-        self.assertIsNone(manager.choose_home({}, {}, lambda: [], gemma_pair, {'a'}, NOW))
-        d = managed(legacy_upgrade(), current=pair, home=pair, source='current')
+        self.assertIsNone(manager.choose_home({}, gemma_pair, {'a'}, NOW))
+        d = managed(base_view(), current=pair, home=pair, source='current')
         self.assertIsNone(d['target'])
         self.assertEqual(d['manager']['action'], 'hold')
-        self.assertEqual(d['reason'], 'Holding home model a + b.')
+        self.assertEqual(d['reason'], 'Running a + b until a model is recommended.')
 
 
 class PairRestoreTests(Harness):
@@ -1459,6 +2032,24 @@ class PairRestoreTests(Harness):
         self.assertEqual(self.o.state['manager']['home']['model'], 'a')
 
 
+    def test_a_manager_switch_darkbloom_finished_after_it_failed_here_is_not_a_pick(self):
+        # Oct 30 10:24 CT: the app quit mid-switch (logged failed), Darkbloom finished it, and the
+        # reopened app pinned Qwen as "your pick". A Manager move is its own; a pick of yours or
+        # an old failure is still an outside change.
+        self.o.raw.update(advertised_models=['b'], warm_models=['b'])
+        control = self.o.manager
+        failed = {'model': 'b', 'stage': 'start', 'by': 'manager', 'at': self.now - 90}
+        self.o.state['lastSwitchFailure'] = failed
+        self.assertTrue(control.external(self.now, self.o.state, self.o.live, self.o.raw, 'b'))
+        self.assertNotEqual(((self.o.state.get('manager') or {}).get('home') or {}).get('source'), 'external')
+        self.assertEqual(self.o.state['expectedModel'], 'b')
+        for other in ({**failed, 'by': 'user'}, {**failed, 'at': self.now - 3600}):
+            self.o.state['lastSwitchFailure'] = other
+            self.o.state['expectedModel'] = 'a'
+            control.external(self.now, self.o.state, self.o.live, self.o.raw, 'b')
+            self.assertEqual(self.o.state['manager']['home']['source'], 'external')
+
+
 class TurnOnTests(unittest.TestCase):
     """The On control (OptimizerControl) admits a cold model under the manager."""
 
@@ -1478,3 +2069,182 @@ class TurnOnTests(unittest.TestCase):
         case.control.tick()
         self.assertEqual(case.o.state['mode'], 'demand')
         self.assertEqual(case.control.operation['status'], 'active')
+
+
+class ManyModelsTest(unittest.TestCase):
+    """manager.many_models: Darkbloom's own list of 3+ models, never a single-model Mac whose
+    Darkbloom still advertises an old list (BK Guardian's review, Oct 2)."""
+
+    def setUp(self):
+        import tempfile, pathlib
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = pathlib.Path(tmp.name)
+        self.toml = self.home / 'provider.toml'
+        self.args = ['--config', str(self.toml)]
+        self.four = ['a', 'b', 'c', 'd']
+
+    def models(self, listed):
+        self.toml.write_text(
+            '[backend]\nenabled_models = [%s]\n' % ', '.join('"%s"' % m for m in listed)
+        )
+
+    def test_settings_naming_one_model_are_not_a_list_whatever_darkbloom_advertises(self):
+        self.models(['a'])
+        self.assertEqual(manager.many_models(self.home, self.args, self.four), 0)
+        self.toml.unlink()
+        self.assertEqual(manager.many_models(self.home, self.args + ['--model', 'a'], self.four), 0)
+
+    def test_a_list_in_provider_toml_or_the_launch_agent_counts(self):
+        self.models(self.four)
+        self.assertEqual(manager.many_models(self.home, self.args + ['--model', 'a']), 4)
+        self.toml.unlink()
+        picks = self.args + ['--model', 'a', '--model', 'b', '--model', 'c']
+        self.assertEqual(manager.many_models(self.home, picks), 3)
+
+    def test_the_advertised_list_counts_only_when_the_settings_name_no_model(self):
+        self.assertEqual(manager.many_models(self.home, self.args, self.four), 4)
+        self.assertEqual(manager.many_models(self.home, self.args, ['a', 'b']), 0)
+        self.assertEqual(manager.many_models(self.home, self.args, None), 0)
+
+    def test_only_downloaded_models_count(self):
+        # Darkbloom keeps only the listed (or --model) models its scan found: advertisedModels,
+        # Darkbloom.swift:157-159 and 162-164.
+        self.models(['a', 'b', 'c'])
+        self.assertEqual(manager.many_models(self.home, self.args, downloaded={'a', 'b'}), 0)
+        self.assertEqual(manager.many_models(self.home, self.args, downloaded={'a', 'b', 'c'}), 3)
+        self.assertEqual(manager.many_models(self.home, self.args, downloaded=set(self.four)), 3)
+        self.toml.unlink()
+        picks = self.args + ['--model', 'a', '--model', 'b', '--model', 'c']
+        self.assertEqual(manager.many_models(self.home, picks, downloaded={'a', 'c'}), 0)
+        self.assertEqual(manager.many_models(self.home, picks, downloaded={'a', 'b', 'c'}), 3)
+
+    def test_a_list_none_of_which_is_downloaded_is_not_replaced_by_the_advertised_one(self):
+        self.models(['x', 'y', 'z'])
+        self.assertEqual(manager.many_models(self.home, self.args, self.four, {'a', 'b'}), 0)
+
+    def test_an_empty_enabled_models_counts_every_downloaded_model(self):
+        # The key, empty: Darkbloom serves every downloaded model (Darkbloom.swift:160-161).
+        self.models([])
+        self.assertEqual(manager.many_models(self.home, self.args, downloaded=set(self.four)), 4)
+        self.assertEqual(manager.many_models(self.home, self.args, downloaded={'a', 'b'}), 0)
+        # ... whatever the launch agent's stale --model picks say (the key wins).
+        args = self.args + ['--model', 'a']
+        self.assertEqual(manager.many_models(self.home, args, downloaded=set(self.four)), 4)
+
+    def test_for_commands_a_list_counts_as_written_or_downloaded_whichever_is_more(self):
+        # Anything that could replace the list (restore, Sign in, the Guardian's hold): models
+        # still downloading stay in it (BK Main and BK Guardian, Oct 3).
+        count = lambda args, downloaded: manager.many_models(
+            self.home, args, None, downloaded, for_commands=True
+        )
+        self.models(['a', 'b', 'c', 'd'])
+        self.assertEqual(count(self.args, {'a', 'b'}), 4)
+        self.assertEqual(count(self.args, set()), 4)
+        self.assertEqual(count(self.args, None), 4)
+        self.models([])  # every downloaded model
+        self.assertEqual(count(self.args, set(self.four)), 4)
+        self.assertEqual(count(self.args, {'a', 'b'}), 0)
+        self.models(['a', 'b'])  # a pair stays a pair, whatever else is downloaded
+        self.assertEqual(count(self.args, set(self.four)), 0)
+        self.toml.unlink()
+        picks = self.args + ['--model', 'a', '--model', 'b', '--model', 'c']
+        self.assertEqual(count(picks, {'a'}), 3)
+
+    def test_least_lowers_the_threshold(self):
+        self.models(['a', 'b', 'c', 'd'])
+        self.assertEqual(manager.many_models(self.home, self.args, None, {'a', 'b'}, least=2), 2)
+        self.assertEqual(manager.many_models(self.home, self.args, None, {'a'}, least=2), 0)
+
+    def test_with_the_downloaded_models_unknown_the_list_counts_as_written(self):
+        self.models(['a', 'b', 'c'])
+        self.assertEqual(manager.many_models(self.home, self.args, downloaded=None), 3)
+        self.models([])  # as before: the advertised list, else nothing
+        self.assertEqual(manager.many_models(self.home, self.args, self.four, None), 4)
+        self.assertEqual(manager.many_models(self.home, self.args, None, None), 0)
+
+
+class EveryDownloadTest(unittest.TestCase):
+    """manager.every_download (B52, Oct 3): Darkbloom serves every downloaded model by its own
+    setting, so `start --model` would turn that into a fixed list."""
+
+    def setUp(self):
+        import tempfile, pathlib
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = pathlib.Path(tmp.name)
+        self.toml = self.home / 'provider.toml'
+        self.agent = ['/bin/darkbloom', 'start', '--foreground', '--config', str(self.toml)]
+
+    def test_an_empty_list_is_every_downloaded_model(self):
+        for text in ('enabled_models = []', 'enabled_models = [ ]', 'enabled_models = [\n]'):
+            with self.subTest(text=text):
+                self.toml.write_text('[backend]\n%s\nidle_timeout_mins = 0\n' % text)
+                self.assertTrue(manager.every_download(self.home, self.agent))
+                # the key wins over the launch agent's --model (StartCommand.swift:58-61)
+                self.assertTrue(
+                    manager.every_download(self.home, self.agent + ['--model', 'a'])
+                )
+                # launch options (no `start`) find the same provider.toml
+                self.assertTrue(manager.every_download(self.home, ['--config', str(self.toml)]))
+
+    def test_a_named_list_is_not(self):
+        for listed in ('[ "a" ]', '[ "a", "b" ]'):
+            self.toml.write_text('[backend]\nenabled_models = %s\n' % listed)
+            self.assertFalse(manager.every_download(self.home, self.agent))
+
+    def test_no_list_counts_only_when_the_launch_agent_names_no_model(self):
+        self.toml.write_text('[backend]\nidle_timeout_mins = 60\n')
+        self.assertTrue(manager.every_download(self.home, self.agent))
+        self.assertFalse(manager.every_download(self.home, self.agent + ['--model', 'a']))
+        # launch options have no `start` and no --model: never read as "no models named"
+        self.assertFalse(manager.every_download(self.home, ['--config', str(self.toml)]))
+        self.assertFalse(manager.every_download(self.home, []))
+        self.toml.unlink()  # no provider.toml: Darkbloom's defaults
+        self.assertTrue(manager.every_download(self.home, self.agent))
+
+    def test_a_list_it_can_t_read_is_not(self):
+        self.toml.write_text('[backend]\nenabled_models = "a"\n')
+        self.assertFalse(manager.every_download(self.home, self.agent))
+
+
+class DownloadedModelsTest(unittest.TestCase):
+    """manager.downloaded_models: the Optimizer's local model list (`models list --json --all`),
+    only while it can be trusted."""
+
+    NOW = 1_000_000.0
+
+    def optimizer(self, ids, at=NOW - 60, error=None):
+        return SimpleNamespace(
+            lock=threading.RLock(),
+            local=[{'id': m, 'size_bytes': 1} for m in ids],
+            discovery_at=at,
+            discovery_error=error,
+        )
+
+    def test_a_fresh_list_gives_its_model_ids(self):
+        o = self.optimizer(['a', 'b'])
+        self.assertEqual(manager.downloaded_models(o, now=self.NOW), {'a', 'b'})
+
+    def test_an_unreadable_list_is_unknown(self):
+        for name, o in (
+            ('no optimizer', None),
+            ('never read', SimpleNamespace(lock=threading.RLock())),
+            ('never refreshed', self.optimizer(['a'], at=0)),
+            ('10 minutes old', self.optimizer(['a'], at=self.NOW - 600)),
+            ('from a clock ahead', self.optimizer(['a'], at=self.NOW + 5)),
+            ('refresh failed', self.optimizer(['a'], error='Could not refresh local models.')),
+            # Darkbloom lists nothing when it can't read the model folder
+            ('empty', self.optimizer([])),
+        ):
+            with self.subTest(name):
+                self.assertIsNone(manager.downloaded_models(o, now=self.NOW))
+
+    def test_the_models_darkbloom_advertises_count_as_downloaded(self):
+        o = self.optimizer(['a', 'b'])
+        raw = {'advertised_models': ['a', 'b', 'c']}  # c downloaded since the list was read
+        self.assertEqual(manager.downloaded_models(o, raw, self.NOW), {'a', 'b', 'c'})
+        # ...but they never make an unknown list known
+        self.assertIsNone(manager.downloaded_models(self.optimizer([]), raw, self.NOW))

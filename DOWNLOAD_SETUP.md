@@ -1,8 +1,8 @@
-# BloomGauge beta44 download setup
+# BloomGauge 1.65.9 download setup
 
-Current candidate: **1.36.63 beta44/build13663**. Publication requires the exact release acceptance and hosted verification receipt. Earlier releases remain immutable.
+Current candidate: **1.65.9 (build 16509)**. Publication requires the exact release acceptance and hosted verification receipt. Earlier releases remain immutable.
 
-BloomGauge, including the optimizer, is free while we evaluate whether it improves earnings over Darkbloom alone. Optimizer access has no scheduled expiration. Updating never turns automation on or resumes an explicitly paused plan. Choose Optimizer on separately when ready. Existing settings, history, access records and privacy choices are preserved.
+BloomGauge, including the Manager, is free while we evaluate whether it improves earnings over Darkbloom alone. Manager access has no scheduled expiration. Updating never turns automation on or resumes an explicitly paused plan. Choose Manager separately when ready. Existing settings, history, access records and privacy choices are preserved.
 
 Download the signed Apple Silicon DMG, drag BloomGauge into Applications and connect Darkbloom. Existing users get new versions automatically: BloomGauge installs them while you're away from the Mac, never during a model switch or warm-up (turn this off in More → Help & feedback). To update right away, choose Check for Updates, or Install Update Now when one is waiting. Update the Mac, then reload its private phone dashboard.
 
@@ -84,8 +84,8 @@ Run `release_check.py` again **without `--build`**, with a new results directory
 
 After these checks, the coordinator uploads the exact DMG, checksum and versioned welcome ZIP to the configured HTTPS download service, then updates the storefront. Use the current candidate handoff after its final acceptance checks. The local customer dashboard remains private; optional usage reports use the published consent-based endpoint. Keep versioned files; a newer release must not silently replace older bytes.
 
-The download page should show Apple Silicon/macOS compatibility, version, file size, concise install steps, optional Tailscale phone requirements, a support destination, and the beta limitations. Free download does not need checkout. Support is available through Help & feedback, Slack or email. Optimizer access is included, without an activation step. Usage sharing starts off, is optional and links to the privacy page. Hosting is configured at `https://bloomformac.com/#release`; only the coordinator should switch the verified release links.
+The download page should show Apple Silicon/macOS compatibility, version, file size, concise install steps, the optional phone options (private link, or Tailscale), a support destination, and the beta limitations. Free download does not need checkout. Support is available through Help & feedback, Slack or email. Manager access is included, without an activation step. Usage sharing starts off, is optional and links to the privacy page. Hosting is configured at `https://bloomformac.com/#release`; only the coordinator should switch the verified release links.
 
-Download through a real browser on an independent Mac, open it with normal quarantine protections intact, drag the app into Applications and complete first launch without developer tools. Record the real result in the included Beta Test Kit. Browser download, physical Mac/phone behavior, sleep/wake and paid optimizer benefit cannot be established by local script checks alone.
+Download through a real browser on an independent Mac, open it with normal quarantine protections intact, drag the app into Applications and complete first launch without developer tools. Record the real result in the included Beta Test Kit. Browser download, physical Mac/phone behavior, sleep/wake and paid Manager benefit cannot be established by local script checks alone.
 
 Step 1 is complete when that real signed download/install path works. Independent installation, physical-phone and earnings comparisons remain to be observed.

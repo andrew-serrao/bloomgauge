@@ -2,14 +2,17 @@
 
 import copy
 import json
+import pathlib
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 import urllib.error
 import uuid
 from unittest.mock import Mock, patch
 
-from update_guard import UpdateGuard, UpdateBlocked
+from update_guard import NativeUpdateState, UpdateGuard, UpdateBlocked
+import update_guard
 from optimizer import Optimizer
 import test_optimizer
 import test_remote
@@ -123,21 +126,9 @@ class GuardTests(unittest.TestCase):
         ('excursion', lambda o: o.state.update(manager={'excursion': {'target': 'big'}})),
         ('recovery', lambda o: o.state.update(manager={'recovery': {'attempts': 0}})),
         ('resume', lambda o: o.state.update(manager={'resume': {'id': 'r'}})),
-        (
-            'trial',
-            lambda o: setattr(
-                o, 'last_demand_decision', {'trial': {'current': True, 'status': 'running'}}
-            ),
-        ),
-        (
-            'settling-trial',
-            lambda o: setattr(
-                o, 'last_demand_decision', {'trial': {'current': True, 'status': 'settling'}}
-            ),
-        ),
     )
 
-    def test_automatic_install_waits_for_trials_and_recovery_a_person_does_not(self):
+    def test_automatic_install_waits_for_manager_moves_a_person_does_not(self):
         for name, apply in self.SOFT_HOLDS:
             with self.subTest(hold=name):
                 self.setUp()
@@ -147,14 +138,13 @@ class GuardTests(unittest.TestCase):
                     self.automatic()
                 self.assertFalse(self.guard.active())
                 self.assertEqual(self.o.state, before)
-                self.assertIn(blocked.exception.reason, ('excursion', 'manager-recovery', 'trial'))
+                self.assertIn(blocked.exception.reason, ('excursion', 'manager-recovery'))
                 # Install and Relaunch chosen by a person is not held by these.
                 self.assertTrue(self.prepare()['ready'])
 
-    def test_automatic_install_ignores_finished_trials_and_idle_manager(self):
+    def test_automatic_install_ignores_an_idle_manager(self):
         self.o.state['manager'] = {'home': {'model': 'gemma'}, 'excursion': {'target': None}}
-        self.o.last_demand_decision = {'trial': {'current': False, 'status': 'settling'}}
-        # A finished run (not current) and an interrupted one hold nothing.
+        # A finished excursion holds nothing.
         lease = self.automatic()['lease']
         self.assertTrue(self.guard.action({'action': 'commit', 'lease': lease})['ready'])
 
@@ -290,27 +280,240 @@ class AdmissionTests(unittest.TestCase):
         self.assertFalse(self.o.state.get('pending'))
         self.o.runner.assert_not_called()
 
-    def test_final_scheduled_admission_rechecks_reservation(self):
-        budget = self.o.selection_budget
 
-        def during_budget(*args):
-            result = budget(*args)
-            self.prepare()
-            return result
+NOW = 1_790_000_000
 
-        self.o.selection_budget = Mock(side_effect=during_budget)
-        self.o.switch = Mock()
-        self.o.tick(self.now)
-        self.o.selection_budget.assert_called_once()
-        self.o.switch.assert_not_called()
-        self.assertFalse(self.o.state.get('pending'))
-        self.o.runner.assert_not_called()
+
+def state(**change):
+    """What Updates.swift bloomUpdateStateBody sends (the app's update, for problem reports)."""
+    return {
+        'action': 'state',
+        'status': 'ready-to-install',
+        'automatic': True,
+        'waitingSince': NOW - 30 * 3600,
+        'lastRefusal': 'model-switch',
+        'refusals': 12,
+        'location': 'applications',
+        'lastCheck': NOW - 31 * 3600,
+        'blockingRule': 'idle',
+        **change,
+    }
+
+
+class NativeUpdateStateTests(unittest.TestCase):
+    def setUp(self):
+        self.now = NOW
+        self.state = NativeUpdateState(lambda: self.now)
+
+    def test_nothing_until_the_app_says_something(self):
+        self.assertIsNone(self.state.report_field())
+
+    def test_the_report_field_says_how_long_and_why_an_update_waits(self):
+        self.assertEqual(self.state.receive(state()), {'ok': True})
+        self.assertEqual(
+            self.state.report_field(),
+            {
+                'status': 'ready-to-install',
+                'automatic': True,
+                'waitingHours': 30,
+                'lastRefusal': 'model-switch',
+                'refusals': 12,
+                'location': 'applications',
+            },
+        )
+        # Hours count on from the app's wall-clock start, rounded down, never negative.
+        self.now += 3599
+        self.assertEqual(self.state.report_field()['waitingHours'], 30)
+        self.assertEqual(self.state.report_field(self.now + 1)['waitingHours'], 31)
+        self.state.receive(state(waitingSince=self.now + 200))
+        self.assertEqual(self.state.report_field()['waitingHours'], 0)
+        self.state.receive(state(waitingSince=1))
+        self.assertEqual(self.state.report_field()['waitingHours'], update_guard.MAX_WAITING_HOURS)
+        # Nothing waiting, never refused: no hours and 'none'.
+        self.state.receive(
+            state(status='up-to-date', waitingSince=None, lastRefusal=None, refusals=0)
+        )
+        field = self.state.report_field()
+        self.assertIsNone(field['waitingHours'])
+        self.assertEqual((field['lastRefusal'], field['refusals']), ('none', 0))
+        for location in sorted(update_guard.LOCATIONS):
+            self.state.receive(state(location=location, automatic=False))
+            self.assertEqual(self.state.report_field()['location'], location)
+            self.assertFalse(self.state.report_field()['automatic'])
+
+    def test_anything_else_is_refused_and_keeps_the_last_good_state(self):
+        self.state.receive(state())
+        good = self.state.report_field()
+        for bad in (
+            None,
+            [],
+            {**state(), 'version': '1.36.69'},
+            {k: v for k, v in state().items() if k != 'location'},
+            state(action='prepare'),
+            state(status='downloading'),
+            state(automatic=1),
+            state(waitingSince='yesterday'),
+            state(waitingSince=True),
+            state(waitingSince=float('nan')),
+            state(waitingSince=0),
+            state(waitingSince=self.now + 301),
+            state(lastRefusal='Model switch at /Users/private'),
+            state(lastRefusal=''),
+            state(refusals=-1),
+            state(refusals=1.5),
+            state(refusals=True),
+            state(refusals=update_guard.MAX_REFUSALS + 1),
+            state(location='/Volumes/BloomGauge'),
+            {k: v for k, v in state().items() if k != 'blockingRule'},
+            {k: v for k, v in state().items() if k != 'lastCheck'},
+            state(blockingRule='front-app'),
+            state(blockingRule=''),
+            state(blockingRule=1),
+            state(lastCheck=self.now + 301),
+            state(lastCheck='an hour ago'),
+            state(lastCheck=float('inf')),
+            state(lastCheck=False),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.state.receive(bad)
+        self.assertEqual(self.state.report_field(), good)
+
+    def test_the_timing_field_says_when_it_last_checked_and_what_holds_it(self):
+        self.assertIsNone(self.state.timing_field())
+        self.state.receive(state())
+        self.assertEqual(self.state.timing_field(), {'hoursSinceCheck': 31, 'blockingRule': 'idle'})
+        self.assertEqual(self.state.timing_field(self.now + 3600)['hoursSinceCheck'], 32)
+        for rule in sorted(update_guard.BLOCKING_RULES):
+            self.state.receive(state(blockingRule=rule))
+            self.assertEqual(self.state.timing_field()['blockingRule'], rule)
+        # Never checked, nothing waiting: None and 'none'.
+        self.state.receive(state(status='idle', waitingSince=None, lastCheck=None, blockingRule=None))
+        self.assertEqual(self.state.timing_field(), {'hoursSinceCheck': None, 'blockingRule': 'none'})
+        self.state.receive(state(lastCheck=1))
+        self.assertEqual(self.state.timing_field()['hoursSinceCheck'], update_guard.MAX_WAITING_HOURS)
+        self.state.receive(state(lastCheck=self.now + 200))
+        self.assertEqual(self.state.timing_field()['hoursSinceCheck'], 0)
+        # The report's updateState keeps its exact shape (the site checks it).
+        self.assertEqual(
+            set(self.state.report_field()),
+            {'status', 'automatic', 'waitingHours', 'lastRefusal', 'refusals', 'location'},
+        )
+
+    def test_the_blocking_rules_are_the_apps(self):
+        import re
+
+        swift = (pathlib.Path(update_guard.__file__).parent / 'Updates.swift').read_text()
+        cases = swift.split('enum BloomQuietRule: String, CaseIterable {', 1)[1].split('}', 1)[0]
+        self.assertEqual(set(re.findall(r'[a-z]+', cases.replace('case', ''))), update_guard.BLOCKING_RULES)
+
+    def test_every_collector_reason_is_a_refusal_code(self):
+        """update_guard's own UpdateBlocked reasons are the first REFUSALS (Updates.swift keeps
+        a code it knows; any other becomes 'other')."""
+        import re
+
+        source = pathlib.Path(update_guard.__file__).read_text()
+        reasons = set(re.findall(r"UpdateBlocked\(\s*'([a-z-]+)'", source))
+        self.assertGreaterEqual(len(reasons), 9)  # 'trial' went with demand following (beta 58)
+        self.assertLessEqual(reasons, update_guard.REFUSALS)
+
+
+class InstallRequestTests(unittest.TestCase):
+    """The phone's Install now: asked here, handed to the app once in the reply to its next
+    state, refused by the hard holds, lapsing after a few minutes."""
+
+    def setUp(self):
+        self.now = NOW
+        self.state = NativeUpdateState(lambda: self.now)
+        self.o = SimpleNamespace(
+            lock=threading.RLock(),
+            command_lock=threading.Lock(),
+            stop=threading.Event(),
+            state={'mode': 'demand'},
+            worker=None,
+            warmup_worker=None,
+        )
+        self.guard = UpdateGuard(self.o, lambda: self.now)
+
+    def test_handed_over_once_while_an_update_waits(self):
+        self.assertFalse(self.state.ask_install(self.guard))  # the app hasn't said anything
+        self.state.receive(state(status='up-to-date', waitingSince=None))
+        self.assertFalse(self.state.ask_install(self.guard))  # nothing waits
+        self.state.receive(state())
+        self.assertTrue(self.state.ask_install(self.guard))
+        self.assertTrue(self.state.phone_view(True)['asked'])
+        self.assertFalse(self.guard.active())  # asking reserves nothing
+        self.assertEqual(self.state.receive(state()), {'ok': True, 'installNow': True})
+        self.assertEqual(self.state.receive(state()), {'ok': True})  # once
+        self.assertFalse(self.state.phone_view(True)['asked'])
+        # 'blocked' (a person's install refused at restart) still waits: it may be asked again.
+        self.state.receive(state(status='blocked'))
+        self.assertTrue(self.state.ask_install(self.guard))
+        self.assertEqual(self.state.receive(state(status='blocked'))['installNow'], True)
+
+    def test_a_request_lapses_or_is_dropped_when_nothing_waits(self):
+        self.state.receive(state())
+        self.assertTrue(self.state.ask_install(self.guard))
+        self.now += update_guard.INSTALL_REQUEST_SECONDS + 1
+        self.assertFalse(self.state.phone_view(True)['asked'])
+        self.assertEqual(self.state.receive(state()), {'ok': True})
+        self.assertTrue(self.state.ask_install(self.guard))
+        self.state.receive(state(status='installing'))  # already installing: dropped
+        self.assertEqual(self.state.receive(state()), {'ok': True})
+        self.assertTrue(self.state.ask_install(self.guard))
+        self.now -= 1000  # a clock set back: no request from the future
+        self.assertEqual(self.state.receive(state(waitingSince=self.now - 3600)), {'ok': True})
+
+    def test_refused_by_the_hard_holds_in_plain_words(self):
+        self.state.receive(state())
+        for change, reason in (
+            (lambda: self.o.state.update(pending={'model': 'x'}), 'model-switch'),
+            (lambda: setattr(self.o, 'warmup_worker', SimpleNamespace(is_alive=lambda: True)), 'model-warmup'),
+            (lambda: self.o.state.update(requestedModel='x'), 'queued-switch'),
+            (lambda: self.o.command_lock.acquire(), 'provider-command'),
+            (lambda: self.o.stop.set(), 'collector-stopping'),
+        ):
+            with self.subTest(reason=reason):
+                self.setUp()
+                self.state.receive(state())
+                change()
+                with self.assertRaises(UpdateBlocked) as caught:
+                    self.state.ask_install(self.guard)
+                self.assertEqual(caught.exception.reason, reason)
+                self.assertNotIn('Terminal', str(caught.exception))
+                self.assertFalse(self.state.phone_view(True)['asked'])
+        # Another update's reservation (a quiet probe) is under way.
+        self.setUp()
+        self.state.receive(state())
+        self.guard.action({'action': 'prepare', 'requestId': str(uuid.uuid4())})
+        with self.assertRaises(UpdateBlocked) as caught:
+            self.state.ask_install(self.guard)
+        self.assertEqual(caught.exception.reason, 'update-in-progress')
+        # Soft holds are not hard holds: a trial doesn't refuse it (the Mac's own check decides).
+        self.setUp()
+        self.state.receive(state())
+        self.o.state['manager'] = {'excursion': {'target': 'big'}}
+        self.assertTrue(self.state.ask_install(self.guard))
+
+    def test_the_phone_view(self):
+        self.assertEqual(
+            self.state.phone_view(True),
+            {'remote': True, 'waiting': False, 'status': None, 'waitingHours': None, 'asked': False},
+        )
+        self.state.receive(state())
+        self.assertEqual(
+            self.state.phone_view(False),
+            {'remote': False, 'waiting': True, 'status': 'ready-to-install', 'waitingHours': 30, 'asked': False},
+        )
+        self.state.receive(state(status='installing'))
+        view = self.state.phone_view(True)
+        self.assertEqual((view['waiting'], view['status'], view['waitingHours']), (False, 'installing', None))
 
 
 class UpdateHTTPTests(unittest.TestCase):
     setUp = test_remote.RemoteHTTPTests.setUp
     tearDown = test_remote.RemoteHTTPTests.tearDown
     read = test_remote.RemoteHTTPTests.read
+    denied = test_remote.RemoteHTTPTests.denied
 
     def request(self, server, headers=None, data=None):
         return self.read(
@@ -380,6 +583,124 @@ class UpdateHTTPTests(unittest.TestCase):
             self.assertTrue(json.load(response)['ready'])
         self.assertEqual(collector.optimizer.state, before)
         self.assertFalse(collector.optimizer.stop.is_set())
+
+    def test_the_app_tells_the_collector_its_update_state_without_reserving(self):
+        collector = self.local.RequestHandlerClass.collector
+        collector.reputation.native_token = 'synthetic-native-token'
+        headers = {
+            'Content-Type': 'application/json',
+            'X-Bloom-Action': 'update',
+            'X-Bloom-Native': 'synthetic-native-token',
+        }
+        body = state(waitingSince=int(time.time()) - 2 * 3600)
+        with self.assertRaises(urllib.error.HTTPError) as result:
+            unsigned = {k: v for k, v in headers.items() if k != 'X-Bloom-Native'}
+            self.request(self.local, unsigned, body)
+        self.assertEqual(result.exception.code, 403)
+        self.assertIsNone(collector.update_state.report_field())
+        with self.request(self.local, headers, body) as response:
+            self.assertEqual(json.load(response), {'ok': True})
+        self.assertEqual(collector.update_state.timing_field()['blockingRule'], 'idle')
+        self.assertFalse(collector.optimizer.update_guard.active())
+        field = collector.update_state.report_field()
+        self.assertEqual((field['waitingHours'], field['lastRefusal']), (2, 'model-switch'))
+        with self.assertRaises(urllib.error.HTTPError) as result:
+            self.request(self.local, headers, state(status='anything'))
+        self.assertEqual(result.exception.code, 400)
+        self.assertEqual(collector.update_state.report_field(), field)
+        # The longest state the app sends fits the route's 256-byte limit.
+        longest = state(
+            status='update-available',
+            automatic=False,
+            waitingSince=99_999_999_999,
+            lastRefusal='reservation-expired',
+            refusals=update_guard.MAX_REFUSALS,
+            lastCheck=99_999_999_999,
+            blockingRule='settle',
+        )
+        self.assertLessEqual(len(json.dumps(longest, separators=(',', ':'))), 240)
+
+    def phone_headers(self):
+        return {
+            **self.headers,
+            'Content-Type': 'application/json',
+            'X-Bloom-Action': 'update-install',
+            'Origin': 'https://' + test_remote.HOST + ':8443',
+        }
+
+    def install(self, server, headers, data=b'{"action":"install"}'):
+        return self.read(server, '/api/update/install', headers, data)
+
+    def test_the_phone_sees_a_waiting_update_and_asks_for_install_now(self):
+        collector = self.local.RequestHandlerClass.collector
+        native = {
+            'Content-Type': 'application/json',
+            'X-Bloom-Action': 'update',
+            'X-Bloom-Native': 'synthetic-native-token',
+        }
+        collector.reputation.native_token = 'synthetic-native-token'
+        # Nothing said yet: nothing waits, and Install now has nothing to install.
+        with self.read(self.phone, '/api/update/install', self.headers) as response:
+            self.assertEqual(json.load(response)['waiting'], False)
+        with self.assertRaises(urllib.error.HTTPError) as result:
+            self.install(self.phone, self.phone_headers())
+        self.assertEqual(result.exception.code, 409)
+        self.assertEqual(json.load(result.exception)['error'], 'No update is waiting on this Mac.')
+        waiting = state(waitingSince=int(time.time()) - 3 * 3600, lastCheck=int(time.time()) - 3 * 3600)
+        with self.request(self.local, native, waiting) as response:
+            self.assertEqual(json.load(response), {'ok': True})
+        with self.read(self.phone, '/api/update/install', self.headers) as response:
+            view = json.load(response)
+        self.assertEqual((view['remote'], view['waiting'], view['waitingHours'], view['asked']), (True, True, 3, False))
+        with self.read(self.local, '/api/update/install') as response:
+            self.assertEqual(json.load(response)['remote'], False)
+        # The owner's phone, its Origin and this route's action header; never the Mac's page.
+        for server, headers in (
+            (self.phone, {**self.phone_headers(), 'Origin': 'https://foreign.example'}),
+            (self.phone, {k: v for k, v in self.phone_headers().items() if k != 'Origin'}),
+            (self.phone, {**self.phone_headers(), 'Tailscale-User-Login': 'other@example.com'}),
+            (self.phone, {**self.phone_headers(), 'X-Bloom-Action': 'update'}),
+            (self.local, {'Content-Type': 'application/json', 'X-Bloom-Action': 'update-install'}),
+        ):
+            with self.subTest(headers=headers):
+                self.denied(server, '/api/update/install', headers, b'{"action":"install"}')
+        for bad in (b'{"action":"check"}', b'{"action":"install","force":true}', b'[]', b'x' * 65):
+            with self.subTest(bad=bad), self.assertRaises(urllib.error.HTTPError) as result:
+                self.install(self.phone, self.phone_headers(), bad)
+            self.assertEqual(result.exception.code, 400)
+        self.assertFalse(collector.update_state.phone_view(True)['asked'])
+        # A model switch: refused at once, in plain words, and nothing is asked.
+        collector.optimizer.state['pending'] = {'model': 'fixture'}
+        with self.assertRaises(urllib.error.HTTPError) as result:
+            self.install(self.phone, self.phone_headers())
+        self.assertEqual(result.exception.code, 409)
+        refusal = json.load(result.exception)
+        self.assertEqual(refusal['code'], 'model-switch')
+        self.assertEqual(refusal['error'], 'A model switch is in progress. Let it finish, then try the update again.')
+        self.assertFalse(refusal['asked'])
+        collector.optimizer.state.pop('pending')
+        with self.install(self.phone, self.phone_headers()) as response:
+            self.assertTrue(json.load(response)['asked'])
+        self.assertFalse(collector.optimizer.update_guard.active())
+        # The app's next state carries it, once; the app runs Install Update Now.
+        with self.request(self.local, native, waiting) as response:
+            self.assertEqual(json.load(response), {'ok': True, 'installNow': True})
+        with self.request(self.local, native, waiting) as response:
+            self.assertEqual(json.load(response), {'ok': True})
+
+    def test_the_setup_preview_and_an_app_without_updates_offer_nothing(self):
+        self.local.RequestHandlerClass.setup_preview = True
+        try:
+            with self.assertRaises(urllib.error.HTTPError) as result:
+                self.read(self.local, '/api/update/install')
+            self.assertEqual(result.exception.code, 404)
+        finally:
+            self.local.RequestHandlerClass.setup_preview = False
+        self.local.RequestHandlerClass.collector.update_state = None
+        with self.assertRaises(urllib.error.HTTPError) as result:
+            self.read(self.phone, '/api/update/install', self.headers)
+        self.assertEqual(result.exception.code, 404)
+        self.denied(self.phone, '/api/update/install', self.phone_headers(), b'{"action":"install"}')
 
 
 if __name__ == '__main__':

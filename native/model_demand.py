@@ -6,6 +6,8 @@ Missing readings are not zeros; averages include only observed snapshots.
 
 import math
 
+import capacity_feed
+
 CADENCE = 30
 
 
@@ -113,6 +115,12 @@ def model_demand(history, start, end, now):
                 'share': r['loadSum'] * 100 / denominator if denominator > 0 else None,
             }
         )
+    # The load now, as the switch rules read it (a 5-minute median ending now): the 4-minute
+    # buckets above start at the request, so the card's "now" moved with it and could differ from
+    # the Manager's by a third. Only a request that runs up to now has one.
+    nows = capacity_feed.now_pressure(history, list(models), now) if end >= now - 1 and models else {}
+    for model_id, m in models.items():
+        m['nowPressure'] = nows.get(model_id)
     result['models'] = sorted(models.values(), key=lambda m: (-m['averageLoad'], m['id']))
     result['count'] = sum(m['samples'] for m in models.values())
     return result

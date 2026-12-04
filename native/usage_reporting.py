@@ -28,7 +28,7 @@ import urllib.request
 
 
 ENDPOINT = 'https://bloomformac.com/api/usage/v1'
-PRIVACY_URL = 'https://bloomformac.com/privacy'
+PRIVACY_URL = 'https://bloomgauge.io/privacy'
 STATE_FILENAME = 'usage-reporting.json'
 LOCK_FILENAME = '.usage-reporting.lock'
 REPORT_INTERVAL = 6 * 60 * 60
@@ -116,8 +116,23 @@ def _metadata(value):
     }
 
 
+try:
+    from zoneinfo import ZoneInfo
+
+    # The owner page counts US Central days (Andrew, Oct 2); the server also accepts the UTC
+    # dates older apps send, so a Mac without a time zone database keeps reporting.
+    REPORT_ZONE = ZoneInfo('America/Chicago')
+except Exception:
+    REPORT_ZONE = datetime.timezone.utc
+
+
 def _day(timestamp):
-    return datetime.datetime.fromtimestamp(timestamp, datetime.timezone.utc).date().isoformat()
+    return datetime.datetime.fromtimestamp(timestamp, REPORT_ZONE).date().isoformat()
+
+
+def _yesterday(timestamp):
+    # The calendar day before, not _yesterday(now): that skips a day on the 23-hour day in March.
+    return (datetime.date.fromisoformat(_day(timestamp)) - datetime.timedelta(days=1)).isoformat()
 
 
 def _iso(timestamp):
@@ -296,7 +311,7 @@ class UsageReporter:
                 'lastSentAt': _number(saved.get('lastSentAt')),
             }
             days = saved.get('days') if isinstance(saved.get('days'), dict) else {}
-            for day in (_day(now), _day(now - 86400)):
+            for day in (_day(now), _yesterday(now)):
                 old = days.get(day)
                 if not isinstance(old, dict):
                     continue
@@ -379,7 +394,7 @@ class UsageReporter:
     def _roll_day_locked(self, now):
         if self._state.get('enabled') is not True:
             return False
-        today, yesterday = _day(now), _day(now - 86400)
+        today, yesterday = _day(now), _yesterday(now)
         days = self._state['days']
         changed = False
         for day in list(days):
@@ -643,7 +658,7 @@ class UsageReporter:
         for day in sorted(state['days'], reverse=True):
             entry = state['days'][day]
             if (
-                day in (_day(now), _day(now - 86400))
+                day in (_day(now), _yesterday(now))
                 and entry['retryAt'] is not None
                 and entry['retryAt'] <= now
                 and entry['attempts'] < MAX_DAILY_ATTEMPTS

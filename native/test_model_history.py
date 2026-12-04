@@ -333,12 +333,10 @@ class ModelHistoryTests(unittest.TestCase):
 
 
 class PassiveLifecycleTests(unittest.TestCase):
-    def test_observe_mode_collects_then_two_tests_preserve_all_saved_evidence(self):
+    def test_observe_mode_collects_then_manager_runs_preserve_all_saved_evidence(self):
         with tempfile.TemporaryDirectory() as home:
             h = History(':memory:')
             o = Optimizer(h, Mock(), home, threading.Event(), Mock())
-            # Seven-day tests are a legacy strategy; the Manager refuses them.
-            o.state['demandPolicy'] = {**o.state['demandPolicy'], 'managerStrategy': 0}
             raw = {
                 'attestation_public_key': 'key',
                 'pid': 123,
@@ -392,7 +390,7 @@ class PassiveLifecycleTests(unittest.TestCase):
             o.read_options = Mock(return_value=('a', [], {}))
             o.discovery_at = __import__('time').time()
             for _ in range(2):
-                o.action({'action': 'start', 'mode': 'week', 'models': ['a', 'b'], 'blockHours': 4})
+                o.action({'action': 'start', 'mode': 'demand', 'models': ['a', 'b']})
                 o.action({'action': 'pause'})
             after = model_history(o.store, 'acct', dev, 0, AT + 3600, AT + 4000)
             self.assertEqual(before, after)

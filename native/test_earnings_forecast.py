@@ -6,9 +6,10 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from earnings_forecast import build, complete_hours, presentation, LOOKBACK_SECONDS
+from expected_pay import EPOCH, own_tier
 import earnings_outlook
 
-NOW = 20 * 86400 + 3600
+NOW = 20800 * 86400 + 3600  # Dec 2026, after the Oct 25 epoch
 CUTOFF = NOW - 120
 SIGNAL = {'current': True, 'observedAt': NOW - 10, 'coverage': 1.0, 'status': 'normal'}
 
@@ -29,8 +30,8 @@ def recent(usd=0.001):
     return [minute(at, usd) for at in range(CUTOFF - 900, CUTOFF, 60)]
 
 
-def history(usd=0.001):
-    return [minute(NOW - day * 86400 + i * 60, usd) for day in (1, 2, 3, 4) for i in range(60)]
+def history(usd=0.001, days=(1, 2, 3, 4)):
+    return [minute(NOW - day * 86400 + i * 60, usd) for day in days for i in range(60)]
 
 
 class ForecastTests(unittest.TestCase):
@@ -43,6 +44,36 @@ class ForecastTests(unittest.TestCase):
         self.assertEqual(r['targetEnd'], NOW + 3600)
         self.assertLessEqual(r['paidEvidenceThrough'], NOW - 120)
         self.assertFalse(r['validation']['prospectiveValidated'])
+
+    def test_an_hour_or_more_of_recent_pay_is_own_pay_its_last_hour_while_running(self):
+        rows = [minute(at, 0.002) for at in range(CUTOFF - 3 * 3600, CUTOFF, 60)]
+        rows += [minute(at, 0.0005) for at in range(CUTOFF - 12 * 3600, CUTOFF - 9 * 3600, 60)]
+        r = build({'minutes': rows}, SIGNAL, NOW)
+        self.assertEqual(r['basis'], 'recent_paid_blend')
+        self.assertAlmostEqual(r['usd'], 0.12)  # the last hour (Andrew, Oct 29)
+        self.assertEqual(r['usd'], r['usdPerHour'])
+        self.assertEqual(r['support']['warmHours'], 6.0)
+        self.assertEqual(r['uncertainty']['kind'], 'backtest_range')
+        # The band expected_pay measured on this model's past hours.
+        blend = own_tier(rows, CUTOFF)
+        self.assertGreater(blend['scored'], 0)
+        self.assertAlmostEqual(r['uncertainty']['lower'], blend['low'])
+        self.assertAlmostEqual(r['uncertainty']['upper'], blend['high'])
+        other = build({'minutes': rows}, {'current': False}, NOW)
+        self.assertEqual(other['basis'], 'recent_paid_blend')
+        self.assertEqual(other['usd'], r['usd'])
+        stale = build({'minutes': rows}, {**SIGNAL, 'observedAt': NOW - 90}, NOW)
+        self.assertNotEqual(stale['basis'], 'recent_paid_blend')
+
+    def test_pay_before_the_spam_fix_never_counts(self):
+        origin = EPOCH + 2 * 3600 + 120
+        rows = [minute(at, 0.1) for at in range(EPOCH - 6 * 3600, EPOCH, 60)]
+        rows += [minute(at, 0.001) for at in range(EPOCH, EPOCH + 2 * 3600, 60)]
+        r = build({'minutes': rows}, {**SIGNAL, 'observedAt': origin - 10}, origin)
+        self.assertEqual(r['basis'], 'recent_paid_blend')
+        self.assertAlmostEqual(r['usd'], 0.06)
+        self.assertEqual(r['support']['completedHours'], 2)
+        self.assertAlmostEqual(r['historicalFallback']['usdPerWarmHour'], 0.06)
 
     def test_observed_idle_is_zero_but_missing_or_partial_is_unknown(self):
         self.assertEqual(build({'minutes': recent(0)}, SIGNAL, NOW)['usd'], 0)
@@ -81,7 +112,9 @@ class ForecastTests(unittest.TestCase):
             self.assertIsNone(build({'minutes': recent()}, signal, NOW)['usd'])
 
     def test_history_uses_whole_hours_and_explicit_unadjusted_basis(self):
-        r = build({'minutes': history() + [minute(CUTOFF - 60, 999)]}, {'current': False}, NOW)
+        # nothing warm in the last day, so no recent pay to stand on
+        rows = history(days=(2, 3, 4, 5)) + [minute(CUTOFF - 60, 999)]
+        r = build({'minutes': rows}, {'current': False}, NOW)
         self.assertEqual(r['basis'], 'completed_hour_history')
         self.assertAlmostEqual(r['usd'], 0.06)
         self.assertEqual(r['support']['completedHours'], 4)
@@ -90,13 +123,13 @@ class ForecastTests(unittest.TestCase):
         self.assertIsNone(r['uncertainty']['nominalCoverage'])
 
     def test_incomplete_hours_are_not_scaled_to_full_hour(self):
-        r = build({'minutes': history()[:-1]}, {}, NOW)
+        r = build({'minutes': history(days=(2, 3, 4, 5))[:-1]}, {}, NOW)
         self.assertIsNone(r['usd'])
         self.assertEqual(r['support']['completedHours'], 3)
         self.assertAlmostEqual(r['historicalFallback']['usdPerWarmHour'], 0.06)
 
     def test_many_hours_one_date_are_not_repeated_dates(self):
-        rows = [minute(NOW - 86400 + i * 60) for i in range(240)]
+        rows = [minute(NOW - 2 * 86400 + i * 60) for i in range(240)]
         r = build({'minutes': rows}, {}, NOW)
         self.assertIsNone(r['usd'])
         self.assertIn('insufficient_dates', r['reasonCodes'])

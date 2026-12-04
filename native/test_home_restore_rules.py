@@ -1,4 +1,5 @@
-"""Home choice on multi-day evidence, and the stop, restart and restore rules (audit B11-B12)."""
+"""Multi-day pay rates (manager.home_rates), and the stop, restart and restore rules (audit B11-B12).
+Choosing a home on that evidence went with the home model (1.66)."""
 
 import plistlib
 import unittest
@@ -9,73 +10,17 @@ import stall_recovery as sr
 import test_manager as tm
 import test_provider_control as pc
 import test_stall_recovery as stall
-from demand_targets import GEMMA
 from optimizer import launch_options
 from prewarm import WarmupError
 
 NOW = tm.NOW
-QWEN = 'qwen3.5-35b-a3b'
 
 
 def day(rate, hours, end):
     return tm.minutes(rate, hours, end)
 
 
-class HomeChoiceTests(unittest.TestCase):
-    def home(self, earned, saved=None, current='x'):
-        m = {'home': saved} if saved else {}
-        return manager.choose_home(m, earned, lambda: [], current, set(earned) | {current}, NOW, 0)
-
-    def gemma(self, days=10, end=NOW):
-        # ~$0.105 per ready hour, 12 ready hours a day, the usual day-to-day spread
-        return [
-            x
-            for i in range(days)
-            for x in day((0.09, 0.12, 0.10, 0.11)[i % 4], 12, end - i * 86400)
-        ]
-
-    def test_a_two_day_regime_never_becomes_home(self):
-        """Sep 9-10: qwen3.5-35b earned $0.30/h and $0.12/h on two days, then ~$0.007/h."""
-        earned = {
-            GEMMA: {'minutes': self.gemma()},
-            QWEN: {
-                'minutes': day(0.302, 10.5, NOW - 5 * 86400)
-                + day(0.119, 8.6, NOW - 4 * 86400)
-                + day(0.0068, 1.2, NOW - 86400)
-            },
-        }
-        rates = manager.home_rates(earned, NOW)
-        self.assertEqual(rates[QWEN]['days'], 3)
-        self.assertGreater(rates[QWEN]['usdPerHour'], rates[GEMMA]['usdPerHour'])
-        self.assertLess(rates[QWEN]['low'], 0)  # three unlike days: no evidence it pays more
-        self.assertEqual(self.home(earned)['model'], GEMMA)
-        saved = {'model': GEMMA, 'source': 'history', 'at': NOW - 3 * 86400}
-        self.assertEqual(self.home(earned, saved)['model'], GEMMA)
-        # Two regime days alone are not enough days to count at all.
-        earned[QWEN]['minutes'] = earned[QWEN]['minutes'][:-72]
-        self.assertIsNone(manager.home_rates(earned, NOW)[QWEN]['low'])
-        self.assertEqual(self.home(earned, saved)['model'], GEMMA)
-
-    def test_old_evidence_is_kept_for_thirty_days_so_a_wrong_home_is_left(self):
-        # Gemma served 16-25 days ago; the saved home has paid little since.
-        earned = {
-            GEMMA: {'minutes': self.gemma(10, NOW - 16 * 86400)},
-            'x': {'minutes': [m for i in range(4) for m in day(0.03, 12, NOW - i * 86400)]},
-        }
-        saved = {'model': 'x', 'source': 'history', 'at': NOW - 2 * 86400}
-        home = self.home(earned, saved)
-        self.assertEqual((home['model'], home['source']), (GEMMA, 'history'))
-        self.assertEqual(home['at'], NOW)
-        # Past 30 days the old days no longer count.
-        earned[GEMMA] = {'minutes': self.gemma(3, NOW - 31 * 86400)}
-        self.assertEqual(self.home(earned, saved)['model'], 'x')
-
-    def test_thin_evidence_keeps_the_current_model(self):
-        earned = {'q': {'minutes': day(0.2, 10, NOW) + day(0.2, 10, NOW - 86400)}}
-        self.assertEqual(
-            self.home(earned, current='q'), {'model': 'q', 'source': 'current', 'at': NOW}
-        )
-
+class HomeRatesTests(unittest.TestCase):
     def test_short_days_and_excursion_minutes_do_not_count(self):
         minutes = [m for i in range(3) for m in day(0.1, 2, NOW - i * 86400)]
         minutes += day(0.9, 0.5, NOW - 3 * 86400)  # half an hour: not a day of evidence
@@ -92,50 +37,6 @@ class HomeChoiceTests(unittest.TestCase):
         minutes = [m for i, r in enumerate((0.1, 0.2, 0.3)) for m in day(r, 2, NOW - i * 86400)]
         rates = manager.home_rates({'b': {'minutes': minutes}}, NOW)['b']
         self.assertAlmostEqual(rates['low'], 0.2 - 1.886 * 0.1 / 3**0.5, places=6)
-
-    def test_one_continuous_stint_is_not_three_days(self):
-        """A 26-36 h regime or pin used to count as three rolling 24 h blocks for part of the
-        day: calendar days, and one stint counts one day per full 24 h it spans."""
-        for hours in (26, 28, 30, 36, 47):
-            with self.subTest(hours=hours):
-                stint = day(0.30, hours, NOW - 2 * 86400 + 3600 * (hours - 26))
-                for k in range(0, 24 * 12, 6):  # every 30 minutes over a day
-                    now = NOW + k * 300
-                    q = manager.home_rates({QWEN: {'minutes': stint}}, now)[QWEN]
-                    self.assertIsNone(q['low'])
-                    earned = {GEMMA: {'minutes': self.gemma(end=now)}, QWEN: {'minutes': stint}}
-                    self.assertEqual(
-                        manager.choose_home({}, earned, lambda: [], GEMMA, {GEMMA, QWEN}, now)['model'],
-                        GEMMA,
-                    )
-        self.assertEqual(manager.stint_days([NOW + i * 60 for i in range(72 * 60)]), 3)
-        # Three separate stints on three days are three days.
-        three = [m for i in range(3) for m in day(0.30, 8, NOW - i * 86400)]
-        rates = manager.home_rates({QWEN: {'minutes': three}}, NOW)[QWEN]
-        self.assertEqual(rates['days'], 3)
-        self.assertAlmostEqual(rates['low'], 0.30)
-
-    def test_a_saved_home_with_thin_evidence_is_not_protected(self):
-        # One $0.20 hour used to hold off a better challenger (the saved home needed one day).
-        earned = {GEMMA: {'minutes': self.gemma()}, 'b': {'minutes': day(0.20, 1, NOW - 3600)}}
-        for age in (3600, 2 * 86400):  # within the day-long hold and after it
-            saved = {'model': 'b', 'source': 'history', 'at': NOW - age}
-            home = self.home(earned, saved)
-            self.assertEqual((home['model'], home['at']), (GEMMA, NOW))
-        # With the minimum days behind it the saved home keeps its day-long hold.
-        earned['b'] = {'minutes': [m for i in range(3) for m in day(0.20, 2, NOW - i * 86400)]}
-        self.assertEqual(self.home(earned, {'model': 'b', 'source': 'history', 'at': NOW - 3600})['model'], 'b')
-
-    def test_a_saved_home_no_longer_allowed_is_dropped(self):
-        earned = {GEMMA: {'minutes': self.gemma()}, 'b': {'minutes': self.gemma()[: 12 * 60 * 4]}}
-        saved = {'model': GEMMA, 'source': 'history', 'at': NOW - 3600}  # within its hold
-        self.assertEqual(self.home(earned, saved)['model'], GEMMA)
-        # Deselected or unavailable: the best allowed model, even during the hold...
-        home = manager.choose_home({'home': saved}, earned, lambda: [], 'b', {'b'}, NOW)
-        self.assertEqual((home['model'], home['source']), ('b', 'history'))
-        # ...else the current model, not the saved one.
-        home = manager.choose_home({'home': saved}, {}, lambda: [], 'c', {'c'}, NOW)
-        self.assertEqual((home['model'], home['source']), ('c', 'current'))
 
 
 class RestoreRuleTests(tm.Harness):
@@ -414,7 +315,7 @@ class StallRestartGateTests(unittest.TestCase):
         r = stall.check(stall.T0 + 480, self.probe, net=low)
         self.assertEqual(r['step'], 'escape')
         self.assertTrue(r['demandHeld'])
-        self.assertIn('demand for this model is low (0.20', r['reason'])
+        self.assertIn('load for this model is low (0.20', r['reason'])
         self.assertEqual(
             stall.check(stall.T0 + 480, self.probe, net=stall.network(active=33, warm=100))['step'],
             'restart',
@@ -426,7 +327,7 @@ class StallRestartGateTests(unittest.TestCase):
         stale = stall.network(end=stall.T0 + 300)
         r = stall.check(stall.T0 + 480, self.probe, net=stale)
         self.assertEqual(r['step'], 'escape')
-        self.assertIn('no fresh demand readings', r['reason'])
+        self.assertIn('no fresh load readings', r['reason'])
         self.assertEqual(sr.RESTART_MIN_PRESSURE, 0.33)
 
 

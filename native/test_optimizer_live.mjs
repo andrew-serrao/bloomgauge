@@ -4,6 +4,7 @@ import {
   readOptimizerLive,
   optimizerLiveGroups,
   confirmationPresentation,
+  readConfirmation,
 } from '../lib/optimizer-live.ts';
 const candidate = (model, group = 'held', netGainUsd = -0.1) => ({
   model,
@@ -12,7 +13,6 @@ const candidate = (model, group = 'held', netGainUsd = -0.1) => ({
   eligible: group === 'paid_alternative' || group === 'comparison_target',
   firstBlocker: group === 'held' ? 'Gain is insufficient' : null,
   kind: 'earnings',
-  selectionReason: null,
   meanUsdPerWarmHour: 0.1,
   lowerUsdPerWarmHour: 0.05,
   upperUsdPerWarmHour: 0.15,
@@ -96,20 +96,20 @@ test('rejects conflicting candidate targets, duplicate models and unearned ranke
     assert.throws(() => readOptimizerLive(v));
   }
 });
-test('trial and confirmation progress must belong to the current selection and actual proposal', () => {
+test('confirmation progress must belong to the actual proposal', () => {
   const v = report();
-  v.measurement = {
-    model: 'old-model',
-    status: 'running',
-    warmSeconds: 300,
-    trialMinutes: 20,
-  };
-  assert.throws(() => readOptimizerLive(v));
-  v.measurement.model = 'qwen';
-  assert.equal(readOptimizerLive(v), v);
   v.confirmation = { model: 'gemma', seconds: 120, requiredSeconds: 300 };
   assert.throws(() => readOptimizerLive(v));
   v.proposalTarget = 'gemma';
+  assert.equal(readOptimizerLive(v), v);
+});
+test('trial fields from builds before 58 are ignored, not checked', () => {
+  const v = report();
+  v.phase = 'measuring';
+  v.measurement = { model: 'old-model', status: 'odd', warmSeconds: -1 };
+  v.candidates = [
+    { ...candidate('gemma'), kind: 'explore', selectionReason: 7 },
+  ];
   assert.equal(readOptimizerLive(v), v);
 });
 
@@ -184,4 +184,18 @@ test('older confirmations still display without inventing completion or a countd
     confirmationPresentation({ ...value, seconds: 999 }, 1000).progress,
     '5:00 / 5:00',
   );
+});
+test('readConfirmation keeps a valid pay check for the Manager card bar', () => {
+  const value = {
+    model: 'qwen3.6-35b-a3b-vl-mtp-mxfp8',
+    seconds: 261,
+    requiredSeconds: 300,
+    status: 'confirming',
+    expiresAt: 2000,
+  };
+  assert.deepEqual(readConfirmation(value), value);
+  assert.equal(readConfirmation(null), null);
+  assert.equal(readConfirmation({ ...value, requiredSeconds: 0 }), null);
+  assert.equal(readConfirmation({ ...value, status: 'nope' }), null);
+  assert.equal(readConfirmation({ ...value, model: 7 }), null);
 });

@@ -12,11 +12,18 @@ import subprocess
 import time
 import unittest
 import uuid
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import manager
 from optimizer import launch_signature, session_key
-from provider_control import endpoint_issue
+from provider_control import (
+    ENDPOINT_CODE,
+    ENDPOINT_HELP,
+    EndpointNotice,
+    EndpointSetup,
+    endpoint_issue,
+    endpoint_refusal,
+)
 import test_manual_selection
 import test_provider_control
 
@@ -140,12 +147,16 @@ class EndpointSetupLoopTests(unittest.TestCase):
         self.o.switch('a', target, 'acct', self.o.live['device'])
         return self.o.state['manualResult']
 
-    def blocked_on(self, detail):
+    def blocked_on(self, detail, code=ENDPOINT_CODE):
+        # An On blocked on the endpoint setup carries ENDPOINT_CODE; one saved by beta 48 or
+        # earlier had 'readiness' and only its words.
         self.o.automatic_control.operation = {
             'id': str(uuid.uuid4()),
             'status': 'blocked',
             'detail': detail,
-            'blocker': {'code': 'readiness', 'action': 'configure'},
+            'blocker': {'code': code, 'action': 'controller'},
+            # Every saved On carries its request time; a blocked On ages out of the card from it.
+            'at': time.time(),
         }
 
     def card(self):
@@ -246,10 +257,8 @@ class EndpointSetupLoopTests(unittest.TestCase):
     # Darkbloom set to serve three or more models.
 
     def test_three_or_more_enabled_models_get_a_plain_message(self):
-        notice = (
-            'Darkbloom is set to serve 7 models. Run `darkbloom start` in Terminal and pick '
-            'one model, or use BloomGauge’s model controls.'
-        )
+        # No Terminal command (Andrew, Oct 1): the model controls take the pick.
+        notice = 'Darkbloom is set to serve 7 models. Pick one model in BloomGauge’s model controls.'
         self.args = self.args + ['--local-endpoint', '--port', '8000', '--bind', '127.0.0.1']
         self.write_plist()
         self.write_toml(SEVEN, multiline=True)
@@ -263,12 +272,14 @@ class EndpointSetupLoopTests(unittest.TestCase):
         # The model controls the notice points to take the pick (test_bug_matrix
         # ThreeModelTests: it replaces the list through `darkbloom start`).
         self.assertTrue(self.row()['canSwitch'], self.row()['switchReason'])
-        # A Darkbloom without a graceful drain would cut off accepted work: Terminal only.
+        # A Darkbloom without a graceful drain would cut off accepted work: update it (plain
+        # words, never a Terminal command).
         self.raw['version'] = '0.9.8'
         self.o.raw = copy.deepcopy(self.raw)
         self.assertEqual(
             self.row()['switchReason'],
-            'Darkbloom serves 7 models. Run `darkbloom start` in Terminal and pick one model.',
+            'Darkbloom serves 7 models. Update Darkbloom to switch models without interrupting '
+            'work.',
         )
 
     def test_picker_start_with_several_models_is_named_not_set_up_again(self):
@@ -302,24 +313,29 @@ class EndpointSetupLoopTests(unittest.TestCase):
             result['detail'].startswith('Darkbloom is set to serve 7 models.'), result['detail']
         )
 
-    # Two failures with the same cause: the cause and the manual fix, not the same request.
+    # Two failures with the same cause: the cause and what to do in the app, not the same
+    # request, and never a Terminal command (Andrew, Oct 1).
 
-    def test_repeated_setup_failure_shows_cause_and_manual_fix(self):
+    def test_repeated_setup_failure_shows_cause_and_in_app_help(self):
         setup = endpoint_issue([])
         self.blocked_on(setup)
         self.start_error = subprocess.CalledProcessError(1, ['darkbloom'])
         first = self.prepare('a')
         self.assertEqual(first['status'], 'failed')
-        self.assertNotIn('darkbloom start --local-endpoint', first['detail'])
+        self.assertNotIn(ENDPOINT_HELP, first['detail'])
         self.assertEqual(self.card()['detail'], setup)
         second = self.prepare('a')
         self.assertEqual(second['status'], 'failed')
-        fix = '`darkbloom start --local-endpoint --model a`'
         for text in (second['detail'], self.card()['detail']):
             self.assertIn('Darkbloom’s start command failed.', text)
-            self.assertIn(fix, text)
+            self.assertIn('Setting up pre-warming failed twice this way. ' + ENDPOINT_HELP, text)
             self.assertNotIn('use Prepare, Start or Switch', text)
-        self.assertIn(fix, self.o.wait_reason(self.o.live, time.time()))
+            self.assertNotRegex(text, r'Terminal|`darkbloom|--local-endpoint')
+        self.assertIn(ENDPOINT_HELP, self.o.wait_reason(self.o.live, time.time()))
+        # The On card knows it by its code, with the model controls as its action.
+        self.assertEqual(
+            self.card()['blocker'], {'code': ENDPOINT_CODE, 'action': 'controller'}
+        )
         # Setting it up (here by hand) clears the notice.
         self.start_error = None
         self.args = self.args + ['--local-endpoint', '--port', '8000', '--bind', '127.0.0.1']
@@ -331,7 +347,44 @@ class EndpointSetupLoopTests(unittest.TestCase):
         self.prepare('a')
         self.start_error = subprocess.TimeoutExpired(['darkbloom'], 60)
         second = self.prepare('a')
-        self.assertNotIn('darkbloom start --local-endpoint', second['detail'])
+        self.assertNotIn(ENDPOINT_HELP, second['detail'])
+
+    # The On card knows the setup notice by its code, never by its words.
+
+    def test_the_setup_notice_is_known_by_its_type_and_code(self):
+        notice = self.o.endpoint_notice([])
+        self.assertIsInstance(notice, EndpointNotice)
+        self.assertEqual(notice, endpoint_issue([]))
+        self.assertIsInstance(endpoint_refusal(notice), EndpointSetup)
+        plain = endpoint_refusal('Waiting for fresh local readings.')
+        self.assertIs(type(plain), ValueError)
+        # Other endpoint problems (authentication off, a public bind) are not the setup.
+        self.assertNotIsInstance(self.o.endpoint_notice(['--local-endpoint', '--no-auth']),
+                                 EndpointNotice)  # fmt: skip
+        control = self.o.automatic_control
+        for error, code in (
+            (ValueError('Some other reason.'), 'verification'),
+            (EndpointSetup(notice), ENDPOINT_CODE),
+        ):
+            with self.subTest(code=code):
+                control.operation = {'id': str(uuid.uuid4()), 'status': 'pending', 'detail': ''}
+                with patch.object(control, 'advance', side_effect=error):
+                    with patch.object(control, 'projection'):
+                        control.tick(time.time())
+                self.assertEqual(control.operation['status'], 'blocked')
+                self.assertEqual(control.operation['blocker']['code'], code)
+        # Blocked by its code, the card shows today's notice; its words alone (an On saved by
+        # beta 48 or earlier) still count, and nothing else does.
+        self.assertEqual(self.card()['blocker'], {'code': ENDPOINT_CODE, 'action': 'controller'})
+        self.assertEqual(self.card()['detail'], notice)
+        legacy = 'Darkbloom’s start command failed. Setting up pre-warming failed twice '
+        legacy += 'this way. To set it up yourself, run `darkbloom start --local-endpoint --model a` in '
+        legacy += 'Terminal, then refresh BloomGauge.'
+        self.blocked_on(legacy, code='readiness')
+        self.assertEqual(self.card()['detail'], notice)
+        self.assertNotIn('Terminal', self.card()['detail'])
+        self.blocked_on('Some other reason.', code='readiness')
+        self.assertEqual(self.card()['detail'], 'Some other reason.')
 
 
 if __name__ == '__main__':

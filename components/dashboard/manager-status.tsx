@@ -1,37 +1,56 @@
 'use client';
-import { useState } from 'react';
+import { approx } from '@/lib/approx';
+import type { ReactNode } from 'react';
 import {
   CircleAlert,
   CircleCheck,
   LoaderCircle,
   MapPin,
-  House,
   ArrowUpRight,
+  TrendingUp,
 } from 'lucide-react';
 import {
   armingText,
-  cellLabel,
   duration,
-  evidenceTable,
   excursionProgress,
+  followLine,
+  followsRecommended,
   homeNoticeText,
+  heldPick,
   homeSource,
+  lastTripLine,
+  centsRates,
+  rate,
   ledgerText,
-  lessonText,
+  recommendedLine,
+  switchingLine,
+  TRIAL_KIND,
+  RULE_KIND,
   managerHeadline,
+  glossaryText,
   managerSentence,
   withoutCircularHint,
   type ManagerView,
   type Readiness,
 } from '@/lib/optimizer-manager';
-import { age, money, num, shortModel } from './shared';
+import { num, shortModel } from './shared';
+import { rememberModelNames } from '@/lib/model-label';
 import { Button } from '@/components/ui/button';
-import { useAppNavigation } from './app-navigation';
+import { InfoTip } from './info-tip';
+import { SourceTag } from './source-tag';
+import { ConfirmationProgress } from './optimizer-confirmation';
+import type { OptimizerConfirmation } from '@/lib/optimizer-live';
+import { ManagerWatchCard, RecommendedWeighedCard } from './manager-watch';
+import { AdvisorCalls, AdvisorLine } from './advisor';
+import { EXPLORE_KIND, exploreTrialLine } from '@/lib/manager-explore';
 
-/** Catalog display names ("Qwen 3.8 27B") when known, else the short id. */
+/** Catalog display names ("Qwen 3.8 27B") when known, else the name made from the id: the one
+ * model name every screen uses (lib/model-label.ts). */
 export type ModelNames = Record<string, string> | undefined;
-const labeler = (names: ModelNames) => (id: string) =>
-  names?.[id] || shortModel(id);
+export const labeler = (names: ModelNames) => {
+  rememberModelNames(names);
+  return shortModel;
+};
 
 const at = (value: number, now: number) => {
   const date = new Date(value * 1000);
@@ -73,7 +92,7 @@ export function ReadinessLine({
           ? ` since ${at(value.since, now)} (${duration(Math.max(0, now - value.since))})`
           : ''}
         {value.reason && value.state !== 'ready' && !hideReason
-          ? ` · ${value.reason}`
+          ? ` · ${glossaryText(value.reason, label, [model, ...Object.keys(names ?? {})])}`
           : ''}
       </small>
     </div>
@@ -87,29 +106,80 @@ export function ManagerStatusCard({
   readiness,
   now,
   names,
-  onKeepCurrent,
   busy = false,
+  serving = true,
+  trialAction,
+  ruleAction,
+  onOpenRules,
+  onFollow,
+  onReleasePin,
+  confirmation = null,
 }: {
   view: ManagerView;
   currentModel?: string | null;
   readiness: Readiness;
   now: number;
   names?: ModelNames;
-  /** "Keep current" on a planned home change (pins the model); absent: shown without it. */
-  onKeepCurrent?: (model: string) => void;
   busy?: boolean;
+  /** false: no "Serving now" row (the Models card's serving line already says it). */
+  serving?: boolean;
+  /** End trial / End trip, in the row of the trip they end (the headline above already names it,
+   * so the card no longer repeats the trip in a banner). */
+  trialAction?: ReactNode;
+  ruleAction?: ReactNode;
+  /** Opens Manager Switching Rules; absent (the owner's phone, older builds): the row has no link. */
+  onOpenRules?: () => void;
+  /** Let the Manager run Recommended (true) or today's home model (false); absent: no button. */
+  onFollow?: (on: boolean) => void;
+  /** "Run Recommended" while your pick holds: lets go of it. */
+  onReleasePin?: () => void;
+  /** The pay check before a move (demandAuto.confirmation): its progress bar, back from 1.64
+   * (Andrew, Oct 29). */
+  confirmation?: OptimizerConfirmation | null;
 }) {
   const label = labeler(names);
   const headline = managerHeadline(view, currentModel, label, now);
-  const notice = !view.pinned ? (view.homeNotice ?? null) : null;
-  const sentence = managerSentence(view);
-  const decision = withoutCircularHint(view.reason);
+  const ids = [currentModel, ...Object.keys(names ?? {})];
+  const sentence = managerSentence(view, label, ids);
+  const decision = glossaryText(withoutCircularHint(view.reason), label, [
+    ...ids,
+    view.home?.model,
+    view.excursion?.target,
+    view.excursion?.from,
+    view.recovery?.failedTarget,
+    view.recovery?.previous,
+  ]);
   const homeModel = view.home?.model ?? null;
-  const excursion =
+  // The first row says what the Manager runs: Recommended, or your pick (Andrew, Oct 29).
+  const follows = followsRecommended(view);
+  const held = heldPick(view);
+  const following = !!view.following?.on;
+  const runs = followLine(view, label);
+  const switching = switchingLine(
+    view.rules,
+    homeModel,
+    held,
+    label,
+    follows,
+  );
+  const recommended = follows
+    ? null
+    : recommendedLine(view.recommended, held, label, following);
+  const away =
     view.excursion && (!currentModel || view.excursion.target === currentModel)
       ? view.excursion
       : null;
-  const progress = excursion ? excursionProgress(excursion, now) : null;
+  // A trip your switch rule started has its own line; `excursion` is any other trip.
+  const ruleTrip = away?.kind === RULE_KIND ? away : null;
+  const excursion = ruleTrip ? null : away;
+  const progress = away ? excursionProgress(away, now) : null;
+  // What brings an evidence excursion home: in the "Why?" ⓘ, not on its row (copy cut, Oct 8).
+  const returnRule =
+    excursion && excursion.kind !== TRIAL_KIND && progress
+      ? progress.spike
+        ? 'It comes back early if demand collapses and no paid job arrives for 10 min; after 30 min, once the spike is over or no paid job arrives for 15 min.'
+        : 'It comes back once the model it left pays as much again over the last hour, or sooner if pay drops.'
+      : '';
   const recovery = view.recovery;
   const blocked = view.blocked.filter((b) => b.until > now);
   const Icon =
@@ -125,86 +195,236 @@ export function ManagerStatusCard({
       role="status"
       aria-live="polite"
     >
+      {/* One line (BK Onboarding review, Oct 6): what the Manager is doing (why it runs that model
+          is the Running row's, once: polish 1.62); the sentences behind "Why?" ⓘ. While dark,
+          the watchdog speaks first; the decision's own reason (e.g. why home must wait) still
+          matters, so both are in the tip. */}
       <div className="manager-status-head">
         <Icon
           size={18}
           aria-hidden="true"
           className={headline.tone === 'working' ? 'spin' : undefined}
         />
-        <strong>{headline.title}</strong>
-      </div>
-      {sentence && <p className="manager-status-reason">{sentence}</p>}
-      {/* While dark, the watchdog speaks first; the decision's own reason (e.g. why
-          home must wait) still matters. */}
-      {decision && decision !== sentence && (
-        <p className="manager-status-reason secondary">{decision}</p>
-      )}
-      {notice && (
-        <div
-          className="notice provider-confirm manager-home-notice"
-          role="group"
-          aria-label="Planned model change"
-        >
-          <p>{homeNoticeText(notice, label)}</p>
-          <small>
-            {notice.until > now
-              ? `Keep ${label(notice.from)} to stay on it: it becomes your pick and BloomGauge won’t switch away from it.`
-              : 'Switching on the next check if the evidence still holds.'}
-          </small>
-          {onKeepCurrent && (
-            <div className="provider-actions">
-              <Button
-                variant="outline"
-                disabled={busy}
-                onClick={() => onKeepCurrent(notice.from)}
-              >
-                Keep {label(notice.from)}
-              </Button>
-            </div>
+        <strong>
+          {headline.title}
+          {(sentence || decision || returnRule) && (
+            <InfoTip label="Why?">
+              {sentence}
+              {decision && decision !== sentence ? ` ${decision}` : ''}
+              {returnRule ? ` ${returnRule}` : ''}
+            </InfoTip>
           )}
-        </div>
+        </strong>
+      </div>
+      {/* While the Manager is moving, the pay check it waits on, with its timer (Andrew, Oct 29). */}
+      {view.action === 'move' && confirmation && (
+        <ConfirmationProgress value={confirmation} now={now} />
+      )}
+      {/* The advisor (Andrew, Oct 30): the call in one line with its chance; tap for evidence.
+          Only while your pick holds: following Recommended, the Running row already names the
+          next move and when, and during a trip the trip is the one status (Oct 30: the card
+          showed a trial, the advisor's switch and the Running row's move at once). */}
+      {!follows && !away && (
+        <>
+          <AdvisorLine advice={view.recommended?.advice ?? null} label={label} />
+          <AdvisorCalls calls={view.recommended?.calls ?? []} now={now} label={label} />
+        </>
       )}
       <dl className="manager-facts">
-        <div>
-          <dt>
-            {view.pinned ? (
-              <MapPin size={13} aria-hidden="true" />
-            ) : (
-              <House size={13} aria-hidden="true" />
-            )}
-            {view.pinned ? 'Your pick' : 'Home model'}
-          </dt>
-          <dd>
-            <strong>{homeModel ? label(homeModel) : 'Not set yet'}</strong>
-            <small>{homeSource(view.home, view.pinned)}</small>
-            {view.home?.failedAt != null && (
-              <small className="warning-text">
-                Could not be restored at {at(view.home.failedAt, now)}. Pick it
-                again to retry.
-              </small>
-            )}
-          </dd>
-        </div>
-        <div>
-          <dt>Serving now</dt>
-          <dd>
-            <ReadinessLine
-              model={currentModel}
-              value={readiness}
-              now={now}
-              names={names}
-              hideReason={
-                !!readiness.reason &&
-                sentence.replace(/\.$/, '').includes(readiness.reason)
-              }
-            />
-          </dd>
-        </div>
-        {excursion && progress && (
+        {runs ? (
+          <div>
+            <dt>
+              <TrendingUp size={13} aria-hidden="true" />
+              Running
+            </dt>
+            <dd>
+              <strong>
+                Recommended · {runs.title}
+                {runs.step && (
+                  <>
+                    {' '}
+                    <SourceTag source={runs.step} title={runs.title} />
+                  </>
+                )}
+              </strong>
+              <small>{runs.detail}</small>
+              {runs.next && <small>{runs.next}</small>}
+              {!away && (
+                <RecommendedWeighedCard
+                  recommended={view.recommended ?? null}
+                  following={view.following ?? null}
+                  label={label}
+                />
+              )}
+            </dd>
+          </div>
+        ) : (
+          <div>
+            <dt>
+              {held && <MapPin size={13} aria-hidden="true" />}
+              Running
+            </dt>
+            <dd>
+              <strong>
+                {homeModel
+                  ? `${held ? 'Your pick · ' : ''}${label(homeModel)}`
+                  : 'Not chosen yet'}
+              </strong>
+              <small>{homeSource(view.home, view.pinned)}</small>
+              {view.home?.failedAt != null && (
+                <small className="warning-text">
+                  Could not be restored at {at(view.home.failedAt, now)}. Pick
+                  it again to retry.
+                </small>
+              )}
+            </dd>
+          </div>
+        )}
+        {recommended && (
+          <div>
+            <dt>Recommended</dt>
+            <dd>
+              <strong>
+                {recommended.title}
+                {recommended.step && (
+                  <>
+                    {' '}
+                    <SourceTag
+                      source={recommended.step}
+                      title={recommended.title}
+                    />
+                  </>
+                )}
+              </strong>
+              <small>{recommended.detail}</small>
+              {following && held && onReleasePin ? (
+                <Button
+                  variant="outline"
+                  className="manager-switching-link"
+                  disabled={busy}
+                  onClick={onReleasePin}
+                >
+                  Run Recommended
+                </Button>
+              ) : (
+                !following &&
+                !view.pinned &&
+                onFollow && (
+                  <Button
+                    variant="outline"
+                    className="manager-switching-link"
+                    disabled={busy}
+                    onClick={() => onFollow(true)}
+                  >
+                    Let the Manager run it
+                  </Button>
+                )
+              )}
+            </dd>
+          </div>
+        )}
+        {switching && (
+          <div>
+            <dt>Switching</dt>
+            <dd className="manager-switching">
+              <strong>
+                {switching.title}
+                <InfoTip label="Why?">{switching.detail}</InfoTip>
+              </strong>
+              {switching.action && onOpenRules && (
+                <Button variant="link" onClick={onOpenRules}>
+                  {switching.action}
+                </Button>
+              )}
+            </dd>
+          </div>
+        )}
+        {serving && (
+          <div>
+            <dt>Serving now</dt>
+            <dd>
+              <ReadinessLine
+                model={currentModel}
+                value={readiness}
+                now={now}
+                names={names}
+                hideReason={
+                  !!readiness.reason &&
+                  sentence.replace(/\.$/, '').includes(readiness.reason)
+                }
+              />
+            </dd>
+          </div>
+        )}
+        {excursion && excursion.kind === TRIAL_KIND && (
           <div>
             <dt>
               <ArrowUpRight size={13} aria-hidden="true" />
-              Excursion
+              Your trial
+            </dt>
+            <dd>
+              <strong>
+                {label(excursion.target)}
+                {excursion.from ? ` · away from ${label(excursion.from)}` : ''}
+              </strong>
+              <small>
+                {progress?.elapsed != null
+                  ? `${duration(progress.elapsed)} so far · `
+                  : ''}
+                {excursion.until != null
+                  ? `ends at ${at(excursion.until, now)}`
+                  : 'until you end it'}
+              </small>
+              <small>
+                {excursion.realizedUsdPerHour != null
+                  ? `Paying ${rate(excursion.realizedUsdPerHour)} so far`
+                  : 'Pay shows about 10 min in'}
+                {excursion.homeUsdPerHour != null
+                  ? ` · the model it left ${approx(rate(excursion.homeUsdPerHour))}`
+                  : ''}
+              </small>
+              {trialAction}
+            </dd>
+          </div>
+        )}
+        {ruleTrip && (
+          <div>
+            <dt>
+              <ArrowUpRight size={13} aria-hidden="true" />
+              Switch rule
+            </dt>
+            <dd>
+              <strong>
+                {label(ruleTrip.target)}
+                {ruleTrip.from ? ` · away from ${label(ruleTrip.from)}` : ''}
+              </strong>
+              {ruleTrip.rule && (
+                <small>
+                  {ruleTrip.rule.switchAt != null
+                    ? `Switched at Load ${num(ruleTrip.rule.switchAt, 2)}`
+                    : 'Switched on your rule'}
+                  {ruleTrip.rule.backBelow != null
+                    ? ` · back below ${num(ruleTrip.rule.backBelow, 2)}`
+                    : ''}
+                </small>
+              )}
+              <small>
+                {progress?.elapsed != null
+                  ? `${duration(progress.elapsed)} so far · `
+                  : ''}
+                {ruleTrip.realizedUsdPerHour != null
+                  ? `paying ${rate(ruleTrip.realizedUsdPerHour)}`
+                  : 'pay shows about 10 min in'}
+              </small>
+              {ruleAction}
+            </dd>
+          </div>
+        )}
+        {excursion && excursion.kind !== TRIAL_KIND && progress && (
+          <div>
+            <dt>
+              <ArrowUpRight size={13} aria-hidden="true" />
+              {excursion.kind === EXPLORE_KIND ? 'Trying a new model' : 'Trip'}
             </dt>
             <dd>
               <strong>
@@ -212,18 +432,38 @@ export function ManagerStatusCard({
                 {excursion.from ? ` · away from ${label(excursion.from)}` : ''}
               </strong>
               {excursion.reason && (
-                <small>{withoutCircularHint(excursion.reason)}</small>
+                <small>
+                  {centsRates(withoutCircularHint(excursion.reason))}
+                </small>
               )}
               <small>
-                Predicted {money(progress.predicted)}/h
+                {progress.spike
+                  ? `Demand spike · ${excursion.from ? label(excursion.from) : 'the model it left'} pays ${approx(rate(progress.predicted))}`
+                  : `Predicted ${rate(progress.predicted)}`}
                 {progress.realized != null
-                  ? ` · so far ${money(progress.realized)}/h`
-                  : ' · realized pay not measured yet'}
+                  ? ` · so far ${rate(progress.realized)}`
+                  : ''}
               </small>
+              {excursion.kind === EXPLORE_KIND && excursion.startedAt != null && (
+                <small>
+                  {exploreTrialLine(
+                    {
+                      model: excursion.target,
+                      from: excursion.from ?? null,
+                      startedAt: excursion.startedAt,
+                      firstJobBy: excursion.startedAt + 20 * 60,
+                      judgeAt: excursion.startedAt + 65 * 60,
+                      predictedUsdPerHour: null,
+                      fromUsdPerHour: null,
+                    },
+                    (s) => at(s, now),
+                  )}
+                </small>
+              )}
+              {/* What brings it back is in the "Why?" ⓘ (returnRule); the row keeps the latest time. */}
               {progress.elapsed != null && (
                 <small>
-                  {duration(progress.elapsed)} so far · returns home when the
-                  evidence fades or pay drops, by{' '}
+                  {duration(progress.elapsed)} so far · back by{' '}
                   {at((excursion.startedAt ?? now) + progress.maxSeconds, now)}{' '}
                   at the latest
                 </small>
@@ -243,8 +483,8 @@ export function ManagerStatusCard({
               </strong>
               <small>
                 {recovery.previous
-                  ? `BloomGauge restores ${label(recovery.previous)} if it doesn’t load`
-                  : 'BloomGauge restores the last working model'}
+                  ? `Restoring ${label(recovery.previous)}`
+                  : 'Restoring the last working model'}
                 {recovery.attempts
                   ? ` · ${recovery.attempts} of 2 restores tried`
                   : ''}
@@ -271,7 +511,7 @@ export function ManagerStatusCard({
             <dt>Retry</dt>
             <dd>
               <strong>{at(view.retryAt, now)}</strong>
-              <small>The last move could not start; nothing was changed.</small>
+              <small>The last move didn’t start; nothing changed.</small>
             </dd>
           </div>
         )}
@@ -307,141 +547,21 @@ export function ManagerStatusCard({
             </dd>
           </div>
         )}
-        {!excursion && view.lastExcursion?.endedAt != null && (
+        {!away && view.lastExcursion?.endedAt != null && (
           <div>
-            <dt>Last excursion</dt>
+            <dt>
+              {view.lastExcursion.kind === TRIAL_KIND
+                ? 'Last trial'
+                : view.lastExcursion.kind === RULE_KIND
+                  ? 'Last rule trip'
+                  : 'Last trip'}
+            </dt>
             <dd>
-              <small>
-                {label(view.lastExcursion.target)} · ended{' '}
-                {at(view.lastExcursion.endedAt, now)}
-                {view.lastExcursion.endReason
-                  ? `: ${view.lastExcursion.endReason}`
-                  : ''}
-              </small>
+              <small>{lastTripLine(view.lastExcursion, label)}</small>
             </dd>
           </div>
         )}
       </dl>
     </section>
-  );
-}
-
-/** Public network evidence for this Mac's hardware class: estimated $/h per model. */
-export function NetworkEvidencePanel({
-  view,
-  currentModel,
-  now,
-  names,
-}: {
-  view: ManagerView | null;
-  currentModel?: string | null;
-  now: number;
-  names?: ModelNames;
-}) {
-  const label = labeler(names);
-  const { mobile } = useAppNavigation();
-  const [open, setOpen] = useState<boolean | null>(null);
-  const evidence = view?.evidence ?? null;
-  const rows = evidence ? evidenceTable(evidence, view?.home?.model) : [];
-  const updated = evidence?.updatedAt;
-  return (
-    <details
-      className="quiet-disclosure manager-evidence"
-      open={open ?? !mobile}
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-    >
-      <summary>
-        <span>Network evidence · Macs like this one</span>
-        <small>
-          {evidence
-            ? `${cellLabel(evidence.cell)} · ${updated != null ? `updated ${age(updated, now).toLowerCase()}` : 'not updated yet'}`
-            : 'Not available yet'}
-        </small>
-      </summary>
-      {!evidence ? (
-        <p className="footnote">
-          BloomGauge hasn’t received network evidence for this Mac’s hardware
-          class yet. It is built from public network counters every few minutes;
-          until then the manager holds the home model.
-        </p>
-      ) : !rows.length ? (
-        <p className="footnote">
-          Too few Macs like this one are serving models right now to compare
-          them. The manager holds the home model.
-        </p>
-      ) : (
-        <>
-          <ol className="manager-evidence-rows">
-            {rows.map((row) => (
-              <li key={row.model} className={row.home ? 'home' : undefined}>
-                <div className="manager-evidence-model">
-                  <strong>{label(row.model)}</strong>
-                  <span className="manager-badges">
-                    {row.home && <span className="manager-badge">Home</span>}
-                    {row.model === currentModel && (
-                      <span className="manager-badge serving">Serving</span>
-                    )}
-                  </span>
-                </div>
-                <div className="manager-evidence-rate">
-                  <strong>
-                    {row.usdPerHour != null
-                      ? `${money(row.usdPerHour)}/h`
-                      : '—'}
-                  </strong>
-                  <small>
-                    {row.low != null && row.high != null
-                      ? `${money(row.low)}–${money(row.high)}`
-                      : 'No range'}
-                    {!row.home && row.ratio != null
-                      ? ` · ${num(row.ratio, 1)}× home`
-                      : ''}
-                  </small>
-                </div>
-                <small className="manager-evidence-why">
-                  {row.providers != null
-                    ? `${num(row.providers)} Mac${row.providers === 1 ? '' : 's'}${row.source === 'neighbour' ? ' (same chip, more memory)' : ''}`
-                    : ''}
-                  {row.home
-                    ? ' · home model'
-                    : row.eligible === true
-                      ? row.trial
-                        ? ' · could be a trial excursion target'
-                        : ' · could be an excursion target'
-                      : row.why
-                        ? ` · ${row.why.replace(/\.$/, '')}`
-                        : ''}
-                </small>
-              </li>
-            ))}
-          </ol>
-          <p className="footnote">
-            Estimated earnings per hour for a Mac of this class, from the last
-            couple of hours of public network counters; the range is a 90%
-            interval. Your own history decides the home model once a model has
-            paid here on 3 separate days; until then the model that pays best on
-            at least 5 Macs like this one serving it alone can be home (a change
-            is announced first). These estimates also decide excursions. A
-            model this Mac hasn’t served lately gets at most one trial a week,
-            and only when it fits in memory, pays about twice home or more and
-            its demand has been at least{' '}
-            {num(evidence.trialDemandRatio ?? 1.5, 1)}× its usual level for two
-            hours.
-            {evidence.homeUsdPerHour != null &&
-              ` This Mac earns about ${money(evidence.homeUsdPerHour)}/h on its home model.`}
-          </p>
-          {!!evidence.lessons?.length && (
-            <p className="footnote">
-              Learned from past excursions:{' '}
-              {evidence.lessons
-                .map((lesson) =>
-                  lessonText(lesson, evidence.home ?? view?.home?.model, label),
-                )
-                .join(' ')}
-            </p>
-          )}
-        </>
-      )}
-    </details>
   );
 }

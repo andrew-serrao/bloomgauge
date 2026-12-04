@@ -17,13 +17,30 @@ import { usePageVisible } from '@/lib/use-page-visibility';
 import { modelColor } from '@/lib/model-earnings';
 import {
   bandLabel,
+  currentDemandFresh,
   demandBands,
+  forecastReading,
+  reportStale,
   outlookReading,
   validEarningsOutlook,
   type EarningsOutlook,
   type EarningsBand,
 } from '@/lib/earnings-outlook';
 import { useAppNavigation, useScreenActive } from './app-navigation';
+import { CompareByLoadLink } from './compare-by-load-link';
+import { useNetworkView } from './macs-like-yours';
+import { NetworkHistory } from './network-history';
+import {
+  badgeText,
+  CANT_RUN,
+  estimateLabel,
+  historyEstimate,
+  networkDemandLine,
+  networkPayDetail,
+  networkPayLine,
+  networkRateText,
+  noPayText,
+} from '@/lib/network-estimate';
 import {
   age,
   bounds,
@@ -107,12 +124,24 @@ export function EarningsOutlookPanel({ paused }: { paused: boolean }) {
     return () => clearInterval(timer);
   }, [active, visible, paused]);
   const now = clock,
-    stale = !!error || (!!data && now - data.at > 150);
+    stale = !!error || (!!data && reportStale(data, now));
   const models = [...(data?.models ?? [])].sort(
     (a, b) =>
       Number(b.serving) - Number(a.serving) ||
       Number(b.eligible) - Number(a.eligible) ||
       a.model.localeCompare(b.model),
+  );
+  // Models this Mac has no figure on show an estimate from other sources instead, naming it
+  // (lib/network-estimate.ts): the Macs like yours view, read only while one is on screen.
+  const { data: network } = useNetworkView(
+    view === 'forecast'
+      ? models.some((m) => forecastReading(m, now, stale).rate == null)
+      : models.some(
+          (m) =>
+            outlookReading(m, condition, now, stale).rate == null ||
+            !m.bands.some((b) => b.quality === 'repeated'),
+        ),
+    paused,
   );
   const selected =
     models.find((m) => m.model === focus) ??
@@ -135,6 +164,12 @@ export function EarningsOutlookPanel({ paused }: { paused: boolean }) {
   const picked = selected
     ? outlookReading(selected, condition, now, stale)
     : null;
+  const pickedEstimate = selected
+    ? historyEstimate(selected, condition, network, now, stale)
+    : null;
+  // A model this Mac has little repeated history on also shows the network's history.
+  const thin =
+    !!selected && !selected.bands.some((b) => b.quality === 'repeated');
   const chart =
     selected?.bands.map((band, index) => ({
       ...band,
@@ -148,7 +183,7 @@ export function EarningsOutlookPanel({ paused }: { paused: boolean }) {
       'Demand unavailable';
   const chartTip = (b: EarningsBand) => (
     <div className="baseline-tooltip">
-      <strong>{bandLabel(b.low, b.high)} load / warm</strong>
+      <strong>Load {bandLabel(b.low, b.high)}</strong>
       <p>{money(b.usdPerHour)} / warm hour observed</p>
       <p>
         {num(b.hours, 1)}h · {b.days} dates · {b.blocks} substantial periods
@@ -216,6 +251,7 @@ export function EarningsOutlookPanel({ paused }: { paused: boolean }) {
             ? 'Refresh delayed · saved report'
             : `Updated ${age(data?.at)}`}
       </p>
+      <CompareByLoadLink model={selected?.model ?? null} />
       {error && (
         <p role="alert" className="notice">
           {error} {data ? 'Showing the saved report.' : ''}
@@ -238,6 +274,7 @@ export function EarningsOutlookPanel({ paused }: { paused: boolean }) {
             evaluation={data.forecastEvaluation}
             persistence={data.forecastPersistence}
             onHistory={() => setView('history')}
+            network={network}
           />
         )
       ) : (
@@ -257,7 +294,7 @@ export function EarningsOutlookPanel({ paused }: { paused: boolean }) {
                   { value: 'current', label: 'Each model’s current demand' },
                   ...demandBands.map(([a, b], i) => ({
                     value: String(i),
-                    label: `${bandLabel(a, b)} load / warm`,
+                    label: `Load ${bandLabel(a, b)}`,
                   })),
                 ]}
               />
@@ -297,11 +334,18 @@ export function EarningsOutlookPanel({ paused }: { paused: boolean }) {
                     {shown.map((model) => {
                       const r = outlookReading(model, condition, now, stale);
                       const color = modelColor(model.model);
+                      const e = historyEstimate(
+                        model,
+                        condition,
+                        network,
+                        now,
+                        stale,
+                      );
                       return (
                         <button
                           key={model.model}
                           type="button"
-                          className={`outlook-model ${r.supported ? 'supported' : 'limited'}`}
+                          className={`outlook-model ${r.supported ? 'supported' : 'limited'}${e ? ' network' : ''}`}
                           aria-pressed={selected?.model === model.model}
                           onClick={() => inspectModel(model.model)}
                         >
@@ -311,8 +355,20 @@ export function EarningsOutlookPanel({ paused }: { paused: boolean }) {
                             {model.serving && <small>Serving</small>}
                           </span>
                           <span className="outlook-rate">
-                            <strong>{money(r.rate)}</strong>
-                            <small> / warm hr</small>
+                            {e && !e.pay ? (
+                              <small className="outlook-no-rate">
+                                {e.noPay === 'no-fit'
+                                  ? CANT_RUN
+                                  : 'No estimate yet'}
+                              </small>
+                            ) : (
+                              <>
+                                <strong>
+                                  {networkRateText(e, money) ?? money(r.rate)}
+                                </strong>
+                                <small> / {e ? 'hr' : 'warm hr'}</small>
+                              </>
+                            )}
                           </span>
                           <span className="outlook-bar" aria-hidden="true">
                             <i
@@ -323,19 +379,37 @@ export function EarningsOutlookPanel({ paused }: { paused: boolean }) {
                             />
                           </span>
                           <span className="outlook-quality">
-                            {r.label}
-                            {condition === 'current' &&
+                            {e?.pay ? (
+                              <>
+                                <b className="network-badge">
+                                  {badgeText(e.pay)}
+                                </b>
+                                {networkPayLine(e.pay, money)}
+                              </>
+                            ) : e ? (
+                              noPayText(e)
+                            ) : (
+                              r.label
+                            )}
+                            {!e &&
+                            condition === 'current' &&
                             model.current.current &&
-                            model.signalAt != null &&
-                            now - model.signalAt < 90 &&
-                            !stale
-                              ? ` · ${num(model.current.current.pressure, 2)} load/warm`
+                            currentDemandFresh(model, now, stale)
+                              ? ` · Load ${num(model.current.current.pressure, 2)}`
                               : ''}
                           </span>
                           <span className="outlook-evidence">
-                            {num(r.value?.hours, 1)}h matched ·{' '}
-                            {r.value?.days ?? 0} dates · {r.value?.blocks ?? 0}{' '}
-                            periods
+                            {e?.demand && (
+                              <span className="outlook-network-line">
+                                {networkDemandLine(e.demand, num)}
+                              </span>
+                            )}
+                            <span>
+                              {e ? `This Mac: ${r.label} · ` : ''}
+                              {num(r.value?.hours, 1)}h matched ·{' '}
+                              {r.value?.days ?? 0} dates ·{' '}
+                              {r.value?.blocks ?? 0} periods
+                            </span>
                           </span>
                         </button>
                       );
@@ -369,11 +443,43 @@ export function EarningsOutlookPanel({ paused }: { paused: boolean }) {
                         <span className="eyebrow">SELECTED MODEL</span>
                         <h3>{shortModel(selected.model)}</h3>
                       </div>
-                      <strong style={{ color: modelColor(selected.model) }}>
-                        {money(picked.rate)}
-                        <small> / warm hr</small>
+                      <strong
+                        className={pickedEstimate ? 'network-rate' : undefined}
+                        style={
+                          pickedEstimate
+                            ? undefined
+                            : { color: modelColor(selected.model) }
+                        }
+                      >
+                        {networkRateText(pickedEstimate, money) ??
+                          money(picked.rate)}
+                        <small> / {pickedEstimate ? 'hr' : 'warm hr'}</small>
                       </strong>
                     </div>
+                    {pickedEstimate && (
+                      <>
+                        <div className="forecast-status network">
+                          {pickedEstimate.pay
+                            ? estimateLabel(pickedEstimate.pay, {
+                                history: true,
+                              })
+                            : noPayText(pickedEstimate)}
+                        </div>
+                        {pickedEstimate.pay && (
+                          <p>
+                            {networkPayDetail(
+                              pickedEstimate.pay,
+                              shortModel(selected.model),
+                              money,
+                              num,
+                            )}
+                          </p>
+                        )}
+                        <p className="forecast-local">
+                          <strong>This Mac: {picked.label}.</strong>
+                        </p>
+                      </>
+                    )}
                     <p>{picked.reason}</p>
                     {condition === 'current' && (
                       <p className="small muted">
@@ -422,7 +528,7 @@ export function EarningsOutlookPanel({ paused }: { paused: boolean }) {
                                 height={42}
                                 angle={-30}
                                 textAnchor="end"
-                                tick={{ fill: 'var(--c-99aabd)', fontSize: 10 }}
+                                tick={{ fill: 'var(--c-99aabd)', fontSize: 11 }}
                                 interval={0}
                                 tickLine={false}
                               />
@@ -483,6 +589,14 @@ export function EarningsOutlookPanel({ paused }: { paused: boolean }) {
                         period. Unknown demand bands have no assumed earnings.
                       </p>
                     )}
+                    {thin && (
+                      <NetworkHistory
+                        model={selected.model}
+                        name={shortModel(selected.model)}
+                        view={network}
+                        paused={paused}
+                      />
+                    )}
                     <div
                       className="outlook-band-selector"
                       aria-label="Inspect a demand band"
@@ -512,11 +626,11 @@ export function EarningsOutlookPanel({ paused }: { paused: boolean }) {
                       ))}
                     </div>
                     <p className="footnote">
-                      Load / warm = (active + queued network requests) ÷ warm
+                      Load = (active + queued network requests) ÷ warm
                       providers. Faint bars have limited or older evidence;
                       blank bands are unknown.{' '}
                       {currentFresh
-                        ? `White outline marks current demand: ${num(pressure, 2)} load/warm.`
+                        ? `White outline marks Load now: ${num(pressure, 2)}.`
                         : 'Current demand is unavailable; no live band is highlighted.'}{' '}
                       Bands do not assume earnings increase with demand.
                     </p>
@@ -531,7 +645,7 @@ export function EarningsOutlookPanel({ paused }: { paused: boolean }) {
                         <table>
                           <thead>
                             <tr>
-                              <th>Load / warm</th>
+                              <th>Load</th>
                               <th>USD / warm hr</th>
                               <th>Warm hours</th>
                               <th>Dates / periods</th>
@@ -580,27 +694,27 @@ export function EarningsOutlookPanel({ paused }: { paused: boolean }) {
                 )}
               </div>
               <div className="outlook-optimizer-note">
-                <strong>How this informs the optimizer</strong>
+                <strong>How this informs the Manager</strong>
                 <p>
-                  Historical comparisons use the optimizer’s existing
-                  comparable-history calculation. Low-demand hours don’t dilute
-                  a busy-demand comparison. The picker also checks recent paid
-                  pace, persistent demand, switching cost and readiness—this
+                  Historical comparisons use the Manager’s existing
+                  comparable-history calculation. Low-Load hours don’t dilute
+                  a high-Load comparison. The picker also checks recent paid
+                  earnings, persistent demand, switching cost and readiness—this
                   chart alone doesn’t trigger a switch.
                 </p>
                 <button
                   type="button"
                   className="text-link"
-                  onClick={() => navigate('test')}
+                  onClick={() => navigate('now')}
                 >
-                  View the optimizer’s actual decision →
+                  View the Manager’s actual decision →
                 </button>
               </div>
               <p className="footnote">
                 {data.scope}. Warm idle time counts; loading, base rewards and
                 missing observations do not. This is not earnings per total
                 clock hour or a promise of future income. The selected history
-                range applies to this report; the optimizer uses its own 30-day
+                range applies to this report; the Manager uses its own 30-day
                 window.
               </p>
             </>

@@ -7,6 +7,8 @@ export type ObservedModelRate = {
   creditedRequests: number;
   adjustments: number;
   asOf: number | null;
+  /** End of the last paid warm minute in the lookback (null: none paid; absent: older backend). */
+  lastPaidAt?: number | null;
   reason: string;
 };
 export type ModelRequestSize = {
@@ -136,7 +138,12 @@ export function readModelInsights(
       !nullable(o.confirmedInferenceUsd) ||
       !nonnegative(o.warmHours) ||
       !['days', 'creditedRequests', 'adjustments'].every((k) => count(o[k])) ||
-      (o.status === 'observed') !== (o.usdPerWarmHour !== null)
+      (o.status === 'observed') !== (o.usdPerWarmHour !== null) ||
+      !(
+        o.lastPaidAt === undefined ||
+        o.lastPaidAt === null ||
+        (nonnegative(o.lastPaidAt) && o.lastPaidAt <= v.at)
+      )
     )
       return fail();
     if (
@@ -184,4 +191,55 @@ export function readModelInsights(
       return fail();
   }
   return v;
+}
+
+/** "last today", "last yesterday" or "last Sep 12": when this Mac last earned on a model, in the
+ * viewer's timezone. Empty when it never did (or an older backend didn't say). */
+export function lastEarnedLabel(
+  at: number | null | undefined,
+  now: number,
+  timezone: string,
+) {
+  if (typeof at !== 'number' || !Number.isFinite(at) || at <= 0) return '';
+  const day = (t: number) =>
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: timezone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(t * 1000));
+  const when = day(at);
+  if (when === day(now)) return 'last today';
+  if (when === day(now - 86400)) return 'last yesterday';
+  return `last ${new Intl.DateTimeFormat('en-US', { timeZone: timezone, month: 'short', day: 'numeric' }).format(new Date(at * 1000))}`;
+}
+
+/** Days without earnings after which a retired model that isn't downloaded is hidden. */
+export const HIDE_AFTER_DAYS = 14;
+
+/**
+ * The picker rows to hide: models Darkbloom's catalog marks retired (`retired: true`) that
+ * aren't downloaded on this Mac (`downloaded: false`) and haven't earned here in the last 14
+ * days. Anything unknown keeps the row: no statistics yet (or they failed), an older backend
+ * without these fields, a model missing from the statistics. Never hidden: the ids in `keep`
+ * (the serving model, the home or pinned model, the current choice).
+ */
+export function hiddenModels(
+  models: { id: string; downloaded?: boolean; retired?: boolean }[],
+  insights: ModelInsights | null,
+  keep: (string | null | undefined)[],
+) {
+  const hidden = new Set<string>();
+  if (!insights) return hidden;
+  const rows = new Map(insights.models.map((m) => [m.id, m]));
+  const cutoff = insights.at - HIDE_AFTER_DAYS * 86400;
+  for (const m of models) {
+    if (m.retired !== true || m.downloaded !== false || keep.includes(m.id))
+      continue;
+    const row = rows.get(m.id);
+    if (!row || row.observed.lastPaidAt === undefined) continue;
+    const last = row.observed.lastPaidAt;
+    if (last === null || last < cutoff) hidden.add(m.id);
+  }
+  return hidden;
 }

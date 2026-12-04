@@ -28,6 +28,43 @@ def preloading(raw):
     return isinstance(pending, list) and bool(pending)
 
 
+# Outcomes that leave admission closed with nothing to reopen it (darkbloom-code §3 B7).
+CLOSED_LIFECYCLE = ('timedout', 'drained')
+CLOSED_SWITCH = ('timedout', 'failed')
+# Of those, the ones where Darkbloom itself says its drain or switch failed. A finished drain
+# ('drained') isn't one: the start after it may still be on its way.
+FAILED_LIFECYCLE = ('timedout',)
+FAILED_SWITCH = ('timedout', 'failed')
+
+
+def _outcome(raw, key):
+    value = raw.get(key) if isinstance(raw, dict) else None
+    text = value.get('outcome') if isinstance(value, dict) else None
+    return text.lower() if isinstance(text, str) else None
+
+
+def admission_closed(raw):
+    """Darkbloom runs but admits no work, and nothing reopens it by itself: a CLI drain that
+    timed out (the old process keeps running with admission closed, its watchdog and login item
+    disabled), a drain that finished with nothing started after it, or a `darkbloom switch`
+    that failed or timed out (daemon-state lifecycle / model_switch outcomes; the repair is a
+    restart). A drain in progress ('draining') is not: it ends by itself, so it is waited out."""
+    return (
+        _outcome(raw, 'lifecycle') in CLOSED_LIFECYCLE
+        or _outcome(raw, 'model_switch') in CLOSED_SWITCH
+    )
+
+
+def admission_failed(raw):
+    """Darkbloom's daemon-state says outright that its drain or model switch failed (lifecycle
+    timedOut, model_switch timedOut or failed): admission is closed and nothing will reopen it,
+    so there is nothing to wait for (manager.watch repairs its own at once)."""
+    return (
+        _outcome(raw, 'lifecycle') in FAILED_LIFECYCLE
+        or _outcome(raw, 'model_switch') in FAILED_SWITCH
+    )
+
+
 def state_fresh(raw, now):
     """The provider wrote daemon-state recently enough to count as running."""
     written = raw.get('written_at') if isinstance(raw, dict) else None

@@ -1,0 +1,238 @@
+/* The advisor line + yesterday's graded calls on the Manager status. Theme tokens only. */
+.advisor {
+  margin: 12px 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  min-width: 0;
+}
+.advisor-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 16px;
+  background: none;
+  border: 0;
+  color: var(--foreground);
+  text-align: left;
+  cursor: pointer;
+}
+.advisor-icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--c-69d4a2);
+}
+.advisor.is-switch .advisor-icon {
+  color: var(--c-f4c778);
+}
+.advisor.is-held .advisor-icon {
+  color: var(--muted-foreground);
+}
+.advisor-words {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+.advisor-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.advisor-chev {
+  flex: none;
+  margin-top: 2px;
+  color: var(--muted-foreground);
+  transition: transform 0.15s;
+}
+[aria-expanded='true'] > .advisor-chev {
+  transform: rotate(180deg);
+}
+.advisor-muted {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.advisor-chance {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+.advisor-chance.is-likely {
+  color: var(--c-69d4a2);
+}
+.advisor-chance.is-leaning {
+  color: var(--c-f4c778);
+}
+.advisor-dots {
+  display: inline-flex;
+  gap: 2px;
+}
+.advisor-dots i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  border: 1px solid currentColor;
+}
+.advisor-dots i.on {
+  background: currentColor;
+}
+.advisor-evidence {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 16px 12px 42px;
+}
+.advisor-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* Name, tag and pay on one line; the bar under them, full width (no clipped tags at 390 px). */
+.advisor-bars li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: 'name pay' 'track track';
+  align-items: center;
+  gap: 4px 10px;
+  font-size: 13px;
+}
+.advisor-bar-name {
+  grid-area: name;
+}
+.advisor-bar-track {
+  grid-area: track;
+}
+.advisor-bar-pay {
+  grid-area: pay;
+}
+.advisor-bar-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.advisor-bars li.is-serving .advisor-bar-name {
+  font-weight: 600;
+}
+.advisor-bar-track {
+  position: relative;
+  height: 10px;
+  border-radius: 5px;
+  background: var(--muted);
+}
+.advisor-bar-band {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 5px;
+  background: var(--muted-foreground);
+  opacity: 0.35;
+}
+.advisor-bar-dot {
+  position: absolute;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border-radius: 50%;
+  background: var(--foreground);
+}
+.advisor-bar-pay {
+  font-variant-numeric: tabular-nums;
+}
+.advisor-line-small {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.advisor-meter,
+.advisor-split {
+  display: flex;
+  height: 6px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--muted);
+}
+.advisor-meter > span {
+  background: var(--c-69d4a2);
+}
+.advisor-calls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0;
+  padding: 10px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+}
+.advisor-calls > button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--foreground);
+  text-align: left;
+  font-size: 13px;
+  cursor: pointer;
+}
+.advisor-calls > button .advisor-chev {
+  margin-left: auto;
+}
+.advisor-split .is-good {
+  background: var(--c-69d4a2);
+}
+.advisor-split .is-bad {
+  background: var(--c-f4c778);
+}
+.advisor-calls ul {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.advisor-calls li {
+  display: grid;
+  grid-template-columns: 4.5rem 1fr auto;
+  gap: 10px;
+  font-size: 13px;
+}
+.advisor-calls li > span:nth-child(2) {
+  display: flex;
+  flex-direction: column;
+}
+.advisor-calls li.tone-good > strong {
+  color: var(--c-69d4a2);
+}
+.advisor-calls li.tone-bad > strong {
+  color: var(--c-f4c778);
+}
+.advisor-calls li.tone-none > strong {
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+.advisor-calls-at {
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.advisor-calls li.advisor-calls-foot {
+  display: block;
+}

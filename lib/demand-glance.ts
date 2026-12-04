@@ -3,14 +3,14 @@ import type { OptimizerLive } from './optimizer-live';
 export type GlanceReason = 'serving' | 'target' | 'busiest' | 'candidate';
 export const glanceReasonLabel: Record<GlanceReason, string> = {
   serving: 'serving',
-  target: 'trial or switch target',
+  target: 'switch target',
   busiest: 'busiest',
-  candidate: 'optimizer candidate',
+  candidate: 'Manager candidate',
 };
 const GLANCE_LIMIT = 7;
 
 /** Models for the dashboard demand chart: the three busiest, plus anything the
- * optimizer is serving, trialling, proposing or weighing, capped for legibility. */
+ * Manager is serving, proposing or weighing, capped for legibility. */
 export function glanceModels(
   models: { id: string; averageLoad: number }[],
   live: OptimizerLive | null,
@@ -26,7 +26,6 @@ export function glanceModels(
   for (const id of [
     live?.pendingTarget,
     live?.proposalTarget,
-    live?.measurement?.model,
     live?.comparisonTarget,
   ])
     add(id, 'target');
@@ -39,8 +38,7 @@ export function glanceModels(
       (c) =>
         c.group === 'paid_alternative' ||
         c.group === 'comparison_target' ||
-        c.eligible ||
-        c.kind === 'explore',
+        c.eligible,
     )
     .sort(
       (a, b) =>

@@ -22,10 +22,40 @@ def model_set(raw):
     return sorted(set(values))
 
 
-def projection(rows, models, now, as_of):
+def group_rate(estimate):
+    """USD per hour from expected pay's "Macs like yours, paid" estimate (the class tier on the
+    shared paid file: Macs of this type, else chip, over expected_pay's look-back, x this Mac's
+    factor), or None for any other estimate. The same figure Pays now shows for the model."""
+    if not isinstance(estimate, dict) or estimate.get('tier') != 'class':
+        return None
+    basis = estimate.get('basis') or {}
+    usd = estimate.get('usdPerHour')
+    if basis.get('source') != 'shared' or not isinstance(usd, (int, float)) or not math.isfinite(usd):
+        return None
+    return max(0.0, float(usd)), basis.get('macs')
+
+
+def flat_points(rate, as_of, now):
+    points = [{'at': as_of, 'additional': 0}]
+    at = as_of
+    end = now + 86400
+    while at < end:
+        stop = min(end, (int(at // 900) + 1) * 900)
+        points.append({'at': stop, 'additional': points[-1]['additional'] + rate * (stop - at) / 3600})
+        at = stop
+    return points
+
+
+def projection(rows, models, now, as_of, group=None):
+    """`group`: expected pay's estimate for the one running model, used (group_rate) while this
+    Mac has under 30 warm minutes on it (Andrew, Oct 29 02:12Z: show Macs like yours rather than
+    Learning). Oct 29 backtest on 62 Macs' shared hours, pay over the next 3/6/10 h: the group's
+    newest 2 h figure missed by 44/36/34% of dollars, this Mac's own history 30/28/32%, the group
+    scaled by network load now 49/39/40%. So own history always wins once it exists."""
     seconds = sum(r['seconds'] for r in rows)
     result = {
         'status': 'learning',
+        'source': 'own',
         'models': models,
         'asOf': as_of,
         'hours': seconds / 3600,
@@ -35,6 +65,17 @@ def projection(rows, models, now, as_of):
         'detail': 'Learning this model combination. At least 30 minutes of settled, verified warm runtime is needed.',
     }
     if seconds < 1800:
+        found = group_rate(group) if len(models) == 1 else None
+        if found:
+            rate, macs = found
+            result.update(
+                status='ready',
+                source='group',
+                groupMacs=macs,
+                ratePerHour=rate,
+                points=flat_points(rate, as_of, now),
+                detail='This Mac has under 30 warm minutes on this model, so the rest of today uses what Macs like yours were really paid per warm hour lately (the Pays now figure, step 2 of 4). It switches to this Mac’s own pay after 30 warm minutes.',
+            )
         return result
 
     def weighted_rate(items):
@@ -79,7 +120,7 @@ def projection(rows, models, now, as_of):
         status='ready',
         ratePerHour=rate(now),
         points=points,
-        detail='Up to 30 days of this Mac’s settled inference earnings and verified warm runtime, including ready idle minutes. Recent days, recent pace, and matching weekday/weekend time slots receive more weight. Future base rewards are excluded.',
+        detail='Up to 30 days of this Mac’s settled inference earnings and verified warm runtime, including ready idle minutes. Recent days, recent pay per hour, and matching weekday/weekend time slots receive more weight. Future base rewards are excluded.',
     )
     return result
 
@@ -115,7 +156,9 @@ class ModelProjection:
             self.evidence_key = key
         return self.evidence_data
 
-    def estimate(self, account, raw, provider, monitor, earnings, now):
+    def estimate(self, account, raw, provider, monitor, earnings, now, group=None):
+        """`group`: (models) -> expected pay's estimate for a single model, or None; asked only
+        while own evidence is under 30 minutes."""
         models = model_set(raw)
         as_of = min(now, monitor.get('observedAt') or monitor.get('updatedAt') or 0)
         empty = {
@@ -152,4 +195,11 @@ class ModelProjection:
                 else []
             )
             self.cache_key, self.cache_at = key, now
-        return projection(self.cached or [], models, now, as_of)
+        rows = self.cached or []
+        found = None
+        if group and len(models) == 1 and sum(r['seconds'] for r in rows) < 1800:
+            try:
+                found = group(models)
+            except Exception:
+                found = None  # a group read must never stop the projection
+        return projection(rows, models, now, as_of, found)

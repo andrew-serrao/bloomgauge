@@ -3,7 +3,21 @@ import { useEffect, useState } from 'react';
 import { startChartPolling } from '@/lib/chart-polling';
 import { usePageVisible } from '@/lib/use-page-visibility';
 import { useScreenActive } from './app-navigation';
+import { useNetworkView } from './macs-like-yours';
+import {
+  badgeText,
+  networkEstimate,
+  startingCurveFor,
+  networkRateText,
+  NONE_LOADED,
+  sourceText,
+  type NetworkEstimate,
+} from '@/lib/network-estimate';
+import type { NetworkView } from '@/lib/macs-like-yours';
 import { Activity } from 'lucide-react';
+import { modelColor } from '@/lib/model-earnings';
+import { countingText } from '@/lib/glossary';
+import { tokensPerHourLabel } from '@/lib/hero-traffic';
 import {
   perToken,
   validUnitEarnings,
@@ -46,6 +60,8 @@ type ModelRecord = {
 type History = {
   at: number;
   models: ModelRecord[];
+  /** Starting curves by model (display only; lib/network-estimate startingCurveFor). */
+  startingCurves?: unknown;
   selectedModel: string | null;
   totals: {
     inferenceUSD: number;
@@ -151,7 +167,10 @@ function YieldReadout({
       <div>
         <dt>Earnings / {totalTokens ? 'total' : 'output'} token</dt>
         <dd>{yieldMoney(perToken(rate), 8)}</dd>
-        <small>{yieldMoney(rate, 3)} / 1M tokens</small>
+        <small>
+          {yieldMoney(rate, 3)} per 1M{' '}
+          {totalTokens ? 'tokens (in + out)' : 'output tokens'}
+        </small>
         <small>
           {num(count)} / {num(stats?.requests)} requests measured
         </small>
@@ -168,8 +187,35 @@ function YieldReadout({
   );
 }
 
-function DemandReadout({ row }: { row?: ModelRecord }) {
+/** A solo model with no warm work of this Mac's at today's demand: the strongest other figure,
+ * named (lib/network-estimate.ts), so no model that can run here reads "—" (Andrew, Oct 3).
+ * While the demand reading itself is missing, the card keeps saying it's waiting. */
+function readoutEstimate(
+  row: ModelRecord | undefined,
+  view: NetworkView | null,
+  curves: unknown,
+): NetworkEstimate | null {
   const d = row?.demandComparison;
+  if (!row || row.members.length !== 1 || !d?.current || d.usdPerHour != null)
+    return null;
+  // BloomGauge's starting curve for this Mac's class joins the chain (b52).
+  return networkEstimate(row.id, null, view, Date.now() / 1000, false, {
+    curve: startingCurveFor(curves, row.id),
+  });
+}
+
+function DemandReadout({
+  row,
+  view,
+  curves,
+}: {
+  row?: ModelRecord;
+  view: NetworkView | null;
+  /** The response's startingCurves (display only). */
+  curves?: unknown;
+}) {
+  const d = row?.demandComparison;
+  const e = readoutEstimate(row, view, curves);
   const scope =
     d?.scope === 'weekday_time'
       ? 'Same weekday · nearby time'
@@ -188,18 +234,41 @@ function DemandReadout({ row }: { row?: ModelRecord }) {
               : 'Not yet measured'}
         </small>
       </div>
-      <strong>
-        {money(d?.usdPerHour)}
-        <small> / warm hour</small>
-      </strong>
+      {e?.pay ? (
+        <>
+          <strong className="network-rate">
+            {networkRateText(e, money)}
+            <small> / hr</small>
+          </strong>
+          <p>
+            <b className="network-badge">{badgeText(e.pay)}</b>
+            from {sourceText(e.pay)}, not this Mac’s history
+          </p>
+        </>
+      ) : e?.noPay === 'none-loaded' ? (
+        <>
+          <strong>—</strong>
+          <p>{NONE_LOADED}.</p>
+        </>
+      ) : (
+        <strong>
+          {money(d?.usdPerHour)}
+          <small> / warm hour</small>
+        </strong>
+      )}
       <p>
+        {e?.pay ? 'This Mac: ' : ''}
         {num(d?.hours != null ? d.hours * 60 : null)} matched warm min ·{' '}
         {num(d?.days)} dates · {num(d?.paidJobs)} credits
       </p>
       {d?.hours ? (
         <p>
-          {num(d.requestsPerMinute, 1)} req / min · {num(d.tokensPerSecond, 1)}{' '}
-          output tok / s<br />
+          {num(d.requestsPerMinute, 1)} req / min ·{' '}
+          {d.tokensPerSecond == null || !Number.isFinite(d.tokensPerSecond)
+            ? '—'
+            : tokensPerHourLabel(d.tokensPerSecond * 3600)}{' '}
+          output tokens / hour
+          <br />
           {scope}
         </p>
       ) : null}
@@ -212,13 +281,13 @@ function DemandReadout({ row }: { row?: ModelRecord }) {
               ? d.forecastUsable
                 ? 'Observed comparison, not guaranteed future earnings.'
                 : 'Small or incomplete sample · not a reliable earnings forecast yet.'
-              : 'No warm work at this demand yet. Older quiet runs do not predict today’s earnings.'}
+              : 'No warm work at this load yet. Older quiet runs do not predict today’s earnings.'}
       </small>
       {d?.current && (
         <details>
           <summary>Demand match & coverage</summary>
           <p>
-            Now: {num(d.current.pressure, 2)} load / warm ·{' '}
+            Now: Load {num(d.current.pressure, 2)} ·{' '}
             {num(d.current.active, 1)} active · {num(d.current.warm, 1)} warm
             providers.
           </p>
@@ -325,6 +394,18 @@ export function ModelHistory({
       repeat: !paused,
     });
   }, [range, model, queryKey, paused, active, pageVisible, enabled]);
+  // Models with no figure at similar demand show an estimate from other sources (named).
+  const { data: network } = useNetworkView(
+    enabled &&
+      comparison === 'demand' &&
+      !!data?.models.some(
+        (r) =>
+          r.members.length === 1 &&
+          !!r.demandComparison?.current &&
+          r.demandComparison.usdPerHour == null,
+      ),
+    paused,
+  );
   const tokenKey =
     tokenBasis === 'total' ? 'usdPerMillionTokens' : 'usdPerMillionOutput';
   const yields = (row?: ModelRecord) =>
@@ -333,15 +414,6 @@ export function ModelHistory({
     comparison === 'demand'
       ? row.demandComparison?.usdPerHour
       : row.evidence.usdPerHour;
-  const series = lines[metric].map((s) =>
-    comparison === 'demand' && !['time', 'credits'].includes(metric)
-      ? {
-          ...s,
-          key: `matched${s.key[0].toUpperCase()}${s.key.slice(1)}`,
-          label: `${s.label} · similar demand`,
-        }
-      : s,
-  );
   const rows = [...(data?.models ?? [])].sort((a, b) =>
     sort === 'token' || sort === 'request'
       ? (yields(b)?.[sort === 'token' ? tokenKey : 'usdPerRequest'] ??
@@ -361,6 +433,22 @@ export function ModelHistory({
     (row) =>
       row.id === (model || data?.selectedModel || saved?.data.selectedModel),
   );
+  // The selected model's own colour, as on every other chart (JMe, Oct 4: Qwen 3.8 was green
+  // here, yellow on Earnings); a second line (earlier, unverified hours) stays neutral.
+  const own =
+    selected && selected.members.length === 1 ? modelColor(selected.id) : null;
+  const series = lines[metric].map((line, i) => {
+    const s = own
+      ? { ...line, color: i === 0 ? own : 'var(--c-8493a8)' }
+      : line;
+    return comparison === 'demand' && !['time', 'credits'].includes(metric)
+      ? {
+          ...s,
+          key: `matched${s.key[0].toUpperCase()}${s.key.slice(1)}`,
+          label: `${s.label} · similar demand`,
+        }
+      : s;
+  });
   const peakHours = Math.max(
     1,
     ...rows.map((row) => row.warmHours + row.earlierHours),
@@ -389,7 +477,7 @@ export function ModelHistory({
           <p>
             {error
               ? `${error}${data ? ' Showing the last loaded history for this selection.' : ''}`
-              : data?.tracking.detail ||
+              : (data?.tracking.detail && countingText(data.tracking.detail)) ||
                 'Saved history stays available without starting a test.'}
           </p>
           {data?.tracking.models.length ? (
@@ -413,7 +501,7 @@ export function ModelHistory({
           <strong>
             {num(data?.totals.warmHours, 2)} <small>h</small>
           </strong>
-          <small>Including ready idle time</small>
+          <small>Including Idle time</small>
         </div>
         <div>
           <span>Earlier observations</span>
@@ -491,10 +579,11 @@ export function ModelHistory({
         (error || (data && Date.now() / 1000 - data.at > 90))
           ? 'Saved demand comparison · refresh needed. '
           : ''}
-        Yields use settled credits from complete, covered warm minutes in this
+        Earnings per token and request use settled credits from complete,
+        covered warm minutes in this
         period. Token values divide the whole job’s earnings by its measured{' '}
         {tokenBasis === 'total' ? 'prompt + output' : 'output'} tokens; they are
-        observed yields, not token price quotes. Sample counts show how much
+        observed earnings, not Darkbloom’s Price. Sample counts show how much
         evidence supports each value.
       </p>
       {view === 'models' ? (
@@ -507,15 +596,21 @@ export function ModelHistory({
                   {date(row.first)}–{date(row.last)}
                 </span>
               </div>
-              {comparison === 'demand' && <DemandReadout row={row} />}
+              {comparison === 'demand' && (
+                <DemandReadout
+                  row={row}
+                  view={network}
+                  curves={data?.startingCurves}
+                />
+              )}
               <YieldReadout
                 stats={yields(row)}
                 totalTokens={tokenBasis === 'total'}
               />
               {row.members.length === 2 && (
                 <p className="footnote">
-                  Exact pair · combined request yield. Not included in either
-                  solo model’s yield.
+                  Exact pair · combined earnings per request. Not included in
+                  either solo model’s figures.
                 </p>
               )}
               <dl>
@@ -614,7 +709,11 @@ export function ModelHistory({
             />
           </div>
           {comparison === 'demand' && (
-            <DemandReadout row={data ? selected : undefined} />
+            <DemandReadout
+              row={data ? selected : undefined}
+              view={network}
+              curves={data?.startingCurves}
+            />
           )}
           <YieldReadout
             stats={data ? yields(selected) : undefined}
@@ -670,7 +769,7 @@ export function ModelHistory({
                     metric === 'output' ||
                     metric === 'tokens'
                   ? 'Each point divides matching credited earnings by matching requests or measured tokens in that bucket. No requests or missing token measurements stay blank. Only settled, covered warm work is included; signed adjustments are separate.'
-                  : 'Only complete verified warm minutes with covered earnings enter this rate, including ready idle time. Earnings settle for two minutes; missing evidence stays blank.'}
+                  : 'Only complete verified warm minutes with covered earnings enter this rate, including Idle time. Earnings settle for two minutes; missing evidence stays blank.'}
           </p>
         </div>
       )}
@@ -697,12 +796,12 @@ export function ModelHistory({
           devices are excluded here.
         </p>
         <p className="footnote">
-          Per-request yields use nonnegative inference credits, including
+          Earnings per request use nonnegative inference credits, including
           zero-dollar requests; negative adjustments remain in saved earnings
-          but are excluded from job averages. Token yields use only the earnings
+          but are excluded from job averages. Earnings per token use only the earnings
           of those same jobs with known token counts. Unknown counts are not
-          zero-filled. Solo yields exclude jobs served in a pair; each exact
-          pair has its own combined yield.
+          zero-filled. Solo figures exclude jobs served in a pair; each exact
+          pair has its own combined figures.
         </p>
         <p className="footnote">
           Automatic optimization uses qualifying passive and scheduled

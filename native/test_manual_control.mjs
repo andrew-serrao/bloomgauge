@@ -8,6 +8,8 @@ import {
   manualRequest,
   manualRequestObserved,
   readManualRequest,
+  serviceNotes,
+  PREWARM_SETUP_TEXT,
 } from '../lib/manual-control.ts';
 import {
   cachePermissionResult,
@@ -105,11 +107,28 @@ test('incomplete data, nonboolean availability, malformed queue and receipts fai
   ])
     assert.equal(validManualControl({ ...snapshot(), ...patch }), false);
 });
+test('downloaded and retired are optional booleans on each model row (B27)', () => {
+  const row = snapshot().models[0];
+  for (const extra of [
+    {},
+    { downloaded: true, retired: false },
+    { downloaded: false, retired: true },
+    { downloaded: null, retired: null },
+  ])
+    assert.ok(
+      validManualControl({ ...snapshot(), models: [{ ...row, ...extra }] }),
+    );
+  for (const extra of [{ downloaded: 'no' }, { retired: 1 }])
+    assert.equal(
+      validManualControl({ ...snapshot(), models: [{ ...row, ...extra }] }),
+      false,
+    );
+});
 test('Darkbloom not set up: readable without a version token, and its setup text is the blocker', () => {
   // native/provider_control.py snapshot() when the launch agent can't be read,
   // decorated by manual_selection.py.
   const detail =
-    'Set up and start Darkbloom once on this Mac, then refresh the model controls in Optimizer → Overview. Your existing configuration is kept.';
+    'Set up and start Darkbloom once on this Mac, then refresh the model controls in Control → Now. Your existing configuration is kept.';
   const s = {
     ...snapshot(),
     currentModel: null,
@@ -216,7 +235,8 @@ test('phone setup refusal uses an actionable model-specific reason', () => {
   const s = snapshot();
   s.remote = true;
   s.models[0].canStart = false;
-  s.models[0].startReason = 'Open BloomGauge on the Mac once to set up pre-warming.';
+  s.models[0].startReason =
+    'Open BloomGauge on the Mac once to set up pre-warming.';
   assert.equal(manualBlocker(s, 'qwen', 100), s.models[0].startReason);
 });
 
@@ -225,8 +245,9 @@ test('preparing the same running model and choosing Manual remain explicit usabl
   s.providerControl.status = 'running';
   s.currentModel = 'qwen';
   assert.equal(manualBlocker(s, 'qwen', 100), null);
+  // The running model is no blocker (the button reads "Already running", disabled).
   s.providerControl.endpointSetupRequired = false;
-  assert.equal(manualBlocker(s, 'qwen', 100), 'This model is already running.');
+  assert.equal(manualBlocker(s, 'qwen', 100), null);
   s.mode = 'demand';
   assert.equal(manualBlocker(s, 'qwen', 100), null);
 });
@@ -316,4 +337,71 @@ test('permission replies correlate with the active request and never represent s
   );
   assert.match(cachePermissionMessage('completed'), /Checking/);
   assert.match(cachePermissionMessage('cancelled'), /unchanged/);
+});
+
+// Oct 24 audit, L-1: the live fold said one thing three times.
+const SETUP_DETAIL =
+  'Open Control → Now on the Mac, choose a model and Confirm to set up pre-warming.';
+const notReady = (provider, over = {}) => {
+  const s = snapshot();
+  s.providerControl = {
+    ...s.providerControl,
+    status: 'running',
+    endpoint: 'setup',
+    endpointSetupRequired: true,
+    endpointDetail: SETUP_DETAIL,
+    ...provider,
+  };
+  return { ...s, controlError: SETUP_DETAIL, ...over };
+};
+test('the fold says "pre-warming needs setup" once, not three times', () => {
+  assert.deepEqual(serviceNotes(notReady({}), false), [PREWARM_SETUP_TEXT]);
+});
+test('from a phone the backend words stay: they name the Mac', () => {
+  assert.deepEqual(serviceNotes(notReady({}, { remote: true }), false), [
+    SETUP_DETAIL,
+  ]);
+});
+test('a different control error or a configuration issue is still shown', () => {
+  assert.deepEqual(
+    serviceNotes(
+      notReady(
+        { configurationIssue: 'Darkbloom needs an update.' },
+        { controlError: 'The provider did not answer.' },
+      ),
+      false,
+    ),
+    [
+      PREWARM_SETUP_TEXT,
+      'Darkbloom needs an update.',
+      'The provider did not answer.',
+    ],
+  );
+});
+test('not ready without a setup need shows the backend reason once', () => {
+  const s = notReady(
+    { endpointSetupRequired: false, endpointDetail: 'Pre-warming is paused.' },
+    { controlError: 'Pre-warming is paused.' },
+  );
+  assert.deepEqual(serviceNotes(s, false), ['Pre-warming is paused.']);
+  s.providerControl.endpointDetail = undefined;
+  s.controlError = null;
+  assert.deepEqual(serviceNotes(s, false), ['Pre-warming not ready yet']);
+});
+test('ready and stopped add no pre-warming line', () => {
+  const ready = notReady(
+    {
+      endpoint: 'ready',
+      endpointSetupRequired: false,
+      endpointDetail: undefined,
+    },
+    { controlError: null },
+  );
+  assert.deepEqual(serviceNotes(ready, false), []);
+  const stopped = notReady(
+    { endpointSetupRequired: false },
+    { controlError: null },
+  );
+  assert.deepEqual(serviceNotes(stopped, true), []);
+  assert.deepEqual(serviceNotes(null, false), []);
 });

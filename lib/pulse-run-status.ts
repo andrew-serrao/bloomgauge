@@ -15,14 +15,19 @@ export type MultiModelReporting = {
   /** Offered models no longer downloaded here (`darkbloom models remove`): Darkbloom
    * keeps offering them until it restarts. Empty when none or not yet known. */
   offeredNotDownloaded?: string[];
+  /** Darkbloom Autopilot (native/autopilot_view.py): an enrolled Mac offers every download. */
+  autopilot?: { enrolled: boolean; phase: string | null };
 };
+/** The switch readout's kind for the Pulse (1.61 G3): it answers "is a model ready?" in
+ * place of the busy flag and the warm-up status. A plain shape, so this file stays free of
+ * imports (native/test_pulse_run_status.mjs loads it as it is). */
+export type PulseReadout = { kind: string; detail?: string };
 export type PulseRunStatus = {
   label: string;
-  tone: 'trial' | 'normal' | 'notice';
+  tone: 'normal' | 'notice';
   detail: string;
   progress?: string;
   reason?: string;
-  alternative?: { model: string; eligible: boolean; reason: string };
 };
 const obj = (v: unknown): Record<string, unknown> =>
   v && typeof v === 'object' && !Array.isArray(v)
@@ -37,36 +42,54 @@ const sameModels = (a: unknown, b: string[]) =>
   new Set(a).size === a.length &&
   a.every((v) => typeof v === 'string' && b.includes(v));
 
-export function currentPaidAlternative(
-  value: unknown,
-  now: number,
-): PulseRunStatus['alternative'] {
-  const a = obj(value);
-  if (
-    !str(a.model) ||
-    typeof a.eligible !== 'boolean' ||
-    !str(a.reason) ||
-    !finite(a.at) ||
-    now - a.at > 45 ||
-    now - a.at < -5
-  )
-    return undefined;
-  return { model: str(a.model), eligible: a.eligible, reason: str(a.reason) };
+// The Pulse's reason line for an enrolled Mac (lib/autopilot.ts has the card's full words).
+const AUTOPILOT_LEFT =
+  ' BloomGauge’s Manager steps back while you’re enrolled. To pick a model yourself, turn off Autopilot first.';
+const AUTOPILOT_REASON: Record<string, string> = {
+  shadow:
+    'Darkbloom’s Autopilot trial watches only: Darkbloom offers every downloaded model and records what it would change; nothing moves yet.' +
+    AUTOPILOT_LEFT,
+  waiting:
+    'Enrolled in Darkbloom Autopilot; waiting for Darkbloom to start it.' +
+    AUTOPILOT_LEFT,
+  active:
+    'Darkbloom Autopilot manages which of your models are loaded.' +
+    AUTOPILOT_LEFT,
+  transitioning: 'Darkbloom Autopilot is changing models.' + AUTOPILOT_LEFT,
+  recovering:
+    'Darkbloom is finishing a model change it started.' + AUTOPILOT_LEFT,
+  paused: 'Autopilot is paused: models stay as they are.' + AUTOPILOT_LEFT,
+};
+
+const READOUT_RUN: Record<string, [string, string] | undefined> = {
+  switching: ['Switching model', 'A model switch is running.'],
+  restoring: ['Restoring model', 'Going back to the earlier model.'],
+  failed: ['Not ready', 'The model did not load.'],
+  notready: ['Not ready', 'No model is ready to earn yet.'],
+  checking: ['Checking', 'Waiting for fresh model readings.'],
+};
+function readoutRun(readout: PulseReadout): PulseRunStatus | null {
+  const words = READOUT_RUN[readout.kind];
+  return words
+    ? { label: words[0], tone: 'notice', detail: readout.detail || words[1] }
+    : null;
 }
 
-/** Describe the executed run, never an unexecuted opportunity or old trial. */
+/** Describe the executed run, never an unexecuted opportunity. Trial fields from builds
+ * before 58 (demandAuto.trial, spikeReview, paidAlternative) are ignored. */
 export function pulseRunStatus(
   value: unknown,
   session: RunSession | null | undefined,
   now: number,
   reporting?: unknown,
+  readout?: PulseReadout | null,
 ): PulseRunStatus {
   const d = obj(value);
   const unknown: PulseRunStatus = {
     label: 'Run status unavailable',
     tone: 'notice',
-    detail:
-      'Waiting for a fresh optimizer reading. Earnings collection continues independently.',
+    // One state word, no paragraph (TRIM-UI; beta 55 review).
+    detail: 'Waiting',
   };
   // Reporting remains usable without an optimizer plan, subscription or API
   // response. Its proof must belong to the exact fresh collection session.
@@ -86,18 +109,30 @@ export function pulseRunStatus(
     typeof report.counting === 'boolean' &&
     typeof report.detail === 'string'
   ) {
+    const autopilot = obj(report.autopilot);
+    const enrolled = autopilot.enrolled === true;
     return {
       label: `${session.models.length}-model monitoring${report.counting ? '' : ' paused'}`,
       tone: report.counting ? 'normal' : 'notice',
-      progress: 'Managed by Darkbloom',
+      progress: enrolled
+        ? autopilot.phase === 'shadow'
+          ? 'Darkbloom Autopilot trial'
+          : 'Darkbloom Autopilot'
+        : 'Managed by Darkbloom',
       detail: report.detail,
-      reason:
-        'Darkbloom manages this model set; BloomGauge reports on it and never changes it. The Manager runs one model, or a pair without Gemma. To use it, pick one model in Model controls, then turn the Manager on.',
+      // While enrolled, never suggest picking a model (0.9.16 would rewrite the enrolled set).
+      reason: enrolled
+        ? (AUTOPILOT_REASON[str(autopilot.phase)] ?? AUTOPILOT_REASON.waiting)
+        : 'Darkbloom manages this model set; BloomGauge reports on it and never changes it. The Manager runs one model, or a pair without Gemma. To use it, pick one model in Model controls, then turn the Manager on.',
     };
   }
+  // 1.61 G3: while a fresh readout says a model is switching, not ready or being checked,
+  // that is the label: the same words as the header light and the Control card.
+  const said = readout ? readoutRun(readout) : null;
+  if (said) return said;
   if (!finite(d.at) || now - d.at > 45 || now - d.at < -5) return unknown;
   const detail = str(d.detail);
-  if (d.busy === true || str(d.requestedModel)) {
+  if (!readout && (d.busy === true || str(d.requestedModel))) {
     const recovery = /recovery|restore/.test(str(d.requestedKind));
     return {
       label: recovery
@@ -122,131 +157,18 @@ export function pulseRunStatus(
     return {
       label: 'Updating run status',
       tone: 'notice',
-      detail: 'Matching the optimizer to this provider session.',
+      detail: 'Matching the Manager to this provider session.',
     };
   }
   const warm = obj(d.warmup);
-  if (warm.status && warm.status !== 'ready')
+  if (!readout && warm.status && warm.status !== 'ready')
     return {
       label: 'Model warming / not ready',
       tone: 'notice',
       detail: str(warm.detail) || detail,
     };
-  if (d.mode === 'week' || d.mode === 'combo')
-    return {
-      label: d.mode === 'combo' ? 'Model-pair test' : 'Scheduled model test',
-      tone: 'trial',
-      detail,
-      progress:
-        finite(d.nextSwitchAt) && d.nextSwitchAt > now
-          ? 'Scheduled rotation'
-          : 'Collecting comparison data',
-    };
-  const auto = obj(d.demandAuto),
-    trial = obj(auto.trial);
-  const matches =
-    d.mode === 'demand' &&
-    auto.enabled === true &&
-    trial.current === true &&
-    trial.model === d.currentModel;
-  if (matches) {
-    const run = (Array.isArray(auto.runs) ? auto.runs : [])
-      .map(obj)
-      .find((r) => r.id === trial.runId && r.model === trial.model);
-    const decision = obj(run?.decision),
-      review = obj(auto.spikeReview);
-    const resolution = obj(decision.trialResolution);
-    const alternative = currentPaidAlternative(auto.paidAlternative, now);
-    const entryReason = str(decision.reason)
-      ? `Why this trial started: ${str(decision.reason)}`
-      : undefined;
-    if (resolution.status === 'inconclusive')
-      return {
-        label: 'Trial ended',
-        tone: 'notice',
-        progress: 'Inconclusive',
-        detail:
-          str(resolution.reason) ||
-          'The comparison ended without enough evidence to establish an improvement. This model keeps serving while safe paid alternatives are checked.',
-        reason: entryReason,
-        alternative,
-      };
-    if (resolution.status === 'keep')
-      return {
-        label: 'Normal run',
-        tone: 'normal',
-        progress: 'Trial finished',
-        detail:
-          str(resolution.reason) ||
-          'The trial review is complete. Keeping this model while checking ordinary paid opportunities.',
-        reason: entryReason,
-        alternative,
-      };
-    const reviewing =
-      review.runId === trial.runId &&
-      ['measuring', 'settling', 'waiting', 'recovering', 'return'].includes(
-        str(review.status),
-      );
-    const measuring = trial.status === 'running',
-      settling = trial.status === 'settling';
-    if (measuring || settling || reviewing) {
-      const name =
-        decision.explorationTrigger === 'baseline_learning' ||
-        decision.learningTrial
-          ? 'Baseline trial'
-          : decision.explorationTrigger === 'demand_spike' ||
-              decision.spikeTrial
-            ? 'Demand-spike trial'
-            : 'Model trial';
-      const progress =
-        reviewing && review.status === 'waiting'
-          ? 'Review on hold'
-          : review.status === 'return'
-            ? 'Evaluating return'
-            : settling
-              ? 'Settling credits'
-              : measuring &&
-                  finite(trial.warmSeconds) &&
-                  finite(trial.trialMinutes)
-                ? `${(trial.warmSeconds / 60).toFixed(1)} / ${trial.trialMinutes} warm min`
-                : 'Comparing paid results';
-      return {
-        label: name,
-        tone: 'trial',
-        progress,
-        detail: reviewing
-          ? str(review.reason)
-          : settling
-            ? 'Measurement finished; waiting for confirmed credits to settle.'
-            : 'Measuring this Mac’s paid work. Only verified warm time counts toward the trial.',
-        reason: entryReason,
-        alternative,
-      };
-    }
-    if (
-      [
-        'productive',
-        'no_traffic',
-        'no_paid_work',
-        'insufficient_coverage',
-      ].includes(str(trial.status))
-    ) {
-      return {
-        label: 'Normal run',
-        tone: 'normal',
-        progress: 'Trial finished',
-        detail:
-          str(obj(decision.trialResolution).reason) ||
-          str(obj(decision.spikeResolution).reason) ||
-          'Trial measurement is complete. The optimizer is now evaluating ordinary opportunities.',
-        reason: entryReason,
-        alternative,
-      };
-    }
-  }
   if (d.mode === 'observe')
     return {
-      // Neutral for both strategies: legacy calls this Manual, the manager Off.
       label: 'Automatic control off',
       tone: 'notice',
       detail:

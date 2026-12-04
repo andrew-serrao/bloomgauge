@@ -37,7 +37,7 @@ const fixture = () => ({
   hasSavedPlan: true,
   firstPlan: false,
   selected: ['qwen', 'gemma', 'saved-missing'],
-  demandPolicy: { targetUsdPerHour: 0.12 },
+  demandPolicy: { minRunMinutes: 30 },
   models: [
     { id: 'qwen', name: 'Qwen', available: true, selected: true },
     { id: 'gemma', name: 'Gemma', available: true, selected: true },
@@ -303,7 +303,7 @@ for (const engine of options.engine
         await expect(manual()).toHaveAttribute('aria-pressed', 'true');
         failControls = false;
         await card
-          .getByRole('button', { name: 'Check again', exact: true })
+          .getByRole('button', { name: 'Refresh status', exact: true })
           .click();
         await expect(
           card.getByText('Manual selected. Serving is unchanged.'),
@@ -356,6 +356,10 @@ for (const engine of options.engine
             phase: 'blocked',
             detail: 'Warmup ended before readiness. Try turning on again.',
             canEnable: true,
+            // A failed On carries its record and says so (native/optimizer_control.py failedOn);
+            // the landing opens on nothing less.
+            intentId: control.operation?.id,
+            failedOn: true,
             blocker: { code: 'timeout', action: 'retry' },
           },
           operation: { ...control.operation, status: 'blocked' },
@@ -386,7 +390,7 @@ for (const engine of options.engine
         ).toBeVisible();
         mode = 'ok';
         await card
-          .getByRole('button', { name: 'Check again', exact: true })
+          .getByRole('button', { name: 'Refresh status', exact: true })
           .click();
         await expect(
           card.getByText(
@@ -461,7 +465,7 @@ for (const engine of options.engine
         badAnalytics = true;
         await page
           .getByRole('navigation', { name: 'Optimizer sections' })
-          .getByRole('button', { name: 'History', exact: true })
+          .getByRole('button', { name: 'Analysis', exact: true })
           .click();
         await page
           .getByRole('button', { name: 'Compare & select', exact: true })

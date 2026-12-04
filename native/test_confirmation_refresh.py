@@ -6,7 +6,8 @@ from optimizer import Optimizer
 import test_optimizer_live as live_fixture
 import test_demand_alerts as alerts
 import test_demand_controller as ctl
-from test_ordinary_discovery import setup, choose
+from demand_optimizer import policy, view as shown
+from test_fixtures_demand import NOW, candidate, summary
 from demand_confirmation import advance, pause, scope, view
 
 T = 10000
@@ -155,28 +156,23 @@ class CadenceTests(unittest.TestCase):
         self.assertEqual(self.scanner.current('foreign', 'device', alerts.NOW)['models'], [])
 
 
-class EconomicsTests(unittest.TestCase):
-    def test_memory_only_candidate_and_small_deficit(self):
-        rows, rates = setup(forecast=True)
-        b = rows[1]['loadBudget']
-        b['afterUnloadGB'] = b['requiredGB'] + 0.98
-        d = choose(rows, rates)
-        r = next(r for r in d['opportunities'] if r['model'] == 'better')
-        self.assertIsNone(d['target'])
-        self.assertTrue(r['confirmationEligible'])
+def better(budget):
+    """The display view's row for 'better' with this memory budget (demand_optimizer.held)."""
+    rows = [candidate('a'), {**candidate('better'), 'loadBudget': budget}]
+    d = shown(rows, 'a', {'a': summary(0.1), 'better': summary(0.5)}, [], [], policy(), NOW)
+    return next(r for r in d['opportunities'] if r['model'] == 'better')
+
+
+class MemoryReasonTests(unittest.TestCase):
+    def test_small_deficit_reads_in_megabytes(self):
+        r = better({'afterUnloadGB': 30.98, 'requiredGB': 30})
+        self.assertFalse(r['eligible'])
         self.assertIn('MB more memory', r['reason'])
         self.assertNotIn('0.0', r['reason'])
 
     def test_file_cache_the_switch_purge_frees_counts_toward_memory(self):
-        rows, rates = setup(forecast=True)
-        b = rows[1]['loadBudget']
-        b['afterUnloadGB'] = b['requiredGB'] - 1.9
-        reason = lambda: (
-            next(r for r in choose(rows, rates)['opportunities'] if r['model'] == 'better')[
-                'reason'
-            ]
-            or ''
-        )
+        b = {'afterUnloadGB': 28.1, 'requiredGB': 30}
+        reason = lambda: better(b)['reason'] or ''
         self.assertIn('2.9 GB more memory', reason())
         b['reclaimableGB'] = 1.0
         self.assertIn('1.9 GB more memory', reason())
@@ -189,59 +185,12 @@ class EconomicsTests(unittest.TestCase):
         b['cleanupCouldFreeGB'] = 2.0
         self.assertNotIn('Enable cache cleanup', reason())
 
-    def test_loss_hidden_behind_memory_cannot_qualify(self):
-        rows, rates = setup(forecast=True)
-        rows[1]['loadBudget']['afterUnloadGB'] = 1
-        rates['better']['lower'] = 0
-        self.assertFalse(
-            next(r for r in choose(rows, rates)['opportunities'] if r['model'] == 'better')[
-                'confirmationEligible'
-            ]
-        )
-
 
 class ControllerTests(unittest.TestCase):
     setUp = ctl.DemandControllerTests.setUp
     tearDown = ctl.DemandControllerTests.tearDown
     setup_demand = ctl.DemandControllerTests.setup_demand
     advance = ctl.DemandControllerTests.advance
-
-    def test_memory_jitter_retains_confirmation_without_dispatch(self):
-        self.setup_demand()
-        self.o.switch = Mock()
-        self.advance(0)
-        self.advance(60)
-        r = next(r for r in self.value['opportunities'] if r['model'] == self.value['target'])
-        self.value['target'] = None
-        r.update(confirmationEligible=True, reason='Needs 40 MB more memory.')
-        for dt in (120, 180, 240, 300):
-            r['signal']['observedAt'] = self.now + dt - 30
-            self.advance(dt)
-        self.assertEqual(self.o.state['demandProposal']['status'], 'ready')
-        self.o.switch.assert_not_called()
-        self.value.update(target=r['model'], kind='earnings')
-        r['reason'] = None
-        self.advance(360)
-        self.o.switch.assert_called_once()
-
-    def test_missing_pause_no_gap_credit_and_reversal_clears(self):
-        self.setup_demand()
-        self.o.switch = Mock()
-        self.advance(0)
-        self.advance(60)
-        r = next(r for r in self.value['opportunities'] if r['model'] == self.value['target'])
-        self.value['target'] = None
-        r.update(confirmationMissing=True, reason='Waiting for fresh demand.')
-        r['signal']['observedAt'] = self.source
-        self.advance(90, False)
-        self.assertEqual(self.o.state['demandProposal']['status'], 'paused')
-        self.value['target'] = r['model']
-        self.advance(120)
-        self.assertEqual(self.o.state['demandProposal']['seconds'], 60)
-        self.value['target'] = None
-        r['confirmationMissing'] = False
-        self.advance(150)
-        self.assertNotIn('demandProposal', self.o.state)
 
     def ready_queue(self):
         self.setup_demand()

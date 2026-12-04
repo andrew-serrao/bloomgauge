@@ -1,0 +1,1234 @@
+/* The tour (tour.tsx, tour-screens.tsx). The sheet and the welcome card use
+   the app's tokens (app/globals.css, app/theme-palette.css); the example screens are drawings
+   with their own `tx-` classes, so nothing here can touch a live card, and they follow the
+   light and dark themes because every colour is a token. No literal colours. Motion: the
+   example slides to the lit piece in 0.35 s and the dimming fades in 0.2 s; reduced motion
+   turns both off (the slide in tour.tsx, the fade below). */
+
+/* The sheet ---------------------------------------------------------------------------- */
+.tour-sheet[data-slot='dialog-content'] {
+  display: flex;
+  flex-direction: column;
+  width: min(1000px, calc(100vw - 24px));
+  max-width: none;
+  max-height: calc(100dvh - 24px);
+  /* While the window has room nothing here scrolls but the words: the example shrinks to fit
+     (.tx-view), and Back and Next stay where they are. A window too small even for that
+     scrolls as a whole. */
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 20px;
+  gap: 16px;
+  border: 1px solid var(--border);
+  background: var(--popover);
+  color: var(--popover-foreground);
+}
+.tour-sheet [data-slot='dialog-title'] {
+  font-size: 17px;
+}
+.tour-sheet button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.tour-head {
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.tour-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 32px;
+  /* clear of the close button */
+  padding-right: 40px;
+}
+.tour-chapters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.tour-chapters button {
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+.tour-chapters button[aria-pressed='true'] {
+  border-color: var(--primary);
+  background: var(--card);
+  color: var(--foreground);
+}
+.tour-chapters button small {
+  display: block;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.tour-body {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(0, 390px) minmax(0, 1fr);
+  gap: 24px;
+  align-items: stretch;
+  min-height: 0;
+}
+.tour-picture {
+  align-self: start;
+  min-width: 0;
+}
+.tour-example-note {
+  margin: 8px 0 0;
+  font-size: 12px;
+  text-align: center;
+  color: var(--muted-foreground);
+}
+
+/* What the step says. The card is as tall as the example beside it (its words sit in an
+   absolutely placed pane, so they never change the sheet's size from one step to the next);
+   the words scroll inside it, and the dots and buttons sit at its foot. */
+.tour-coach {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.tour-coach-pane {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+}
+.tour-coach-body {
+  display: grid;
+  flex: 1 1 0;
+  align-content: start;
+  gap: 12px;
+  min-height: 0;
+  /* room for the focus ring of "How it works" inside the scrolling area */
+  margin: -4px;
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.tour-coach-foot {
+  display: grid;
+  flex: none;
+  gap: 12px;
+}
+.tour-coach h3 {
+  margin: 0;
+  font-size: 22px;
+  line-height: 1.25;
+  text-wrap: balance;
+}
+.tour-coach p,
+.tour-coach ol {
+  margin: 0;
+  max-width: 62ch;
+}
+.tour-coach ol {
+  padding-left: 20px;
+  display: grid;
+  gap: 4px;
+  /* The app's reset removes list markers; the habits are numbered. */
+  list-style: decimal;
+}
+.tour-kick {
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+.tour-use b {
+  color: var(--foreground);
+}
+.tour-newmac {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--muted-foreground);
+}
+.tour-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px dashed var(--muted-foreground);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+}
+.tour-coach details {
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 14px;
+  color: var(--muted-foreground);
+}
+.tour-coach summary {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  color: var(--primary);
+  cursor: pointer;
+}
+.tour-coach details p {
+  padding-top: 4px;
+}
+.tour-dots {
+  display: flex;
+  flex-wrap: wrap;
+}
+.tour-dots button {
+  width: 24px;
+  height: 28px;
+  padding: 12px 2px;
+  border: 0;
+  background: var(--border);
+  background-clip: content-box;
+  cursor: pointer;
+}
+.tour-dots button[aria-current='true'] {
+  background: var(--primary);
+  background-clip: content-box;
+}
+.tour-nav {
+  display: flex;
+  gap: 8px;
+}
+.tour-nav button {
+  flex: 1;
+  min-height: 44px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  color: inherit;
+  font-size: 14px;
+  line-height: 1.25;
+  cursor: pointer;
+}
+.tour-nav button.primary {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--c-07130c);
+  font-weight: 600;
+}
+.tour-nav button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+/* A small window (the Mac's minimum is 700 px wide): a slimmer picture beside the words. */
+@media (max-width: 860px) {
+  .tour-body {
+    grid-template-columns: minmax(0, 330px) minmax(0, 1fr);
+    gap: 20px;
+  }
+}
+/* A phone: the sheet fills the screen; the example on top, the words under it. */
+@media (max-width: 699px) {
+  .tour-sheet[data-slot='dialog-content'] {
+    height: calc(100dvh - 24px);
+    padding: 16px;
+    gap: 12px;
+  }
+  .tour-head {
+    gap: 8px;
+  }
+  /* Three chapters sit side by side on a 390 px phone; a narrower one scrolls the row, and so
+     would a fourth chapter. */
+  .tour-chapters {
+    flex-wrap: nowrap;
+    gap: 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .tour-chapters::-webkit-scrollbar {
+    display: none;
+  }
+  .tour-chapters button {
+    flex: none;
+    min-height: 40px;
+    padding: 8px 12px;
+  }
+  .tour-body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .tour-picture {
+    flex: none;
+  }
+  .tour-example-note {
+    margin-top: 8px;
+  }
+  .tour-coach {
+    flex: 1 1 0;
+  }
+  .tour-coach-pane {
+    gap: 12px;
+    padding: 16px 16px 12px;
+  }
+  .tour-coach-foot {
+    gap: 8px;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+}
+
+/* The welcome card on Overview ----------------------------------------------------------- */
+.tour-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin: 0 0 16px;
+  padding: 12px 20px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+}
+.tour-card > svg {
+  flex: none;
+  color: var(--primary);
+}
+.tour-card-copy {
+  flex: 1 1 280px;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.tour-card-eyebrow {
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+.tour-card-copy strong {
+  font-size: 14px;
+}
+.tour-card-copy p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--muted-foreground);
+}
+.tour-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.tour-card-actions button {
+  min-height: 40px;
+  padding: 8px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+.tour-card-actions button.primary {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--c-07130c);
+  font-weight: 600;
+}
+.tour-card button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+@media (max-width: 680px) {
+  .tour-card {
+    padding: 12px 12px;
+  }
+}
+
+/* "Tour this screen" on Overview */
+.device-scope-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 16px;
+}
+
+/* The example screens -------------------------------------------------------------------- */
+.tx-phone {
+  --tx-bg: var(--background);
+  --tx-panel: var(--card);
+  --tx-panel-2: var(--muted);
+  --tx-line: var(--border);
+  --tx-fg: var(--foreground);
+  --tx-muted: var(--muted-foreground);
+  --tx-accent: var(--primary);
+  --tx-accent-ink: var(--c-07130c);
+  --tx-warn: var(--c-f3c57e);
+  /* The zones in the app's own tokens (app/instrument.css), as the real gauge and calendar. */
+  --tx-quiet: var(--c-93a0b4);
+  --tx-fair: var(--c-275c43);
+  --tx-good: var(--c-309c6e);
+  --tx-great: var(--c-5fdda3);
+  --tx-blue: var(--c-87b9ff);
+  --tx-purple: var(--c-a995ff);
+  --tx-amber: var(--c-f3c57e);
+  --tx-frame: color-mix(in srgb, var(--background) 55%, black);
+  width: 100%;
+  max-width: 390px;
+  padding: 12px;
+  border: 1px solid var(--tx-line);
+  border-radius: 10px;
+  background: var(--tx-frame);
+  color: var(--tx-fg);
+  font-size: 14px;
+  line-height: 1.4;
+  /* A picture: nothing in it can be pressed or selected. */
+  pointer-events: none;
+  user-select: none;
+}
+.tx-phone * {
+  box-sizing: border-box;
+}
+.tx-view {
+  position: relative;
+  /* as tall as the window allows, up to 500 px */
+  height: clamp(190px, calc(100dvh - 225px), 500px);
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--tx-bg);
+}
+@media (max-width: 860px) {
+  .tx-view {
+    height: clamp(190px, calc(100dvh - 225px), 440px);
+  }
+}
+@media (max-width: 699px) {
+  .tx-view {
+    height: clamp(190px, 30dvh, 300px);
+  }
+}
+.tx-inner {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+  will-change: transform;
+}
+.tx-view[data-focus='on'] [data-t] {
+  opacity: 0.3;
+  transition: opacity 0.2s;
+}
+.tx-view[data-focus='on'] [data-t].on {
+  opacity: 1;
+  outline: 2px solid var(--tx-accent);
+  outline-offset: 3px;
+  border-radius: 10px;
+}
+.tx-view.cards .tx-card {
+  outline: 2px solid var(--tx-accent);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tx-view[data-focus='on'] [data-t] {
+    transition: none;
+  }
+}
+
+/* Parts */
+.tx-phone p {
+  margin: 0;
+}
+.tx-sm {
+  font-size: 12px;
+  color: var(--tx-muted);
+}
+.tx-card {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--tx-line);
+  border-radius: 10px;
+  background: var(--tx-panel);
+}
+.tx-eyebrow {
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--tx-muted);
+}
+.tx-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.tx-between {
+  justify-content: space-between;
+}
+.tx-wrap {
+  flex-wrap: wrap;
+}
+.tx-today {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 22px;
+}
+.tx-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--tx-line);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--tx-muted);
+}
+.tx-chip.quiet {
+  border-color: var(--tx-quiet);
+}
+.tx-chip.fair {
+  border-color: var(--tx-fair);
+  color: var(--tx-fg);
+}
+.tx-chip.good {
+  border-color: var(--tx-good);
+  background: var(--tx-good);
+  color: var(--c-0a1f15);
+}
+.tx-chip.great {
+  border-color: var(--tx-great);
+  background: var(--tx-great);
+  color: var(--tx-accent-ink);
+}
+.tx-chip.borrowed {
+  border-color: var(--tx-blue);
+  color: var(--tx-blue);
+}
+.tx-chip.own {
+  border-color: var(--tx-accent);
+  color: var(--tx-accent);
+}
+.tx-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 12px 16px;
+  border: 1px solid var(--tx-line);
+  border-radius: 10px;
+  background: var(--tx-panel);
+  font-size: 14px;
+  line-height: 1.25;
+  text-align: center;
+}
+.tx-btn.primary {
+  border-color: var(--tx-accent);
+  background: var(--tx-accent);
+  color: var(--tx-accent-ink);
+  font-weight: 600;
+}
+.tx-btn.s {
+  min-height: 40px;
+  padding: 8px 4px;
+  font-size: 12px;
+}
+
+/* Now: the ¢/h gauge, alone and centred since 1.62 (the tokens gauge left the home) */
+.tx-dials {
+  display: grid;
+  justify-items: center;
+}
+.tx-dialbox {
+  width: min(100%, 180px);
+  min-width: 0;
+  padding: 2px;
+  text-align: center;
+}
+.tx-dial-svg {
+  display: block;
+  width: 100%;
+  max-width: 150px;
+  height: auto;
+  margin: 0 auto;
+}
+/* The Now gauge: this Mac's zones as one arc (home.css .home-gauge-band), a dot at the rate. */
+.tx-d-band {
+  fill: none;
+  stroke: var(--tx-panel-2);
+  stroke-width: 9;
+}
+.tx-d-band[data-zone='fair'] {
+  stroke: var(--tx-fair);
+}
+.tx-d-band[data-zone='good'] {
+  stroke: var(--tx-good);
+}
+.tx-d-band[data-zone='great'] {
+  stroke: var(--tx-great);
+}
+.tx-d-mark {
+  fill: var(--tx-fg);
+  stroke: var(--tx-panel);
+  stroke-width: 2.5;
+}
+.tx-big {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 22px;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.tx-wordrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 28px;
+  text-align: center;
+}
+.tx-loadrow {
+  font-size: 12px;
+  text-align: center;
+  color: var(--tx-muted);
+}
+.tx-graph-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.tx-g-axis {
+  stroke: var(--tx-line);
+  stroke-width: 1;
+}
+.tx-g-tok {
+  stroke: var(--tx-blue);
+  stroke-width: 1.6;
+}
+.tx-g-pay {
+  stroke: var(--tx-accent);
+  stroke-width: 1.8;
+}
+.tx-g-model {
+  stroke-width: 1.6;
+}
+.tx-bar.b0 {
+  fill: var(--tx-blue);
+}
+.tx-bar.b1 {
+  fill: var(--tx-purple);
+}
+.tx-bar.b2 {
+  fill: var(--tx-amber);
+}
+.tx-bar.all {
+  fill: var(--tx-muted);
+}
+.tx-g-model.blue {
+  stroke: var(--tx-blue);
+}
+.tx-g-model.purple {
+  stroke: var(--tx-purple);
+}
+.tx-g-model.amber {
+  stroke: var(--tx-amber);
+}
+.tx-g-lab {
+  fill: var(--tx-muted);
+  font-size: 11px;
+}
+.tx-stack {
+  display: grid;
+  gap: 8px;
+}
+.tx-tiles2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.tx-tile {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  min-width: 0;
+  padding: 8px 8px;
+  border: 1px solid var(--tx-line);
+  border-radius: 10px;
+  background: var(--tx-panel-2);
+}
+.tx-tile .lab {
+  font-size: 11px;
+  color: var(--tx-muted);
+}
+.tx-tile .val {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.tx-tile .val.small {
+  font-family: inherit;
+  font-size: 14px;
+}
+.tx-tile .subl {
+  min-height: 18px;
+  font-size: 11px;
+  color: var(--tx-muted);
+}
+
+/* What pays now and Analysis */
+.tx-swatch {
+  flex: none;
+  width: 16px;
+  height: 4px;
+  border-radius: 2px;
+}
+.tx-swatch.blue {
+  background: var(--tx-blue);
+}
+.tx-swatch.purple {
+  background: var(--tx-purple);
+}
+.tx-swatch.amber {
+  background: var(--tx-amber);
+}
+.tx-pay {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--tx-muted);
+}
+.tx-zsub {
+  font-size: 11px;
+  color: var(--tx-muted);
+}
+.tx-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  font-size: 11px;
+  color: var(--tx-muted);
+}
+.tx-sw {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 4px;
+  border: 1px solid var(--tx-line);
+  border-radius: 3px;
+  vertical-align: -1px;
+}
+.tx-sw.quiet {
+  background: var(--tx-panel-2);
+}
+.tx-sw.fair {
+  background: var(--tx-fair);
+}
+.tx-sw.good {
+  background: var(--tx-good);
+}
+.tx-sw.great {
+  background: var(--tx-great);
+}
+.tx-sw.best {
+  background: color-mix(in srgb, var(--tx-good) 40%, transparent);
+}
+
+/* The calendar (the real tier colours, app/globals.css .daily-cell) */
+.tx-cal7 {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+}
+.tx-cal7 .h {
+  font-size: 11px;
+  text-align: center;
+  color: var(--tx-muted);
+}
+.tx-cell {
+  position: relative;
+  display: grid;
+  align-content: space-between;
+  min-width: 0;
+  min-height: 40px;
+  padding: 4px 4px;
+  border: 1px solid var(--c-364344);
+  border-radius: 6px;
+  background: var(--c-1b2428);
+  color: var(--c-a6b6bb);
+}
+.tx-cell .n {
+  font-size: 11px;
+  white-space: nowrap;
+}
+.tx-cell .u {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+}
+/* Day tiers in the zone words (redesign pass 2): Quiet and Fair neutral, Good a green edge,
+   Great (the old great and outstanding) a green fill. */
+.tx-cell.z-fair {
+  border-color: var(--zone-fair);
+  background: var(--surface-2);
+  color: var(--text-1);
+}
+.tx-cell.z-good {
+  border-color: var(--zone-good);
+  background: var(--accent-bg);
+  color: var(--text-1);
+}
+.tx-cell.z-great {
+  border-color: var(--zone-great);
+  background: var(--zone-great);
+  color: var(--surface-1);
+}
+.tx-cell.today::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--tx-accent);
+}
+.tx-cell.blank {
+  visibility: hidden;
+}
+
+/* The mode card on Control › Now */
+.tx-ctl {
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+}
+.tx-ctl.hot {
+  border-color: var(--tx-accent);
+}
+.tx-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 12px 16px;
+}
+.tx-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--tx-accent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--tx-accent) 22%, transparent);
+}
+.tx-who {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.tx-who strong {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.tx-who span {
+  font-size: 12px;
+  color: var(--tx-muted);
+}
+.tx-chg {
+  flex: none;
+  font-size: 14px;
+  color: var(--tx-accent);
+}
+.tx-body {
+  display: grid;
+  gap: 12px;
+  padding: 12px 16px 16px;
+  border-top: 1px solid var(--tx-line);
+}
+.tx-lbl {
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--tx-muted);
+}
+.tx-seg,
+.tx-seg2,
+.tx-seg3 {
+  display: grid;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--tx-panel-2);
+}
+.tx-seg {
+  grid-template-columns: repeat(3, 1fr);
+}
+.tx-seg2 {
+  grid-template-columns: 1fr 1fr;
+}
+.tx-seg3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.tx-seg .segb,
+.tx-seg2 .segb,
+.tx-seg3 .segb {
+  padding: 8px 2px;
+  border-radius: 10px;
+  font-size: 14px;
+  text-align: center;
+  color: var(--tx-muted);
+}
+.tx-seg2 .segb {
+  padding: 8px 2px;
+  font-size: 12px;
+}
+.tx-seg3 .segb {
+  font-size: 12px;
+}
+.tx-seg .segb small {
+  display: block;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--tx-muted);
+}
+.tx-seg [data-on='true'],
+.tx-seg2 [data-on='true'],
+.tx-seg3 [data-on='true'] {
+  background: var(--tx-panel);
+  box-shadow: 0 0 0 1px var(--tx-accent) inset;
+  font-weight: 600;
+  color: var(--tx-fg);
+}
+.tx-list {
+  display: grid;
+  overflow: hidden;
+  border: 1px solid var(--tx-line);
+  border-radius: 10px;
+}
+.tx-list .opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 12px 12px;
+  border-bottom: 1px solid var(--tx-line);
+  font-size: 14px;
+}
+.tx-list .opt:last-child {
+  border-bottom: 0;
+}
+.tx-list .opt .nm {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tx-list .opt .tick {
+  flex: none;
+  width: 16px;
+  font-weight: 600;
+  color: var(--tx-accent);
+}
+.tx-list .opt[data-on='true'] {
+  background: var(--tx-panel-2);
+}
+.tx-confirm {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--tx-line);
+  border-radius: 10px;
+  background: var(--tx-panel-2);
+  font-size: 14px;
+}
+.tx-two {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.tx-mac3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.tx-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--tx-accent);
+}
+.tx-sepl {
+  padding: 2px 4px;
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--tx-muted);
+}
+.tx-lrow {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+  text-align: center;
+}
+.tx-lrow .l {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--tx-muted);
+}
+.tx-lrow .led {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--tx-line);
+}
+.tx-lrow .led.ok {
+  background: var(--tx-accent);
+}
+.tx-lrow .led.work {
+  background: var(--tx-purple);
+}
+/* Your Macs: one row a Mac */
+.tx-macrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 0;
+  border-top: 1px solid var(--tx-line);
+}
+.tx-mrow {
+  display: grid;
+  gap: 1px;
+  padding: 8px 0;
+  border-top: 1px solid var(--tx-line);
+  font-size: 14px;
+}
+.tx-mrow:first-of-type {
+  border-top: 0;
+}
+
+/* Demand and Analysis */
+.tx-frow {
+  display: grid;
+  gap: 4px;
+  padding: 8px 0;
+  border-top: 1px solid var(--tx-line);
+}
+.tx-frow:first-of-type {
+  padding-top: 2px;
+  border-top: 0;
+}
+.tx-fbar {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--tx-line);
+}
+.tx-fbar i {
+  display: block;
+  height: 100%;
+  background: var(--tx-accent);
+}
+.tx-tbl {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.tx-tbl th,
+.tx-tbl td {
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--tx-line);
+  text-align: left;
+  vertical-align: top;
+}
+.tx-tbl th {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--tx-muted);
+}
+.tx-tbl td.num {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.tx-tbl td.best {
+  background: color-mix(in srgb, var(--tx-good) 40%, transparent);
+}
+.tx-tbl td.rough {
+  color: var(--tx-muted);
+}
+.tx-views {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--tx-panel-2);
+}
+.tx-views span {
+  padding: 8px 8px;
+  border-radius: 10px;
+  font-size: 11px;
+  color: var(--tx-muted);
+}
+.tx-views span[data-on='true'] {
+  background: var(--tx-panel);
+  box-shadow: 0 0 0 1px var(--tx-accent) inset;
+  font-weight: 600;
+  color: var(--tx-fg);
+}
+
+/* Make it pay */
+.tx-flow {
+  display: grid;
+}
+.tx-fstep {
+  display: grid;
+  grid-template-columns: 26px 1fr;
+  gap: 12px;
+  padding: 8px 0;
+}
+.tx-fstep .no {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 2px solid var(--tx-accent);
+  border-radius: 50%;
+  font-size: 12px;
+  font-weight: 600;
+}
+.tx-fstep strong {
+  display: block;
+  font-size: 14px;
+}
+
+/* The setup step (TourSetupStep in tour.tsx, shown inside first-launch's .setup-card): the
+   chapters as a short list. The words, the buttons and the footnote are setup's own classes.
+   Tokens only, the same ones the chooser's buttons use. */
+.tour-setup-eyebrow {
+  text-transform: uppercase;
+}
+.setup-card .tour-setup-chapters {
+  display: grid;
+  /* One row in a Mac window (700 px and up), however many chapters play; two across at the setup
+     shell's phone width, with an odd last tile taking the whole row. */
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 12px;
+  margin: 24px 0 16px;
+  padding: 0;
+  list-style: none;
+}
+@media (max-width: 600px) {
+  .setup-card .tour-setup-chapters {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .setup-card .tour-setup-chapters li:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+}
+.tour-setup-chapters li {
+  display: grid;
+  /* The step count sits at the foot of every tile, whether the name takes one line or two. */
+  grid-template-rows: 1fr auto;
+  gap: 4px;
+  padding: 16px 16px;
+  border: 1px solid var(--c-314038);
+  border-radius: 10px;
+  background: var(--c-ffffff04);
+}
+.tour-setup-chapters strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--c-e8efeb);
+}
+.tour-setup-chapters span {
+  font-size: 14px;
+  color: var(--c-a2b3ac);
+}
+.setup-card p.tour-setup-time {
+  margin: 0;
+}
+.tour-setup-skip {
+  padding: 12px 20px;
+  border: 1px solid var(--c-314038);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--c-e8efeb);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.tour-setup-skip:hover {
+  border-color: var(--c-496456);
+  background: var(--c-1a2e25);
+}
+
+/* The Simple/Full choice in the setup step (ViewChoice in tour.tsx): two radio rows, tokens only. */
+.setup-card .tour-setup-view {
+  display: grid;
+  gap: 12px;
+  margin: 0 0 16px;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.tour-setup-view legend {
+  padding: 0;
+  margin-bottom: 12px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--c-e8efeb);
+}
+.tour-setup-view label {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 12px 16px;
+  border: 1px solid var(--c-314038);
+  border-radius: 10px;
+  background: var(--c-ffffff04);
+  cursor: pointer;
+}
+.tour-setup-view label:has(input:checked) {
+  border-color: var(--c-496456);
+  background: var(--c-1a2e25);
+}
+.tour-setup-view input {
+  margin-top: 4px;
+  accent-color: var(--c-8cf0bb);
+}
+.tour-setup-view label > span {
+  display: grid;
+  gap: 2px;
+}
+.tour-setup-view strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--c-e8efeb);
+}
+.tour-setup-view label span span {
+  font-size: 14px;
+  color: var(--c-a2b3ac);
+}
+.setup-card .tour-setup-view p {
+  margin: 0;
+  font-size: 14px;
+  color: var(--c-a2b3ac);
+}

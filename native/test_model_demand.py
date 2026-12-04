@@ -53,6 +53,26 @@ class ModelDemandTests(unittest.TestCase):
         self.assertEqual(a['coveragePercent'], 100)
         self.assertEqual(a['chart'][0]['share'], 100 * 6 / 9)
 
+    def test_load_now_is_the_median_of_the_newest_five_minutes_the_switch_rules_read(self):
+        """The 1.63 consistency audit: the card's "now" came from 4-minute buckets that start at
+        the request, so it moved with the request and could differ from the Manager by a third.
+        nowPressure is capacity_feed.now_pressure, the number switch_rules arms on."""
+        import capacity_feed
+
+        self.period(AT, AT + 900, active=2)  # 1.0 per warm Mac
+        self.period(AT + 900, AT + 1200, active=6)  # 3.0 for the last five minutes
+        now = AT + 1190
+        for start in (AT, AT + 30, AT + 60):  # the request's start moves; load now does not
+            a = model_demand(self.h, start, now, now)['models'][0]
+            self.assertEqual(a['nowPressure'], 3.0)
+        manager = capacity_feed.now_pressure(self.h, ['a'], now)['a']
+        self.assertEqual(manager, 3.0)
+        # Too few readings in the window, or a stale newest one: no reading, not a guess.
+        self.assertIsNone(capacity_feed.now_pressure(self.h, ['a'], AT + 1200 + 500)['a'])
+        self.assertIsNone(capacity_feed.now_pressure(self.h, ['nobody'], now)['nobody'])
+        # A window that ends in the past has no load now.
+        self.assertIsNone(model_demand(self.h, AT, AT + 600, AT + 1190)['models'][0]['nowPressure'])
+
     def test_outages_and_missing_models_are_not_zero_demand(self):
         self.period(AT, AT + 1200, model='b')
         self.period(AT + 600, AT + 1200, model='a', active=20)

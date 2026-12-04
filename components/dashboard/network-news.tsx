@@ -1,6 +1,5 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { Button } from '@/components/ui/button';
 import { startChartPolling } from '@/lib/chart-polling';
 import { usePageVisible } from '@/lib/use-page-visibility';
 import {
@@ -10,7 +9,11 @@ import {
   validNetworkNews,
   type NetworkNews as News,
 } from '@/lib/network-news';
-import { useAppNavigation, useScreenActive } from './app-navigation';
+import { useScreenActive } from './app-navigation';
+import { InfoTip } from './info-tip';
+import { SourceTag } from './source-tag';
+import { FoldRow, StdRows } from './std-rows';
+import { useExpectedPay } from './use-expected-pay';
 
 const day = (at: number, now: number) => {
   const date = new Date(at * 1000);
@@ -35,21 +38,12 @@ async function load(signal: AbortSignal): Promise<News> {
   return value;
 }
 
-/** Models joining or leaving Darkbloom and big warm-capacity swings (last 30 days). */
-export function NetworkNews({
-  offeredNotInCatalog,
-  names,
-}: {
-  offeredNotInCatalog?: readonly string[];
-  names?: Record<string, string>;
-}) {
+/** Watches /api/network/news while the screen shows. */
+function useNews() {
   const active = useScreenActive();
   const visible = usePageVisible();
-  const { mobile } = useAppNavigation();
   const [news, setNews] = useState<News | null>(null);
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [open, setOpen] = useState<boolean | null>(null);
   useEffect(() => {
     if (!active || !visible) return;
     return startChartPolling<News>({
@@ -62,6 +56,107 @@ export function NetworkNews({
       onError: (e) => setError(e.message),
     });
   }, [active, visible]);
+  return { news, setNews, error, setError };
+}
+
+/** Models joining or leaving Darkbloom and big swings in how many Macs serve one (last 30
+ * days). Pass 2 (redesign spec §4 Analysis › Network): a one-line info card that opens to the
+ * list; the phone notice is a Notifications row in More › Settings (NetworkNewsMute). */
+export function NetworkNews({
+  offeredNotInCatalog,
+  names,
+}: {
+  offeredNotInCatalog?: readonly string[];
+  names?: Record<string, string>;
+}) {
+  const { news, error } = useNews();
+  const [open, setOpen] = useState<boolean | null>(null);
+  const now = news?.at ?? Date.now() / 1000;
+  const newModels = [
+    ...new Set(news?.items.filter((i) => i.kind === 'new').map((i) => i.model) ?? []),
+  ];
+  const expected = useExpectedPay(newModels);
+  const lines = newsLines(news, { offeredNotInCatalog, names, expected });
+  // A dropped model this Mac still offers opens the card by itself.
+  const flagged = lines.some((l) => l.flag);
+  return (
+    <section className="panel fold-card network-news" aria-label="Network news">
+      <StdRows>
+        <FoldRow
+          id="network-news"
+          label={
+            <>
+              Network news
+              <InfoTip label="About network news" className="align-start">
+                From public network data: a new model counts once 3 or more Macs
+                serve it for 10 minutes, a swing once the Macs serving a model
+                halve or double. ¢/h is an estimate for Macs like yours. “Needs
+                machines” is Darkbloom’s own label for a model this Mac offers,
+                shown once it has held in 6 of the last 12 hours: a pointer, not
+                a promise of pay.
+              </InfoTip>
+            </>
+          }
+          line={newsSummary(news, lines, now)}
+          open={open ?? flagged}
+          onToggle={setOpen}
+        >
+          {error && (
+            <p className="notice" role="status">
+              {news ? 'Network news is not live. ' : ''}
+              {error}
+            </p>
+          )}
+          {lines.length ? (
+            <ol className="manager-evidence-rows network-news-rows">
+              {lines.map((line) => (
+                <li
+                  key={line.key}
+                  className={line.flag ? 'flagged' : undefined}
+                >
+                  <div className="manager-evidence-model">
+                    <strong>{line.title}</strong>
+                  </div>
+                  <div className="manager-evidence-rate">
+                    <small>{day(line.at, now)}</small>
+                  </div>
+                  <small className="manager-evidence-why">
+                    {line.facts.join(' · ')}
+                    {line.source && (
+                      <>
+                        {' '}
+                        <SourceTag source={line.source} title={line.title} />
+                      </>
+                    )}
+                  </small>
+                  {line.flag && (
+                    <p className="network-news-flag">{line.flag.text}</p>
+                  )}
+                </li>
+              ))}
+            </ol>
+          ) : (
+            news && (
+              <p className="footnote">
+                {news.watchingSince != null
+                  ? `No changes since ${day(news.watchingSince, now)}.`
+                  : 'Starting to watch the network.'}
+              </p>
+            )
+          )}
+        </FoldRow>
+      </StdRows>
+    </section>
+  );
+}
+
+/** Under Notifications' "New models on the network" row (More › Settings): the phone notice's
+ * state and Mute for a week. Its on/off is that row's Phone switch (native/notify_settings.py
+ * keeps the two in step), so its old Turn on / Turn off button is gone: one way to do each
+ * thing. */
+export function NetworkNewsMute() {
+  const { news, setNews, error, setError } = useNews();
+  const [busy, setBusy] = useState(false);
   async function save(body: object) {
     setBusy(true);
     try {
@@ -91,98 +186,27 @@ export function NetworkNews({
       setBusy(false);
     }
   }
-  const now = news?.at ?? Date.now() / 1000;
-  const lines = newsLines(news, { offeredNotInCatalog, names });
-  const flagged = lines.some((l) => l.flag);
   const push = news?.push;
-  const muted = !!push?.mutedUntil && push.mutedUntil > now;
+  if (!news || !push?.enabled) return null;
+  const now = news.at;
+  const muted = !!push.mutedUntil && push.mutedUntil > now;
   return (
-    <details
-      className="quiet-disclosure manager-evidence network-news"
-      open={open ?? (flagged || !mobile)}
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-    >
-      <summary>
-        <span>Network news</span>
-        <small>{newsSummary(news, lines, now)}</small>
-      </summary>
+    <small className="manager-evidence-why network-news-mute">
+      {pushText(push, now).replace(/\.$/, '')} ·{' '}
+      <button
+        type="button"
+        className="text-link"
+        disabled={busy}
+        onClick={() => void save({ action: muted ? 'unmute' : 'mute' })}
+      >
+        {muted ? 'Unmute' : 'Mute for a week'}
+      </button>
       {error && (
-        <p className="notice" role="status">
-          {news ? 'Network news is not live. ' : ''}
+        <span className="range-error" role="alert">
+          {' '}
           {error}
-        </p>
+        </span>
       )}
-      {lines.length ? (
-        <ol className="manager-evidence-rows network-news-rows">
-          {lines.map((line) => (
-            <li key={line.key} className={line.flag ? 'flagged' : undefined}>
-              <div className="manager-evidence-model">
-                <strong>{line.title}</strong>
-              </div>
-              <div className="manager-evidence-rate">
-                <small>{day(line.at, now)}</small>
-              </div>
-              <small className="manager-evidence-why">
-                {line.facts.join(' · ')}
-              </small>
-              {line.flag && (
-                <p className="network-news-flag">
-                  {line.flag.text} <code>{line.flag.command}</code>
-                </p>
-              )}
-            </li>
-          ))}
-        </ol>
-      ) : (
-        news && (
-          <p className="footnote">
-            No models have joined or left the network
-            {news.watchingSince != null
-              ? ` since ${day(news.watchingSince, now)}`
-              : ''}
-            , and warm capacity hasn’t swung sharply.
-          </p>
-        )
-      )}
-      <p className="footnote">
-        From the public network data BloomGauge already reads. A new model
-        counts once 3 or more Macs serve it for 10 minutes; a model leaves after
-        10 minutes off Darkbloom’s list; a swing is warm Macs halving or
-        doubling for 15 minutes against the 3 hours before. $/h is an estimate
-        for Macs like yours, not a promise.
-      </p>
-      {push && (
-        <div className="network-news-push">
-          <p className="small muted">
-            <strong>Phone notice for new models · </strong>
-            {pushText(push, now)}
-            {push.enabled &&
-              ' Uses the phone notifications set up under Notifications.'}
-          </p>
-          <div className="optimizer-quick-actions">
-            <Button
-              type="button"
-              variant="outline"
-              disabled={busy || !push.available}
-              onClick={() =>
-                void save({ action: 'push', enabled: !push.enabled })
-              }
-            >
-              {push.enabled ? 'Turn off' : 'Turn on'}
-            </Button>
-            {push.enabled && (
-              <Button
-                type="button"
-                variant="outline"
-                disabled={busy}
-                onClick={() => void save({ action: muted ? 'unmute' : 'mute' })}
-              >
-                {muted ? 'Unmute' : 'Mute for a week'}
-              </Button>
-            )}
-          </div>
-        </div>
-      )}
-    </details>
+    </small>
   );
 }

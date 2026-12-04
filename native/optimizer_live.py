@@ -15,7 +15,7 @@ from demand_confirmation import (
     scope as confirmation_scope,
     view as confirmation_view,
 )
-from model_combinations import members, selection_key, selection_label
+from model_combinations import selection_key, selection_label
 from model_readiness import session_key
 from optimizer_store import device_id
 from optimizer_control import PLAN_FIELDS, digest
@@ -117,16 +117,17 @@ def candidate(model, value, target):
     estimate, signal = value.get('estimate') or {}, value.get('signal') or {}
     net = number(value.get('netGainUsd'))
     eligible = value.get('eligible') is True
-    kind = value.get('kind') if value.get('kind') in ('earnings', 'explore') else None
+    # A row with a paid comparison (demand_optimizer.view: both models' paid history).
+    kind = 'earnings' if net is not None else None
     group = (
         'comparison_target'
         if model == target
         else 'unknown'
         if net is None
         else 'paid_alternative'
-        if eligible and kind == 'earnings'
+        if eligible
         else 'held'
-        if not eligible and value
+        if value
         else 'unknown'
     )
     return {
@@ -143,24 +144,6 @@ def candidate(model, value, target):
         'upperUsdPerWarmHour': number(estimate.get('upper')),
         'netGainUsd': net,
         'load': nonnegative(signal.get('load')),
-    }
-
-
-def measurement(value, current):
-    if (
-        not isinstance(value, dict)
-        or value.get('current') is not True
-        or value.get('model') != current
-    ):
-        return None
-    seconds, minutes = nonnegative(value.get('warmSeconds')), nonnegative(value.get('trialMinutes'))
-    if value.get('status') not in ('running', 'settling') or seconds is None or not minutes:
-        return None
-    return {
-        'model': current,
-        'status': value['status'],
-        'warmSeconds': seconds,
-        'trialMinutes': minutes,
     }
 
 
@@ -234,15 +217,7 @@ class OptimizerLive:
             for model in models
             if model != current
         ]
-        for row in rows:
-            # A later return branch can override the original row selection.
-            row['selectionReason'] = (
-                (text(decision.get('explorationTrigger'), 120) or row['selectionReason'])
-                if row['model'] == target
-                else None
-            )
-        # The authoritative target may differ from both row order and net rank
-        # after a return, learning or fallback branch. Never select a new winner.
+        # The Manager's target may differ from net rank. Never select a new winner here.
         rows.sort(
             key=lambda r: (
                 {'comparison_target': 0, 'paid_alternative': 1, 'held': 2, 'unknown': 3}[
@@ -254,12 +229,7 @@ class OptimizerLive:
         rows = rows[:MAX_ROWS]
         sources = {}
         for model, value in opportunities.items():
-            stamp = (
-                (value.get('sustained') or {}).get('sourceAt')
-                if value.get('kind') == 'explore'
-                else (value.get('signal') or {}).get('observedAt')
-            )
-            sources[model] = nonnegative(stamp)
+            sources[model] = nonnegative((value.get('signal') or {}).get('observedAt'))
         current_source = nonnegative(
             (opportunities.get(current, {}).get('signal') or {}).get('observedAt')
         )
@@ -276,7 +246,6 @@ class OptimizerLive:
             'planningMinutes': nonnegative(decision.get('planningMinutes')),
             'earliestEligibleAt': nonnegative((decision.get('limits') or {}).get('nextRunAt')),
             'confirmationRequiredSeconds': rules['confirmationMinutes'] * 60,
-            'measurement': measurement(decision.get('trial'), current),
             'candidates': rows,
         }
         with self.optimizer.lock:
@@ -293,7 +262,7 @@ class OptimizerLive:
         state, live, raw = o.state, o.live or {}, o.raw
         mode = text(state.get('mode'), 32) or 'observe'
         current = selection_key(raw.get('advertised_models'))
-        reason = text(o.detail) or 'Waiting for optimizer observations.'
+        reason = text(o.detail) or 'Waiting for Manager observations.'
         scope = binding(state, live, raw)
         cache = self.cached
         if (
@@ -364,7 +333,7 @@ class OptimizerLive:
                     row.update(
                         group='unknown',
                         eligible=False,
-                        firstBlocker='Waiting for fresh demand readings for this model.',
+                        firstBlocker='Waiting for fresh load readings for this model.',
                         meanUsdPerWarmHour=None,
                         lowerUsdPerWarmHour=None,
                         upperUsdPerWarmHour=None,
@@ -458,21 +427,6 @@ class OptimizerLive:
             )
         elif result['proposalTarget']:
             result['phase'] = 'waiting' if 'minimum run' in reason.lower() else 'confirming'
-        elif fresh and cache['measurement'] and o.status == 'optimizing' and mode == 'demand':
-            warm = getattr(o, 'warmup', {})
-            if (
-                warm.get('status') == 'ready'
-                and warm.get('session') == session_key(raw)
-                and warm.get('model') == current
-                and all(m in (raw.get('warm_models') or []) for m in members(current))
-            ):
-                result['phase'] = 'measuring'
-                result['measurement'] = copy.deepcopy(cache['measurement'])
-            else:
-                result.update(
-                    phase='waiting',
-                    reason='Waiting for verified warm readiness before measuring this trial.',
-                )
         elif mode == 'demand' and not fresh:
             result.update(
                 phase='waiting', reason='Waiting for a fresh background comparison. ' + reason

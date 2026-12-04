@@ -11,7 +11,8 @@
     "dev:local": "vite --config vite.local.config.ts",
     "build:local": "vite build --config vite.local.config.ts",
     "check": "tsc --noEmit",
-    "test": "node --test native/test_*.mjs lib/*.test.mjs && /usr/bin/python3 -m unittest discover -s native -p \"test_*.py\""
+    "test": "node --import ./tools/ts-resolve.mjs --test native/test_*.mjs lib/*.test.mjs && /usr/bin/python3 -m unittest discover -s native -p \"test_*.py\"",
+    "gate": "/usr/bin/python3 native/keeps_earning_gate.py"
   },
   "dependencies": {
     "@base-ui/react": "1.7.0",

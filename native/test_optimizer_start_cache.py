@@ -125,9 +125,77 @@ class OnCacheTests(unittest.TestCase):
         self.assert_stopped()
 
     def test_purge_denied_leaves_actionable_failure_and_no_start(self):
+        # The permission is gone, so the purge and the listing taken after it both refuse.
         self.purge_result.returncode = 1
+        self.on_purge = lambda: setattr(self.permission_result, 'returncode', 1)
         self.assertIn('Enable cache cleanup', self.execute()['detail'])
         self.assert_stopped(1)
+        self.assertEqual(self.o.state['cacheRecovery']['code'], 'cache-permission')
+
+    def test_purge_refused_with_permission_on_is_a_command_failure_not_a_permission_one(self):
+        # Listed ready but the purge still fails: no "Enable cache cleanup" advice, as the
+        # permission is on, and the record keeps the limits (next test), so it cannot loop.
+        self.purge_result.returncode = 1
+        detail = self.execute()['detail']
+        self.assertIn('although the permission is on', detail)
+        self.assertNotIn('Enable cache cleanup', detail)
+        self.assert_stopped(1)
+        self.assertEqual(self.o.state['cacheRecovery']['code'], 'cache-command')
+
+    def test_earlier_command_failure_keeps_the_ten_minute_limit(self):
+        self.o.state['cacheRecovery'] = {
+            'requestId': 'earlier',
+            'kind': 'automatic-stopped-start',
+            'at': time.time(),
+            'status': 'failed',
+            'code': 'cache-command',
+            'detail': 'Cache cleanup could not finish although the permission is on.',
+        }
+        self.assertIn('ten minutes after the previous cleanup', self.execute()['detail'])
+        self.assert_stopped()
+
+    def test_earlier_permission_failure_is_not_a_cooldown_once_the_permission_is_on(self):
+        # That attempt never ran the purge (Oct 24: "On" under a cleanup blocker).
+        self.o.state['cacheRecovery'] = {
+            'requestId': 'earlier',
+            'kind': 'automatic-stopped-start',
+            'at': time.time(),
+            'status': 'failed',
+            'code': 'cache-permission',
+            'detail': 'Cache cleanup needs authorization on this Mac.',
+        }
+        self.assertEqual(self.execute()['status'], 'completed')
+        self.assertEqual((self.purge_count, self.start_count), (1, 1))
+
+    def test_earlier_permission_failure_still_holds_while_the_permission_is_off(self):
+        self.permission_result.returncode = 1
+        self.o.state['cacheRecovery'] = {
+            'requestId': 'earlier',
+            'kind': 'automatic-stopped-start',
+            'at': time.time(),
+            'status': 'failed',
+            'code': 'cache-permission',
+            'detail': 'Cache cleanup needs authorization on this Mac.',
+        }
+        self.assertIn('approval', self.execute()['detail'])
+        self.assert_stopped()
+
+    def test_a_not_needed_record_does_not_hold_the_next_start(self):
+        # P-5 (Oct 24): a check that found nothing to clean blocked the next On for ten minutes.
+        self.o.state['cacheRecovery'] = {
+            'requestId': 'earlier',
+            'kind': 'automatic-stopped-start',
+            'at': time.time(),
+            'status': 'not-needed',
+            'detail': 'Memory was already enough.',
+        }
+        self.assertEqual(self.execute()['status'], 'completed')
+        self.assertEqual((self.purge_count, self.start_count), (1, 1))
+
+    def test_a_refusal_for_want_of_the_permission_says_where_to_enable_it(self):
+        # P-6 (Oct 24): the refusal named no place to turn the permission on.
+        self.permission_result.returncode = 1
+        self.assertIn('Model & service details', self.execute()['detail'])
 
     def test_shared_cooldown_from_running_or_manual_cleanup(self):
         self.o.state['cacheRecovery'] = {'kind': 'manual-stopped-start', 'at': time.time()}
@@ -187,7 +255,7 @@ class OnCacheTests(unittest.TestCase):
         self.assert_stopped(1)
 
     def test_plan_change_during_cleanup_prevents_start(self):
-        self.on_purge = lambda: self.o.state.update(blockHours=3)
+        self.on_purge = lambda: self.o.state.update(models=['a', 'b', 'c'])
         self.execute()
         self.assertEqual(self.start_count, 0)
         self.assertEqual(self.o.state['mode'], 'observe')

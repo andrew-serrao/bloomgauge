@@ -1,0 +1,9 @@
+{
+ "note": "A hardware class in copy. Pinned from lib/guardian-why.ts cellName, lib/network-health.ts cellLabel, lib/optimizer-manager.ts cellLabel, lib/macs-like-yours.ts classLabel and native manager.cell_text, guardian_fit.cell_name, autopilot_advice._cell_name. Not similar_class.cell_name / lib/similar-class.ts cellName: those name a stand-in class in 'Estimated from ... Macs' and give the chip alone for 'all'.",
+ "cases": [
+  ["M5 Pro|48", "M5 Pro 48 GB"],
+  ["M4 Max|64", "M4 Max 64 GB"],
+  ["M3 Pro|36", "M3 Pro 36 GB"],
+  ["M5 Pro|all", "M5 Pro, any memory"]
+ ]
+}

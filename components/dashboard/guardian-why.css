@@ -1,0 +1,514 @@
+/* Guardian G8 (private): "Why not earning?", its Overview line and the Reliability card
+   (components/dashboard/guardian-why.tsx). Colours are the shared theme tokens only
+   (lib/guardian-why.test.mjs checks they exist in app/theme-palette.css). */
+
+/* Overview: the line under the summary while Darkbloom says this Mac isn't earning. */
+.guardian-callout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  margin: 0 0 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--c-655031);
+  border-left: 3px solid var(--c-f3c57e);
+  border-radius: 10px;
+  background: var(--c-121a22);
+  line-height: 1.45;
+}
+.guardian-callout > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.guardian-callout strong {
+  color: var(--c-f3c57e);
+  font-size: 14px;
+  font-weight: 600;
+}
+.guardian-callout small {
+  color: var(--c-c8d4dc);
+  font-size: 14px;
+}
+.guardian-callout[data-tone='bad'],
+.guardian-callout[data-tone='neutral'] {
+  border-color: var(--c-293643);
+}
+.guardian-callout[data-tone='bad'] {
+  border-left-color: var(--c-ff8d88);
+}
+.guardian-callout[data-tone='bad'] strong {
+  color: var(--c-ff8d88);
+}
+.guardian-callout[data-tone='neutral'] {
+  border-left-color: var(--c-94a6b7);
+}
+.guardian-callout[data-tone='neutral'] strong {
+  color: var(--c-dfe8ee);
+}
+.guardian-callout button,
+.guardian-action button,
+.test-my-mac button,
+button.test-my-mac {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--c-3a4856);
+  border-radius: 6px;
+  color: var(--c-dfe8ee);
+  font-size: 14px;
+  font-weight: 600;
+}
+.guardian-callout button:hover,
+.guardian-action button:hover,
+.test-my-mac button:hover,
+button.test-my-mac:hover {
+  border-color: var(--c-6ab292);
+}
+.guardian-action button:disabled,
+.test-my-mac button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+/* Test my Mac (beta 55, components/dashboard/nudge-key.tsx TestMyMac): the button and its
+   result line, under the action box or on its own. With no key saved it is a bare button
+   ("Set up Test my Mac…"), drawn as the same outline button (pass 3: it read as a run-on line). */
+div.test-my-mac {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 12px;
+}
+button.test-my-mac {
+  margin-top: 12px;
+  background: transparent;
+  cursor: pointer;
+}
+/* "Your move" in a quiet spell with no fix (pass 3, lib yourMove): one line, then Test my Mac. */
+.guardian-move {
+  margin-top: 12px;
+}
+.guardian-move p {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.guardian-move b {
+  color: var(--text-1);
+  font-weight: 600;
+}
+.guardian-move > .test-my-mac {
+  margin-top: 8px;
+}
+/* Before Darkbloom is set up: the home's "See the setup steps" under the verdict. */
+.guardian-verdict > .text-link {
+  justify-self: start;
+  min-height: var(--target);
+  padding: 0;
+  color: var(--text-1);
+}
+.test-my-mac > output {
+  color: var(--c-c8d4dc);
+  font-size: 14px;
+  line-height: 1.45;
+}
+.guardian-action-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* The earning check. Lines stay readable on a wide window. */
+.guardian-why > :not(.panel-heading) {
+  max-width: 880px;
+}
+.guardian-why .panel-heading,
+.guardian-card .panel-heading {
+  margin-bottom: 16px;
+}
+/* Why the view isn't live (paused, BloomGauge on the Mac out of reach), and as of when. */
+.guardian-feed {
+  display: block; /* an <output> (a live region), shown as the paragraph it was */
+  margin: 0 0 12px;
+  padding: 12px 16px;
+  border: 1px solid var(--c-293643);
+  border-left: 3px solid var(--c-94a6b7);
+  border-radius: 10px;
+  background: var(--c-121a22);
+  color: var(--c-c8d4dc);
+  font-size: 14px;
+  line-height: 1.45;
+}
+.guardian-feed[data-state='unreachable'] {
+  border-color: var(--c-655031);
+  border-left-color: var(--c-f3c57e);
+}
+.guardian-as-of {
+  margin: 0 0 8px;
+  color: var(--c-94a6b7);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.guardian-verdict {
+  display: grid;
+  gap: 4px;
+  padding: 12px 16px;
+  border: 1px solid var(--c-293643);
+  border-left: 3px solid var(--c-94a6b7);
+  border-radius: 10px;
+  background: var(--c-121a22);
+  line-height: 1.5;
+}
+.guardian-verdict strong {
+  color: var(--c-dfe8ee);
+  font-size: 17px;
+  font-weight: 600;
+}
+.guardian-verdict p {
+  margin: 0;
+  color: var(--c-c8d4dc);
+  font-size: 14px;
+}
+.guardian-verdict[data-tone='good'] {
+  border-color: var(--c-2f6b52);
+  border-left-color: var(--c-82efb5);
+}
+.guardian-verdict[data-tone='good'] strong {
+  color: var(--c-82efb5);
+}
+.guardian-verdict[data-tone='warn'] {
+  border-color: var(--c-655031);
+  border-left-color: var(--c-f3c57e);
+}
+.guardian-verdict[data-tone='warn'] strong {
+  color: var(--c-f3c57e);
+}
+.guardian-verdict[data-tone='bad'] {
+  border-left-color: var(--c-ff8d88);
+}
+.guardian-verdict[data-tone='bad'] strong {
+  color: var(--c-ff8d88);
+}
+.guardian-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  margin-top: 12px;
+  padding: 12px 16px;
+  border: 1px solid var(--c-2f6b52);
+  border-left: 3px solid var(--c-82efb5);
+  border-radius: 10px;
+  background: var(--c-121a22);
+  line-height: 1.45;
+}
+.guardian-action > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.guardian-action strong {
+  color: var(--c-82efb5);
+  font-size: 14px;
+  font-weight: 600;
+}
+.guardian-action span {
+  color: var(--c-c8d4dc);
+  font-size: 14px;
+}
+.guardian-chain {
+  display: grid;
+  margin: 16px 0 0; /* the intro line above it went (58 copy cut) */
+  padding: 0;
+  list-style: none;
+}
+.guardian-link {
+  position: relative;
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  column-gap: 12px;
+  padding: 12px 0;
+  line-height: 1.45;
+}
+/* The chain itself: a line from each link's icon to the next. */
+.guardian-link::before {
+  content: '';
+  position: absolute;
+  left: 10px;
+  top: 34px;
+  bottom: -8px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--c-293643);
+}
+.guardian-link:last-child::before {
+  display: none;
+}
+.guardian-link-icon {
+  margin-top: 1px;
+  color: var(--c-94a6b7);
+}
+.guardian-link[data-state='ok'] .guardian-link-icon {
+  color: var(--c-82efb5);
+}
+.guardian-link[data-state='warn'] .guardian-link-icon {
+  color: var(--c-f3c57e);
+}
+.guardian-link[data-state='broken'] .guardian-link-icon {
+  color: var(--c-ff8d88);
+}
+.guardian-link p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.guardian-link-head strong {
+  color: var(--c-dfe8ee);
+  font-size: 14px;
+  font-weight: 600;
+}
+.guardian-link-value {
+  color: var(--c-c8d4dc);
+  font-size: 14px;
+}
+.guardian-link[data-state='broken'] .guardian-link-value {
+  color: var(--c-ff8d88);
+}
+.guardian-link[data-state='warn'] .guardian-link-value {
+  color: var(--c-f3c57e);
+}
+.guardian-link[data-state='unknown'] .guardian-link-value,
+.guardian-link[data-state='paused'] .guardian-link-value {
+  color: var(--c-94a6b7);
+}
+/* A step not reached yet before setup (pass 3): neutral, an empty circle and "Not yet". */
+.guardian-link[data-state='todo'] .guardian-link-icon {
+  color: var(--text-3);
+}
+.guardian-link[data-state='todo'] .guardian-link-value {
+  color: var(--text-2);
+}
+.guardian-link-note,
+.guardian-link-did {
+  margin-top: 4px !important;
+  color: var(--c-94a6b7);
+  font-size: 14px;
+}
+/* A release-guard warning (G9) on the link it threatens. */
+.guardian-warning {
+  display: grid;
+  gap: 2px;
+  margin-top: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--c-655031);
+  border-left: 3px solid var(--c-f3c57e);
+  border-radius: 6px;
+  background: var(--c-121a22);
+  color: var(--c-c8d4dc);
+  font-size: 14px;
+}
+.guardian-warning strong {
+  color: var(--c-f3c57e);
+  font-weight: 600;
+}
+.guardian-warning[data-level='problem'] {
+  border-color: var(--c-293643);
+  border-left-color: var(--c-ff8d88);
+}
+.guardian-warning[data-level='problem'] strong {
+  color: var(--c-ff8d88);
+}
+.guardian-warning[data-level='info'] {
+  border-color: var(--c-293643);
+  border-left-color: var(--c-94a6b7);
+}
+.guardian-warning[data-level='info'] strong {
+  color: var(--c-dfe8ee);
+}
+.guardian-warning b,
+.guardian-link-did b,
+.guardian-now b {
+  color: var(--c-c8d4dc);
+  font-weight: 600;
+}
+.guardian-now {
+  margin: 12px 0 0;
+  color: var(--c-c8d4dc);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.guardian-muted {
+  display: block; /* also an <output> (the footer's live region) */
+  margin: 12px 0 0;
+  color: var(--c-94a6b7);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.guardian-recent {
+  margin-top: 16px;
+  padding: 8px 16px;
+  border: 1px solid var(--c-293643);
+  border-radius: 10px;
+  color: var(--c-c8d4dc);
+  font-size: 14px;
+  line-height: 1.45;
+}
+.guardian-recent summary {
+  cursor: pointer;
+  min-height: 32px;
+  align-content: center;
+  color: var(--c-dfe8ee);
+  font-weight: 600;
+}
+.guardian-recent ul {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 8px;
+  padding: 0;
+  list-style: none;
+}
+.guardian-recent li {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  gap: 12px;
+}
+.guardian-recent time {
+  color: var(--c-94a6b7);
+  font-variant-numeric: tabular-nums;
+}
+.guardian-recent li[data-refused] span {
+  color: var(--c-f3c57e);
+}
+
+/* The Reliability card (pass 2): its stats are the kit's (std-rows.css .std-stats), and the
+   screen's one gap rule (app/globals.css) spaces it from the card above. */
+.guardian-stats-two {
+  margin-top: var(--space-4);
+}
+/* A problem still going on needs attention: amber. */
+.guardian-stats [data-ongoing] dd {
+  color: var(--c-f3c57e);
+}
+.guardian-peers {
+  margin-top: 16px;
+}
+/* The week's not-ready time, one line (pass 3: it was a bar of the causes' mix). */
+.guardian-dark-line {
+  margin: 16px 0 0;
+  color: var(--text-2);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.guardian-peers > p {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 12px;
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+.guardian-peers strong {
+  color: var(--c-dfe8ee);
+  font-weight: 600;
+}
+.guardian-peers > p span {
+  color: var(--c-94a6b7);
+  font-size: 12px;
+}
+.guardian-bars {
+  display: grid;
+  gap: 8px;
+}
+.guardian-bar {
+  display: grid;
+  grid-template-columns: 116px minmax(0, 1fr) 48px;
+  align-items: center;
+  gap: 12px;
+  color: var(--c-c8d4dc);
+  font-size: 14px;
+}
+.guardian-bar > div {
+  height: 8px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--c-1a222b);
+}
+.guardian-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 6px;
+}
+.guardian-bar[data-tone='self'] i {
+  background: var(--c-82efb5);
+}
+.guardian-bar[data-tone='peers'] i {
+  background: var(--c-87b9ff);
+}
+.guardian-bar strong {
+  color: var(--c-dfe8ee);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+/* The cards "Your move" opens on Optimizer → Overview (guardian-keep-earning.tsx,
+   guardian-keep-loaded.tsx), scrolled into view below the header. On phones the scrolling
+   frame's own padding keeps them clear of it. */
+@media (min-width: 681px) {
+  #guardian-keep-earning,
+  #guardian-keep-loaded {
+    scroll-margin-top: 90px;
+  }
+}
+
+@media (max-width: 680px) {
+  .guardian-callout,
+  .guardian-action {
+    flex-wrap: wrap;
+    padding: 12px 12px;
+  }
+  .guardian-callout strong,
+  .guardian-action strong {
+    font-size: 14px;
+  }
+  .guardian-callout button,
+  .guardian-action button,
+  .test-my-mac button,
+  button.test-my-mac {
+    min-height: 44px;
+  }
+  .guardian-action button,
+  .guardian-action-buttons {
+    width: 100%;
+    justify-content: center;
+  }
+  .guardian-action-buttons button {
+    flex: 1;
+  }
+  .guardian-verdict {
+    padding: 12px 12px;
+  }
+  .guardian-bar {
+    grid-template-columns: 100px minmax(0, 1fr) 44px;
+    gap: 8px;
+  }
+  .guardian-recent li {
+    grid-template-columns: 84px minmax(0, 1fr);
+    gap: 8px;
+  }
+  .guardian-recent summary {
+    min-height: 44px;
+  }
+}
+/* N5: the heading's link goes under the title instead of squeezing it. */
+@media (max-width: 480px) {
+  .guardian-card .panel-heading {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  .guardian-card .panel-heading > div {
+    flex: 1 1 100%;
+  }
+}

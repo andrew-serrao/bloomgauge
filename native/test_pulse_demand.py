@@ -23,6 +23,7 @@ class FakeNetwork:
 
 class PulseDemandTests(unittest.TestCase):
     def setUp(self):
+        self.threads_before = set(threading.enumerate())
         self.old_tz = os.environ.get('TZ')
         os.environ['TZ'] = 'America/New_York'
         time.tzset()
@@ -34,10 +35,10 @@ class PulseDemandTests(unittest.TestCase):
         self.store = OptimizerStore(self.h)
         # A Wednesday, 14:30 local.
         self.now = int(datetime.fromisoformat('2026-09-23T14:30:00-04:00').timestamp())
-        # Usual for this time of day: 4 requests on 8 warm providers (pressure
-        # 0.5) on the three previous Wednesdays, 13:30-15:30. One busy
-        # Wednesday, busy mornings and a busy weekend raise the mean, not the median.
-        for days, pressure_load in ((7, 4), (14, 4), (21, 4), (28, 40)):
+        # Usual for this hour (14:00-14:59 of the last 7 days): 4 requests on 8 warm providers
+        # (pressure 0.5) on three days, 13:30-15:30. One busy day and busy mornings raise the
+        # mean, not the median.
+        for days, pressure_load in ((1, 4), (2, 4), (3, 4), (5, 40)):
             self.insert('gemma', self.now - days * DAY - 3600, 240, pressure_load)
         for days in range(1, 29):
             self.insert('gemma', self.now - days * DAY - 5 * 3600, 60, 40)
@@ -64,6 +65,9 @@ class PulseDemandTests(unittest.TestCase):
         }
         self.network = FakeNetwork(self.capacity)
         self.demand = PulseDemand(self.store, self.network)
+        # A snapshot starts a background read of history.sqlite3: let it finish before the
+        # history closes and the folder is deleted (cleanups run last-added first).
+        self.addCleanup(self.settle)
 
     def restore_tz(self):
         if self.old_tz is None:
@@ -80,7 +84,7 @@ class PulseDemandTests(unittest.TestCase):
 
     def settle(self):
         for t in list(threading.enumerate()):
-            if t is not threading.current_thread() and t.daemon:
+            if t not in self.threads_before and t.daemon:
                 t.join(timeout=5)
 
     def test_compares_live_pressure_with_the_usual_for_this_time_of_day(self):
@@ -91,13 +95,13 @@ class PulseDemandTests(unittest.TestCase):
         value = self.demand.snapshot(['gemma'], self.now)
         self.assertAlmostEqual(value['typicalPressure'], 0.5)
         self.assertAlmostEqual(value['ratio'], 3.0)
-        self.assertEqual(value['typicalSamples'], 4 * 240)
+        self.assertEqual(value['typicalSamples'], 4 * 120)
 
     def test_no_ratio_without_three_days_at_this_time_of_day(self):
-        # Plenty of history, but only at other hours or on weekends.
+        # Plenty of history, but only at other hours, or at this hour on fewer than 3 of the last 7 days.
         for days in range(1, 29):
             self.insert('other', self.now - days * DAY - 6 * 3600, 240, 2)
-        for days in (3, 4, 10, 11):  # Saturdays and Sundays, same clock time
+        for days in (3, 4, 10, 11):  # same clock time, two inside the week
             self.insert('other', self.now - days * DAY - 3600, 240, 2)
         self.h.db.commit()
         self.demand.snapshot(['other'], self.now)

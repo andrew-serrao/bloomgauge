@@ -156,6 +156,226 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(curves.build({}, {}, {'a': signal(5, 10)}, 'a', NOW), {})
 
 
+class BandTests(unittest.TestCase):
+    """The summary's `bins`: steady pay by demand band, on the public file's bands."""
+
+    def test_pay_is_averaged_by_warm_hours_in_each_band_and_thin_bands_are_left_out(self):
+        busy, net = history([0.5, 1.0, 1.5], lambda p: 0.05 * p, NOW - 6 * 86400, days=6)
+        out = curves.summary({'a': busy}, {'a': net}, NOW)['a']['bins']
+        self.assertEqual(len(out), 8)
+        # 0.5 -> [0.5, 0.75), 1.0 -> [1, 1.5), 1.5 -> [1.5, 2): six half hours each, $/h = 0.05 * pressure.
+        self.assertEqual([i for i, b in enumerate(out) if b], [3, 5, 6])
+        for i, pressure in ((3, 0.5), (5, 1.0), (6, 1.5)):
+            hours, usd = out[i]
+            self.assertAlmostEqual(hours, 3.0, delta=0.2)
+            self.assertAlmostEqual(usd, 0.05 * pressure, places=4)
+
+    def test_bands_are_exact_edges_weighted_and_ignore_bad_points(self):
+        points = [
+            {'pressure': 0.1, 'hours': 1.0, 'usdPerHour': 0.2},  # the edge belongs to the band above
+            {'pressure': 0.099, 'hours': 1.0, 'usdPerHour': 0.1},
+            {'pressure': 0.2, 'hours': 0.5, 'usdPerHour': 0.3},
+            {'pressure': 0.2, 'hours': 1.5, 'usdPerHour': 0.1},
+            {'pressure': 5.0, 'hours': 0.5, 'usdPerHour': 1.0},  # past the last edge: the last band
+            {'pressure': 0.3, 'hours': 0.4, 'usdPerHour': 0.5},  # under half an hour in its band
+            {'pressure': float('nan'), 'hours': 1.0, 'usdPerHour': 1.0},
+            {'pressure': 0.3, 'hours': 1.0, 'usdPerHour': -1.0},
+            {'pressure': 0.3, 'hours': 0.0, 'usdPerHour': 1.0},
+            {'hours': 1.0, 'usdPerHour': 1.0},
+        ]
+        self.assertEqual(
+            curves.bands(points),
+            [[1.0, 0.1], [3.0, 0.16667], None, None, None, None, None, [0.5, 1.0]],
+        )
+        self.assertEqual(curves.bands([]), [None] * 8)
+
+
+class SummaryTests(unittest.TestCase):
+    def test_a_model_that_paid_nothing_is_in_the_summary_with_a_small_level(self):
+        """C3 (checked): a model that ran long enough and paid nothing is sent, its level pulled
+        to a small value by the pooled curve, not left out. Only a model under the floors, or a
+        Mac where nothing paid at all (no pooled curve), has no summary."""
+        paid, paid_network = history([0.2, 0.5, 1.0, 1.5], lambda p: 0.1 * p**0.8, NOW - 7 * 86400)
+        dead, dead_network = history([0.3, 0.6], lambda p: 0.0, NOW - 7 * 86400 + 1800)
+        evidence = {'a': paid, 'z': dead}
+        network = {'a': paid_network, 'z': dead_network}
+        weekly = curves.summary(evidence, network, NOW)
+        self.assertEqual(sorted(weekly), ['a', 'z'])
+        self.assertGreater(weekly['z']['level'], 0)
+        self.assertLess(weekly['z']['level'], weekly['a']['level'] / 3)
+        self.assertEqual(weekly['z']['range'], [0.0, 0.0])
+        self.assertEqual(curves.summary({'z': dead}, {'z': dead_network}, NOW), {})
+        self.assertEqual(sorted(curves.summary(evidence, network, NOW, min_hours=4)), ['a'])
+
+
+class PayEpochTests(unittest.TestCase):
+    """A change in how Darkbloom pays (the hosted file's epoch): pay from before it is put on the
+    pay since, so a curve fitted on 30 days does not keep reading the old pay."""
+
+    def setUp(self):
+        self.addCleanup(curves.set_pay_epoch_source, None)
+        old = lambda p: 0.3 * (min(p, 2) + 0.01) ** 0.8
+        new = lambda p: 0.1 * (min(p, 2) + 0.01) ** 0.8
+        self.new = new
+        start = NOW - 6 * 86400
+        self.at = start + 4 * 86400
+        before, n1 = history([0.2, 0.5, 1.0, 1.5], old, start, days=4)
+        after, n2 = history([0.2, 0.5, 1.0, 1.5], new, self.at, days=2)
+        self.evidence = {'a': {'minutes': before['minutes'] + after['minutes']}}
+        self.network = {'a': {**n1, **n2}}
+        self.signals = {'a': signal(5, 10)}
+
+    def now(self):
+        return curves.build(self.evidence, self.network, self.signals, 'a', NOW)['a']
+
+    def source(self, models, default=None):
+        curves.set_pay_epoch_source(lambda: {'at': self.at, 'models': models, 'default': default})
+
+    def test_without_an_epoch_the_old_pay_still_counts(self):
+        self.assertGreater(self.now()['usdPerHour'], 1.8 * self.new(0.5))
+        self.source({'a': 1 / 3})
+        curves.set_pay_epoch_source(None)
+        self.assertGreater(self.now()['usdPerHour'], 1.8 * self.new(0.5))
+
+    def test_a_ratio_puts_the_earlier_pay_on_the_new_pay(self):
+        self.source({'a': 1 / 3})
+        self.assertAlmostEqual(self.now()['usdPerHour'], self.new(0.5), delta=0.005)
+
+    def test_a_model_with_no_ratio_keeps_only_the_pay_since(self):
+        self.source({})
+        self.assertAlmostEqual(self.now()['usdPerHour'], self.new(0.5), delta=0.005)
+
+    def test_the_default_ratio_covers_a_model_the_file_has_no_figure_for(self):
+        self.source({}, default=1 / 3)
+        self.assertAlmostEqual(self.now()['usdPerHour'], self.new(0.5), delta=0.005)
+
+    def test_pay_already_falling_before_the_epoch_is_not_scaled_again(self):
+        e = {'at': 1000, 'models': {'a': 0.5}, 'default': None, 'scaleBefore': 800}
+        rows = [minute(700, 0.4), minute(850, 0.4), minute(1000, 0.4)]
+        self.assertEqual([m['usd'] for m in curves.rebase_minutes(rows, e, 'a', 2000)], [0.2, 0.4, 0.4])
+        points = [{'at': a, 'usdPerHour': 1.0, 'pressure': 0.5, 'hours': 0.5} for a in (700, 850, 1000)]
+        scaled, post = curves.rebase_points(points, e, 'a')
+        self.assertEqual([p['usdPerHour'] for p in scaled], [0.5, 1.0, 1.0])
+        self.assertEqual([p['at'] for p in post], [1000])
+        self.assertIsNone(curves.epoch_signature(2000))  # no source
+        curves.set_pay_epoch_source(lambda: e)
+        one = curves.epoch_signature(2000)
+        curves.set_pay_epoch_source(lambda: {**e, 'scaleBefore': 900})
+        self.assertNotEqual(curves.epoch_signature(2000), one)
+
+    def test_rebase_usd_scales_only_the_part_before_the_cut(self):
+        e = {'at': 1000, 'models': {'a': 0.5}, 'default': None, 'scaleBefore': 800}
+
+        def ledger(x, y):
+            return (y - x) / 100  # $1 per 100 s
+
+        self.assertAlmostEqual(curves.rebase_usd(e, 'a', ledger, 600, 1000), 2 * 0.5 + 2.0)
+        self.assertAlmostEqual(curves.rebase_usd(e, 'a', ledger, 900, 1100), 2.0)
+        self.assertAlmostEqual(curves.rebase_usd(e, 'a', ledger, 600, 700), 0.5)
+        self.assertAlmostEqual(curves.rebase_usd(e, 'b', ledger, 600, 1000), 4.0)  # no ratio
+        self.assertAlmostEqual(curves.rebase_usd(None, 'a', ledger, 600, 1000), 4.0)
+
+    def test_epoch_moved_ignores_hourly_noise_and_sees_a_real_change(self):
+        a = (1000, 800, (('a', 0.50), ('b', 0.30)), 0.5)
+        self.assertFalse(curves.epoch_moved(a, (1000, 800, (('a', 0.52), ('b', 0.29)), 0.51)))
+        self.assertTrue(curves.epoch_moved(a, (1000, 800, (('a', 0.60), ('b', 0.30)), 0.5)))
+        self.assertTrue(curves.epoch_moved(a, (1000, 700, (('a', 0.50), ('b', 0.30)), 0.5)))
+        self.assertTrue(curves.epoch_moved(a, (1000, 800, (('a', 0.50),), 0.5)))
+        self.assertTrue(curves.epoch_moved(a, (1000, 800, (('a', 0.50), ('b', 0.30)), None)))
+        self.assertTrue(curves.epoch_moved(None, a))
+        self.assertTrue(curves.epoch_moved(a, None))
+        self.assertFalse(curves.epoch_moved(None, None))
+
+    def test_a_row_that_is_not_ours_to_read_is_left_for_its_reader(self):
+        e = {'at': 1000, 'models': {'a': 0.5}, 'default': None}
+        odd = [{'usd': 1}, {'at': 'x', 'usd': 1}, {'at': 100}, {'at': 100, 'usd': float('nan')}, 'x']
+        self.assertEqual(curves.rebase_minutes(odd, e, 'a', 2000), odd)
+
+    def test_an_epoch_not_yet_reached_or_a_failing_source_changes_nothing(self):
+        plain = self.now()['usdPerHour']
+        curves.set_pay_epoch_source(lambda: {'at': NOW + 10, 'models': {'a': 0.01}, 'default': 0.01})
+        self.assertIsNone(curves.pay_epoch(NOW))
+        self.assertEqual(self.now()['usdPerHour'], plain)
+
+        def broken():
+            raise RuntimeError('no file')
+
+        curves.set_pay_epoch_source(broken)
+        self.assertIsNone(curves.pay_epoch(NOW))
+        self.assertEqual(self.now()['usdPerHour'], plain)
+        curves.set_pay_epoch_source(lambda: {'at': float('nan'), 'models': {}})
+        self.assertIsNone(curves.pay_epoch(NOW))
+
+    def test_rebase_minutes_scales_earlier_minutes_and_drops_them_without_a_ratio(self):
+        e = {'at': 1000, 'models': {'a': 0.5}, 'default': None}
+        rows = [minute(900, 0.4), minute(1000, 0.4)]
+        self.assertEqual([m['usd'] for m in curves.rebase_minutes(rows, e, 'a', 2000)], [0.2, 0.4])
+        self.assertEqual([m['at'] for m in curves.rebase_minutes(rows, e, 'b', 2000)], [1000])
+        self.assertEqual(curves.rebase_minutes(rows, None, 'a', 2000), rows)
+        bad = {'at': 1000, 'models': {'a': -1}, 'default': float('inf')}
+        self.assertIsNone(curves.epoch_ratio(bad, 'a'))
+        zero = {'at': 1000, 'models': {'a': 0}, 'default': 0.25}
+        self.assertEqual(curves.epoch_ratio(zero, 'a'), 0.25)  # a 0 is no ratio: the default stands
+        self.assertIsNone(curves.epoch_ratio({'at': 1000, 'models': {'a': 0}, 'default': 0}, 'a'))
+
+    def test_the_shared_summary_follows_the_rebased_curve(self):
+        plain = curves.summary(self.evidence, self.network, NOW)['a']
+        self.source({'a': 1 / 3})
+        found = curves.summary(self.evidence, self.network, NOW)['a']
+        self.assertAlmostEqual(found['level'], 0.1, delta=0.005)
+        self.assertGreater(plain['level'], 0.2)
+        self.assertEqual(found['periods'], plain['periods'])
+
+
+class RebasedEvidenceTests(unittest.TestCase):
+    """Readers of what to expect share one rebased copy of the evidence; scaling twice is impossible."""
+
+    def setUp(self):
+        self.addCleanup(curves.set_pay_epoch_source, None)
+        self.at = NOW - 3600
+        self.evidence = {
+            'a': {'minutes': [minute(self.at - 600, 0.3), minute(self.at + 600, 0.1)], 'hours': 1},
+            'b': {'minutes': [minute(self.at - 600, 0.3)]},
+            '@combo:["a","b"]': {'minutes': [minute(self.at - 600, 0.3)]},
+        }
+
+    def source(self, models, default=None):
+        curves.set_pay_epoch_source(lambda: {'at': self.at, 'models': models, 'default': default})
+
+    def test_the_same_object_without_an_epoch(self):
+        self.assertIs(curves.rebase_evidence(self.evidence, NOW), self.evidence)
+
+    def test_earlier_minutes_are_scaled_marked_and_scaled_once(self):
+        self.source({'a': 0.5})
+        once = curves.rebase_evidence(self.evidence, NOW)
+        a = once['a']['minutes']
+        self.assertEqual([m['usd'] for m in a], [0.15, 0.1])
+        self.assertTrue(a[0]['rebased'])
+        self.assertNotIn('rebased', a[1])
+        self.assertEqual(once['a']['hours'], 1)
+        self.assertEqual(curves.rebase_evidence(once, NOW)['a']['minutes'], a)
+        self.assertEqual(self.evidence['a']['minutes'][0]['usd'], 0.3)  # the original is untouched
+
+    def test_a_model_with_no_ratio_and_a_pair_keep_their_minutes(self):
+        self.source({'a': 0.5})
+        once = curves.rebase_evidence(self.evidence, NOW)
+        self.assertEqual(once['b'], self.evidence['b'])
+        self.assertEqual(once['@combo:["a","b"]'], self.evidence['@combo:["a","b"]'])
+
+    def test_rebased_minutes_give_the_same_curves_as_raw_ones(self):
+        before, n1 = history([0.2, 0.5, 1.0, 1.5], lambda p: 0.3 * (min(p, 2) + 0.01) ** 0.8, NOW - 6 * 86400, days=4)
+        after, n2 = history(
+            [0.2, 0.5, 1.0, 1.5], lambda p: 0.1 * (min(p, 2) + 0.01) ** 0.8, NOW - 2 * 86400, days=2
+        )
+        evidence = {'a': {'minutes': before['minutes'] + after['minutes']}}
+        network = {'a': {**n1, **n2}}
+        at = NOW - 2 * 86400
+        curves.set_pay_epoch_source(lambda: {'at': at, 'models': {'a': 1 / 3}, 'default': None})
+        raw = curves.summary(evidence, network, NOW)
+        marked = curves.summary(curves.rebase_evidence(evidence, NOW), network, NOW)
+        self.assertEqual(raw, marked)
+
+
 class JournalTests(unittest.TestCase):
     def setUp(self):
         self.h = History(':memory:')

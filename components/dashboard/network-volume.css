@@ -1,0 +1,121 @@
+/* Analysis › Network › Network volume (network-volume.tsx). */
+.network-volume-answer {
+  margin: 4px 0 0;
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.network-volume-answer[data-tone='down'] {
+  color: var(--bad);
+}
+.network-volume-scale {
+  margin: 8px 0 0;
+}
+.network-volume-chart {
+  height: 240px;
+  margin-top: 6px;
+  min-width: 0;
+}
+.network-volume-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.network-volume-legend button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--c-2b3946);
+  border-radius: 999px;
+  background: none;
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+.network-volume-legend button[data-strong] {
+  color: var(--text-1);
+}
+.network-volume-legend button[aria-pressed='false'] {
+  opacity: 0.45;
+}
+.network-volume-legend b {
+  font-variant-numeric: tabular-nums;
+}
+.network-volume-legend i,
+.network-volume-tip i {
+  display: inline-block;
+  width: 10px;
+  height: 3px;
+  border-radius: 2px;
+}
+.network-volume-tip p {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+.network-volume-tip small {
+  color: var(--text-2);
+}
+.network-volume-answer[data-tone='up'] {
+  color: var(--c-82efb5);
+}
+.network-volume-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.network-volume-keys span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.network-volume-keys i {
+  display: inline-block;
+  height: 12px;
+  border-left: 2px dashed;
+}
+.network-volume-tip .network-volume-mark {
+  color: var(--c-f3c57e);
+}
+/* The Network tab's top view, set apart from the cards below it (Andrew, Oct 27). */
+.panel.network-volume {
+  border: 1px solid color-mix(in srgb, var(--c-91bcff) 45%, transparent);
+  background:
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--c-91bcff) 9%, transparent),
+      transparent 160px
+    ),
+    var(--card);
+  box-shadow: inset 3px 0 0 var(--c-91bcff);
+}
+.network-volume .panel-heading h2 {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 19px;
+}
+.network-volume-kicker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: var(--c-91bcff);
+}
+.network-volume-kicker i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--c-82efb5);
+}

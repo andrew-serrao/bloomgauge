@@ -1,0 +1,5 @@
+{
+  "about": "GET /api/optimizer/control right after Darkbloom Autopilot was turned off with the Manager on (test_switch_ux.py asserts the live projection matches; lib/optimizer-control.test.mjs asserts the model list never holds a pick here). Oct 2 2026, Andrew's Mac.",
+  "automatic": { "mode": "on", "phase": "waiting" },
+  "operation": { "status": "active" }
+}

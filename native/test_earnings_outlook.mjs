@@ -9,10 +9,11 @@ const source = readFileSync(
   "'./optimizer-response'",
   JSON.stringify(new URL('../lib/optimizer-response.ts', import.meta.url).href),
 );
-const { validEarningsOutlook, outlookReading, demandBands } = await import(
-  'data:text/javascript;base64,' +
-    Buffer.from(stripTypeScriptTypes(source)).toString('base64')
-);
+const { validEarningsOutlook, outlookReading, demandBands, reportStale } =
+  await import(
+    'data:text/javascript;base64,' +
+      Buffer.from(stripTypeScriptTypes(source)).toString('base64')
+  );
 const observation = {
   hours: 4,
   days: 3,
@@ -100,16 +101,29 @@ test('valid reports and signed outcomes, invalid nested values and duplicate mod
 test('stale demand cannot become a live expected rate; historical band observations remain', () => {
   assert.equal(outlookReading(model, 'current', 1000).rate, 0.15);
   assert.equal(outlookReading(model, 'current', 1000).supported, true);
+  // A report cached for up to two minutes still holds a current-demand match (the collector
+  // only matches demand under 90 s old); one older than that, a stale report, or a reading
+  // from the future does not.
+  assert.equal(outlookReading(model, 'current', 1100).rate, 0.15);
   for (const [at, stale] of [
-    [1100, false],
+    [1300, false],
     [1000, true],
-    [980, false],
+    [920, false],
   ]) {
     const r = outlookReading(model, 'current', at, stale);
     assert.equal(r.rate, null);
     assert.equal(r.supported, false);
   }
   assert.equal(outlookReading(model, '2', 1100, true).rate, 0.15);
+});
+test('a report is stale only after its cache, a poll and a minute', () => {
+  assert.equal(
+    reportStale({ at: 1000, historyCacheSeconds: 120 }, 1200),
+    false,
+  );
+  assert.equal(reportStale({ at: 1000, historyCacheSeconds: 120 }, 1211), true);
+  assert.equal(reportStale({ at: 1000 }, 1211), true);
+  assert.equal(reportStale({ at: 1000 }, 1150), false);
 });
 test('limited history is an observation, genuine zero differs from no history', () => {
   const limited = {
@@ -139,10 +153,11 @@ test('limited history is an observation, genuine zero differs from no history', 
   );
 });
 
-const { validEarningsForecast, forecastReading } = await import(
-  'data:text/javascript;base64,' +
-    Buffer.from(stripTypeScriptTypes(source)).toString('base64')
-);
+const { validEarningsForecast, forecastReading, readNetworkDemand } =
+  await import(
+    'data:text/javascript;base64,' +
+      Buffer.from(stripTypeScriptTypes(source)).toString('base64')
+  );
 const forecast = {
   methodVersion: 'paid-hour-baselines-v1',
   state: 'estimate',
@@ -268,6 +283,106 @@ test('a failed refresh retains the original forecast hour, then expires without 
       .label,
     'Saved forecast',
   );
+});
+
+test('why there is no forecast is said plainly, by reason code', () => {
+  const unavailable = (reasonCodes, completedHours = 7, distinctDates = 3) =>
+    forecastReading(
+      {
+        ...model,
+        forecast: {
+          ...forecast,
+          state: 'unavailable',
+          usd: null,
+          usdPerHour: null,
+          basis: 'unavailable',
+          reason: 'Not enough recent complete same-model paid history.',
+          reasonCodes,
+          support: { ...forecast.support, completedHours, distinctDates },
+        },
+      },
+      1001,
+    );
+  // gpt-oss-20b on Andrew's Mac, Oct 3: 7 complete hours on 3 dates, the latest Sep 18. Enough
+  // hours and dates, too old: this used to read 'Forecast unavailable'.
+  const old = unavailable(['old_paid_history', 'unavailable_or_stale_demand']);
+  assert.equal(old.rate, null);
+  assert.equal(old.label, 'No complete hour on this Mac in the last 7 days');
+  assert.match(old.reason, /none in the last 7 days/);
+  // Too few hours or dates (also old) stays 'More local evidence needed' with the backend reason.
+  const few = unavailable(
+    ['insufficient_dates', 'old_paid_history', 'unavailable_or_stale_demand'],
+    6,
+    1,
+  );
+  assert.equal(few.label, 'More local evidence needed');
+  assert.equal(
+    few.reason,
+    'Not enough recent complete same-model paid history.',
+  );
+  assert.equal(
+    unavailable(['no_complete_warm_hours'], 0, 0).label,
+    'More local evidence needed',
+  );
+  // Anything else is still a genuinely unavailable forecast.
+  assert.equal(
+    unavailable(['unavailable_or_stale_demand']).label,
+    'Forecast unavailable',
+  );
+  assert.equal(unavailable([]).label, 'Forecast unavailable');
+  // A forecast with a rate keeps its own label.
+  assert.equal(
+    forecastReading(
+      {
+        ...model,
+        forecast: { ...forecast, reasonCodes: ['old_paid_history'] },
+      },
+      1001,
+    ).label,
+    'Historical hourly baseline',
+  );
+});
+
+test('network demand is read defensively and never invents a usual level', () => {
+  assert.equal(readNetworkDemand(undefined), null);
+  assert.equal(readNetworkDemand(null), null);
+  assert.equal(readNetworkDemand([1]), null);
+  assert.deepEqual(
+    readNetworkDemand({
+      observedAt: 990,
+      active: 8,
+      queued: 1,
+      warm: 5,
+      pressure: 1.8,
+      usualPressure: 0.5,
+      usualScope: 'daytype_hour',
+      usualDays: 7,
+    }),
+    {
+      observedAt: 990,
+      active: 8,
+      queued: 1,
+      warm: 5,
+      pressure: 1.8,
+      usualPressure: 0.5,
+      usualScope: 'daytype_hour',
+      usualDays: 7,
+    },
+  );
+  const bad = readNetworkDemand({
+    observedAt: 'soon',
+    pressure: -1,
+    active: Infinity,
+    usualPressure: 0.5,
+    usualScope: 'learning',
+    usualDays: 7,
+  });
+  assert.equal(bad.observedAt, null);
+  assert.equal(bad.pressure, null);
+  assert.equal(bad.active, null);
+  assert.equal(bad.usualPressure, null);
+  assert.equal(bad.usualScope, null);
+  assert.equal(bad.usualDays, 0);
 });
 
 test('future issue time is never shown as a current forecast', () => {

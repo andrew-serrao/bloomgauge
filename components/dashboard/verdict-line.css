@@ -1,0 +1,122 @@
+/* The Overview's verdict line (components/dashboard/verdict-line.tsx). */
+.verdict-card {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--card);
+  overflow: hidden;
+}
+.verdict-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 18px;
+  flex-wrap: wrap;
+}
+.verdict-icon {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--c-82efb5);
+  background: color-mix(in srgb, var(--c-82efb5) 18%, transparent);
+}
+.verdict-card.is-switch .verdict-icon {
+  color: var(--c-f3c57e);
+  background: color-mix(in srgb, var(--c-f3c57e) 22%, transparent);
+}
+.verdict-main {
+  flex: 1;
+  min-width: 220px;
+}
+.verdict-say {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.2;
+  color: var(--foreground);
+}
+.verdict-say b {
+  font-weight: 650;
+  color: var(--c-82efb5);
+}
+.verdict-card.is-switch .verdict-say b {
+  color: var(--c-f3c57e);
+}
+.verdict-sub {
+  margin: 5px 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+.verdict-tag-plain {
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+.verdict-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.verdict-btn {
+  font: inherit;
+  font-size: 13.5px;
+  padding: 7px 14px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--foreground);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.verdict-btn.is-primary {
+  background: var(--primary);
+  border-color: transparent;
+  color: var(--color-primary-foreground);
+  font-weight: 600;
+}
+.verdict-why {
+  border-top: 1px solid var(--border);
+  padding: 12px 14px 14px;
+}
+.verdict-quiet .verdict-why {
+  border-top: 0;
+  padding: 8px 0 0;
+}
+.verdict-quiet p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--muted-foreground);
+}
+.verdict-quiet p > * + * {
+  margin-left: 8px;
+}
+/* .text-link is display:flex globally, which would push Why onto its own line. */
+.verdict-quiet p > .text-link {
+  display: inline-flex;
+}
+@media (max-width: 680px) {
+  .verdict-icon {
+    display: none;
+  }
+  .verdict-row {
+    padding: 14px 16px;
+  }
+  .verdict-say {
+    font-size: 17px;
+  }
+  .verdict-actions {
+    width: 100%;
+  }
+  .verdict-actions .verdict-btn {
+    flex: 1;
+  }
+}

@@ -1,0 +1,407 @@
+/* More › Help (help-screen.tsx, guide.tsx, about-bloom.tsx) and More › Settings › Privacy
+   (privacy-settings.tsx), beta 56. Colours are palette tokens (app/theme-palette.css), so the
+   light theme follows. */
+
+/* Help: one column of full-width panels, as on Settings. */
+.help-panel {
+  width: 100%;
+}
+/* A card's line under its title (App updates: the version) and its text (About). */
+.help-card-line {
+  margin: -2px 0 4px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.help-card-text {
+  margin: 0 0 4px;
+  max-width: 72ch;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--muted-foreground);
+}
+.help-panel > .help-card-button {
+  justify-self: start;
+}
+
+/* Actions: Report a problem first (the screen's one filled button), then rows. */
+.help-action-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 4px;
+}
+.help-actions .action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 12px 16px;
+  border: 1px solid var(--c-395749);
+  border-radius: 10px;
+  background: var(--c-193328);
+  color: var(--c-a2f2c9);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+}
+.help-actions .action:hover {
+  background: var(--c-214332);
+  border-color: var(--c-60957c);
+}
+.help-actions .action:focus-visible,
+.help-row > summary:focus-visible,
+.privacy-panel button.text-link:focus-visible,
+.privacy-moved button.text-link:focus-visible {
+  outline: 2px solid var(--c-82efb5);
+  outline-offset: 3px;
+}
+.help-actions .help-action-primary {
+  background: var(--c-82efb5);
+  border-color: var(--c-82efb5);
+  color: var(--c-07130c);
+}
+.help-actions .help-action-primary:hover {
+  background: var(--c-a2f2c9);
+  border-color: var(--c-a2f2c9);
+}
+.help-actions .darkbloom-signin {
+  margin: 12px 0 0;
+}
+
+/* Troubleshooting and the Guide: closed rows, title only until opened; hairlines between them
+   and the fold-out chevron (globals.css --fold-chevron), as every standard row. */
+.help-rows {
+  display: grid;
+  border-top: 1px solid var(--border);
+}
+.help-rows > * + * {
+  border-top: 1px solid var(--border);
+}
+.help-row > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 48px;
+  padding: 12px 0;
+  cursor: pointer;
+  list-style: none;
+  color: var(--c-e4edf2);
+  font-weight: 500;
+  line-height: 1.4;
+}
+.help-row > summary::-webkit-details-marker {
+  display: none;
+}
+.help-row > summary::after {
+  content: '';
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  -webkit-mask: var(--fold-chevron) center / 18px no-repeat;
+  mask: var(--fold-chevron) center / 18px no-repeat;
+  transition: transform 0.15s ease;
+  color: var(--muted-foreground);
+}
+.help-row[open] > summary::after {
+  transform: rotate(180deg);
+}
+.help-row > :not(summary) {
+  max-width: 72ch;
+}
+.help-row > p,
+.help-row > ol,
+.help-row > ul {
+  margin: 0 0 12px;
+  color: var(--c-c9d5de);
+  line-height: 1.6;
+  font-size: 14px;
+}
+.help-row > p:first-of-type {
+  color: var(--c-9cabb9);
+}
+.help-row > ol {
+  list-style: decimal;
+  padding-left: 1.3rem;
+  display: grid;
+  gap: 8px;
+}
+.help-row > .footnote {
+  margin: 0 0 16px;
+}
+.guide-terms {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.guide-terms strong {
+  color: var(--c-e4edf2);
+  font-weight: 600;
+}
+/* The diagnostics report keeps its own look inside its row. */
+.help-rows > .help-row.support-panel {
+  max-width: none;
+  margin-inline: 0;
+  padding: 0;
+}
+.help-row.support-panel > :not(summary):last-child {
+  margin-bottom: 16px;
+}
+
+/* About: the website links and the star, one run of rows. */
+.help-about .website-links + .std-rows {
+  border-top: 1px solid var(--border);
+}
+
+/* Privacy: one line per switch. */
+/* Its own section after Settings' panel (which isn't a .screen-section). */
+.privacy-panel {
+  width: 100%;
+  margin-top: 20px;
+  gap: 0;
+}
+.privacy-panel .panel-heading {
+  margin-bottom: 8px;
+}
+.privacy-lead {
+  margin: 0 0 12px;
+  max-width: 72ch;
+  color: var(--c-c9d5de);
+  line-height: 1.6;
+}
+.privacy-lead .text-link {
+  display: inline;
+  white-space: nowrap;
+}
+.privacy-rows {
+  display: grid;
+  border-top: 1px solid var(--border);
+}
+.privacy-rows > .privacy-row,
+.privacy-rows > .privacy-row-group {
+  border-bottom: 1px solid var(--border);
+}
+.privacy-panel .support-auto-setting.privacy-row {
+  margin: 0;
+  min-height: 56px;
+  padding: 12px 0;
+  gap: 16px;
+}
+.privacy-row-group > .privacy-row {
+  margin: 0;
+}
+.privacy-row-group > .usage-sharing-pending,
+.privacy-row-group > .footnote,
+.privacy-row-group > .notice {
+  margin: 0 0 16px 32px;
+}
+.privacy-row-group .secondary-button {
+  margin-top: 12px;
+  min-height: 40px;
+  padding: 8px 16px;
+  border: 1px solid var(--c-4a6555);
+  border-radius: 10px;
+  background: var(--c-193328);
+  color: var(--c-bfd5c8);
+  font: inherit;
+  font-size: 14px;
+}
+.privacy-panel .support-auto-setting small {
+  max-width: 68ch;
+}
+.privacy-panel .support-auto-setting input:disabled + span {
+  opacity: 0.75;
+}
+/* Offline notices: set up in Notifications, so a state and a link instead of a switch. */
+.privacy-link-row {
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  cursor: default;
+}
+.privacy-panel .privacy-link-row {
+  flex-direction: row;
+}
+.privacy-link-row > span {
+  flex: 1 1 320px;
+}
+.privacy-link-row > button.text-link {
+  border: 0;
+  background: transparent;
+  padding: 8px 0;
+  cursor: pointer;
+}
+.privacy-state {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 8px;
+  border: 1px solid var(--c-4a6555);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  vertical-align: 1px;
+  color: var(--c-bfd5c8);
+}
+/* The line an old home of the switches keeps. */
+.privacy-moved {
+  margin: 16px 0 0;
+}
+.privacy-moved button.text-link {
+  display: inline;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: inherit;
+  white-space: normal;
+  cursor: pointer;
+}
+
+/* 1.62 polish: every setting is a row with the switch on the right, the standard switch
+   (std-rows.css SwitchRow): Privacy's rows and View from any browser. Pass 3: in the kit's
+   semantic tokens too, so light theme draws the same green track and light knob. */
+.privacy-panel .support-auto-setting:not(.privacy-link-row),
+.browser-view-setting .support-auto-setting {
+  flex-direction: row-reverse;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+}
+.privacy-panel .support-auto-setting > span,
+.browser-view-setting .support-auto-setting > span {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.privacy-panel .support-auto-setting > input[type='checkbox'],
+.browser-view-setting .support-auto-setting > input[type='checkbox'] {
+  appearance: none;
+  flex: 0 0 auto;
+  position: relative;
+  width: 44px;
+  height: 26px;
+  margin: 0;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--line-strong);
+  accent-color: auto;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.privacy-panel .support-auto-setting > input[type='checkbox']::after,
+.browser-view-setting .support-auto-setting > input[type='checkbox']::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--text-3);
+  transition: transform 0.15s;
+}
+.privacy-panel .support-auto-setting > input[type='checkbox']:checked,
+.browser-view-setting .support-auto-setting > input[type='checkbox']:checked {
+  background: var(--zone-good);
+  border-color: var(--zone-good);
+}
+.privacy-panel .support-auto-setting > input[type='checkbox']:checked::after,
+.browser-view-setting
+  .support-auto-setting
+  > input[type='checkbox']:checked::after {
+  transform: translateX(18px);
+  background: var(--text-1);
+}
+:root[data-theme='light']
+  :is(.privacy-panel, .browser-view-setting)
+  .support-auto-setting
+  > input[type='checkbox']:checked::after {
+  background: var(--surface-1);
+}
+.privacy-panel .support-auto-setting > input[type='checkbox']:focus-visible,
+.browser-view-setting
+  .support-auto-setting
+  > input[type='checkbox']:focus-visible {
+  outline: 2px solid var(--info);
+  outline-offset: 3px;
+}
+.privacy-panel .support-auto-setting > input[type='checkbox']:disabled,
+.browser-view-setting .support-auto-setting > input[type='checkbox']:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.privacy-row-group > .usage-sharing-pending,
+.privacy-row-group > .footnote,
+.privacy-row-group > .notice {
+  margin-left: 0;
+}
+/* Their words as a standard row's: the title 14px and bold, the line 12px and muted. */
+.privacy-panel .support-auto-setting strong,
+.browser-view-setting .support-auto-setting strong {
+  font-weight: 600;
+}
+.privacy-panel .support-auto-setting small,
+.browser-view-setting .support-auto-setting small {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted-foreground);
+}
+.privacy-panel .support-auto-setting > input[type='checkbox'],
+.browser-view-setting .support-auto-setting > input[type='checkbox'] {
+  margin-top: 2px;
+}
+.privacy-rows > :last-child {
+  border-bottom: 0;
+}
+
+@media (max-width: 680px) {
+  .help-action-buttons {
+    display: grid;
+    grid-template-columns: 1fr;
+  }
+  .privacy-link-row > span {
+    flex-basis: 100%;
+  }
+}
+.help-about .about-star {
+  margin-top: 4px;
+}
+
+/* What this Mac's shared data feeds (lib/network-counts.ts), under the detailed usage data switch. */
+.privacy-row .network-line {
+  display: block;
+  margin-top: 6px;
+}
+.privacy-row .network-pill {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent-bg);
+  color: var(--text-1, inherit);
+  font-size: 11px;
+  font-weight: 600;
+}
+.privacy-row .network-line-building .network-pill {
+  background: color-mix(in srgb, var(--text-2) 15%, transparent);
+}
+.privacy-row .network-progress {
+  display: block;
+  height: 4px;
+  margin-top: 6px;
+  max-width: 240px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text-2) 20%, transparent);
+  overflow: hidden;
+}
+.privacy-row .network-progress i {
+  display: block;
+  height: 100%;
+  background: #5fa86f;
+}
+.privacy-row .network-progress-label {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}

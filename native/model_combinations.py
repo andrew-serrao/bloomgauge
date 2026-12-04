@@ -1,6 +1,6 @@
-"""Exact serving-set identities and conservative two-model trial screening."""
+"""Exact serving-set identities and two-model memory budgets."""
 
-import itertools, json, math, pathlib, re, time
+import json, math, pathlib, re, time
 
 PREFIX = '@combo:'
 # Darkbloom's `[provider] memory_reserve_gb` default (ProviderSettings.memoryReserveGB).
@@ -93,62 +93,6 @@ def pair_budget(
         'reserveGB': reserve,
         'weightsGB': sum(weights),
     }
-
-
-def pair_candidates(
-    rows,
-    hardware,
-    provider,
-    gpu_cache=0,
-    config_error=None,
-    solo=(),
-    config_reserve=DEFAULT_RESERVE_GB,
-):
-    """`solo` models are only served alone (gemma advertised with another model earned ~0.46x)."""
-    output = []
-    for a, b in itertools.combinations(sorted(rows, key=lambda r: r['id']), 2):
-        models = [a['id'], b['id']]
-        budget = pair_budget(
-            hardware,
-            provider,
-            models,
-            [a.get('memoryGB'), b.get('memoryGB')],
-            gpu_cache,
-            config_reserve,
-        )
-        reason = config_error or next(
-            (
-                r.get('reason') or 'A model is unavailable.'
-                for r in (a, b)
-                if not r.get('available')
-            ),
-            None,
-        )
-        if not reason and set(models) & set(solo):
-            reason = 'Served alone only: advertised with another model it earns about half as much.'
-        if not reason and not budget:
-            reason = 'Waiting for memory readings.'
-        if not reason and budget['requiredGB'] > hardware.get('memoryTotalGB', 0):
-            reason = 'Combined model requirements exceed physical memory.'
-        output.append(
-            {
-                'id': selection_key(models),
-                'models': models,
-                'name': ' + '.join(r['name'] for r in (a, b)),
-                'available': reason is None,
-                'reason': reason,
-                'loadBudget': budget,
-                'fitsNow': bool(not reason and budget['afterUnloadGB'] >= budget['requiredGB']),
-            }
-        )
-    return sorted(
-        output,
-        key=lambda r: (
-            not r['available'],
-            (r['loadBudget'] or {}).get('requiredGB', math.inf),
-            r['id'],
-        ),
-    )
 
 
 def provider_version(home):

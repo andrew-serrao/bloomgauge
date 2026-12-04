@@ -1,6 +1,7 @@
 'use client';
 import { stallView } from '@/lib/stall-recovery';
 import { shortModel } from './shared';
+import { knownModelIds, labelIds } from '@/lib/model-label';
 
 const time = (at: number) =>
   new Date(at * 1000).toLocaleTimeString([], {
@@ -51,7 +52,9 @@ export function StallRecovery({
       </div>
       <p>
         {view.headline}
-        {view.detail && <> {view.detail}</>}
+        {view.detail && (
+          <> {labelIds(view.detail, [view.model, ...knownModelIds()])}</>
+        )}
       </p>
       <ol className="stall-steps">
         {view.steps.map((s) => (

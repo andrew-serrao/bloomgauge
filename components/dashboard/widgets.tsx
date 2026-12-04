@@ -10,35 +10,57 @@ import {
   validCreditHistory,
   type CreditHistory,
 } from '@/lib/credit-history';
-import { ForecastSummary, type Forecast } from './forecast';
+import { type Forecast } from './forecast';
 import { TimeBucketBar } from './time-bucket-bar';
+import { InfoTip } from './info-tip';
+import { SourceTag } from './source-tag';
+import { useExpectedPay } from './use-expected-pay';
+import { GAP_SENTENCE } from './pulse-hourly-bars';
 import { useScreenActive } from './app-navigation';
+import { FoldRow, StdRows } from './std-rows';
+import { centsText } from '@/lib/model-pay';
+import './earnings-detail.css';
 import {
   cumulativeEarnings,
   projectedCumulative,
 } from '@/lib/cumulative-earnings';
 import {
+  canBreakDownByModel,
   cumulativeForModels,
   ALL_EARNINGS,
+  clipEarningsHours,
   earningsMetrics,
   earningsShares,
   filterEarningsHours,
   filterModelProjection,
+  projectionOnExpected,
+  hourlyRateRows,
+  modelRateState,
+  periodRate,
   projectedEarningsHour,
   modelColor,
   modelEarnings,
   UNATTRIBUTED,
 } from '@/lib/model-earnings';
-import { withHourProjection } from '@/lib/hourly-earnings';
+import { hourTooltipTitle, withHourProjection } from '@/lib/hourly-earnings';
 import {
-  Cpu,
-  Fan,
-  Thermometer,
-  ChevronDown,
-  Gauge,
-  CircleDollarSign,
-  Check,
-} from 'lucide-react';
+  earningsCoverage,
+  hasRecovered,
+  PARTIAL_TOTAL_DETAIL,
+  partialTotalNote,
+  RECOVERED_TOTAL_DETAIL,
+  recoveredTotalNote,
+} from '@/lib/earnings-coverage';
+import { historyStartNote, type RecordedHistory } from '@/lib/history-start';
+import {
+  temperatureChartLabels,
+  temperatureIn,
+  temperatureSamples,
+  temperatureSymbol,
+  thermalBandLegend,
+  type TemperatureUnit,
+} from '@/lib/temperature';
+import { useTemperatureUnit } from './temperature-setting';
 import {
   Bar,
   Area,
@@ -53,11 +75,6 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '@/components/ui/collapsible';
 import {
   Table,
   TableBody,
@@ -76,8 +93,8 @@ import {
 import {
   bounds,
   Choice,
-  fahrenheit,
   HistoryNote,
+  HistoryStartNote,
   money,
   num,
   RangePicker,
@@ -122,7 +139,8 @@ export type Monitor = {
   observedAt?: number;
   coverageStartedAt: number | null;
   gaps: number;
-  coverageIntervals?: { start: number; end: number }[];
+  /** Stretches with no credit record; `usd`: what the lifetime total says was earned in one. */
+  coverageIntervals?: { start: number; end: number; usd?: number }[];
   hours: {
     at: number;
     usd: number;
@@ -163,9 +181,26 @@ function Meter({
     </div>
   );
 }
-const temperatureSeries = [
-  { key: 'cpuTempF', label: 'CPU °F', color: 'var(--c-a995ff)' },
-  { key: 'gpuTempF', label: 'GPU °F', color: 'var(--c-f3c57e)' },
+const temperatureSeries = (unit: TemperatureUnit) => {
+  const labels = temperatureChartLabels(unit);
+  return [
+    { key: 'cpuTemp', label: labels.cpu, color: 'var(--c-a995ff)' },
+    { key: 'gpuTemp', label: labels.gpu, color: 'var(--c-f3c57e)' },
+  ];
+};
+// The ledger is hourly, so a window under an hour cannot be read from it (Overview's Last hour
+// is exact).
+const EARNINGS_RANGES = [
+  '1h',
+  '4h',
+  '8h',
+  '12h',
+  '24h',
+  '3d',
+  '7d',
+  '30d',
+  'all',
+  'custom',
 ];
 const loadSeries = [
   { key: 'cpuPercent', label: 'CPU', color: 'var(--c-a995ff)' },
@@ -178,6 +213,19 @@ function HardwareHistory({ paused }: { paused: boolean }) {
   const [range, setRange] = useState<Range>({ preset: '5m' }),
     [metric, setMetric] = useState('temperature');
   const { data, error } = useHistory(range, paused);
+  const unit = useTemperatureUnit(),
+    labels = temperatureChartLabels(unit);
+  const temperatures = useMemo(() => temperatureSeries(unit), [unit]),
+    samples = useMemo(
+      () => temperatureSamples(data?.samples ?? [], unit),
+      [data?.samples, unit],
+    );
+  const series =
+    metric === 'temperature'
+      ? temperatures
+      : metric === 'load'
+        ? loadSeries
+        : memorySeries;
   return (
     <div className="hardware-history">
       <div className="chart-toolbar">
@@ -186,7 +234,7 @@ function HardwareHistory({ paused }: { paused: boolean }) {
           value={metric}
           onChange={setMetric}
           options={[
-            { value: 'temperature', label: 'Temperature °F' },
+            { value: 'temperature', label: labels.option },
             { value: 'load', label: 'CPU & GPU %' },
             { value: 'memory', label: 'Memory GB' },
           ]}
@@ -198,12 +246,7 @@ function HardwareHistory({ paused }: { paused: boolean }) {
         />
       </div>
       <div className="chart-legend">
-        {(metric === 'temperature'
-          ? temperatureSeries
-          : metric === 'load'
-            ? loadSeries
-            : memorySeries
-        ).map((s) => (
+        {series.map((s) => (
           <span key={s.key}>
             <i style={{ background: s.color }} />
             {s.label}
@@ -212,16 +255,14 @@ function HardwareHistory({ paused }: { paused: boolean }) {
       </div>
       <TimeChart
         key={`${JSON.stringify(range)}:${metric}`}
-        data={data?.samples ?? []}
-        series={
-          metric === 'temperature'
-            ? temperatureSeries
-            : metric === 'load'
-              ? loadSeries
-              : memorySeries
-        }
+        data={samples}
+        series={series}
         unit={
-          metric === 'temperature' ? ' °F' : metric === 'load' ? '%' : ' GB'
+          metric === 'temperature'
+            ? labels.suffix
+            : metric === 'load'
+              ? '%'
+              : ' GB'
         }
         height={230}
       />
@@ -229,6 +270,12 @@ function HardwareHistory({ paused }: { paused: boolean }) {
     </div>
   );
 }
+/** A temperature band's colour: the band's own colour, as before the redesign (Andrew, Oct 20). */
+const bandTone = (celsius: number | null | undefined) =>
+  thermalBand(celsius).color;
+
+/** More › This Mac › Hardware (pass 2: a kit card, a plain title, no eyebrow or slogan): the
+ * meters, the two temperatures as kit stats, and the history one fold away. */
 export function HardwareCard({
   h,
   paused,
@@ -239,19 +286,20 @@ export function HardwareCard({
   const [expanded, setExpanded] = useState(false);
   const ram = h?.memoryTotalGB,
     mem = h?.memoryUsedGB;
-  const cpu = fahrenheit(h?.cpuTemp),
-    gpu = fahrenheit(h?.gpuTemp);
+  const unit = useTemperatureUnit();
+  const temps = [
+    { label: 'CPU temperature', celsius: h?.cpuTemp },
+    { label: 'GPU temperature', celsius: h?.gpuTemp },
+  ].filter((t) => !h || t.celsius != null);
+  const alert = h?.thermal === 'Serious' || h?.thermal === 'Critical';
   return (
     <section
-      className={`panel hardware-panel ${h?.thermal === 'Serious' || h?.thermal === 'Critical' ? 'thermal-alert' : ''}`}
+      className={`panel hardware-panel ${alert ? 'thermal-alert' : ''}`}
+      aria-labelledby="hardware-title"
     >
-      <div className="panel-heading">
-        <div>
-          <div className="eyebrow">HARDWARE</div>
-          <h2>Load & temperatures.</h2>
-        </div>
-        <Cpu size={21} className="muted" />
-      </div>
+      <h2 id="hardware-title" className="std-card-title">
+        Hardware
+      </h2>
       <Meter
         label="CPU"
         value={h?.cpuPercent ?? null}
@@ -268,74 +316,53 @@ export function HardwareCard({
         label="Unified memory"
         value={mem != null && ram ? (mem / ram) * 100 : null}
         color="var(--c-f3c57e)"
-        detail={`${num(mem, 1)} of ${num(ram)} GB · ${num(h?.compressedGB, 1)} GB compressed`}
+        detail={`${num(mem, 1)} of ${num(ram)} GB · ${num(h?.compressedGB, 1)} GB compressed · ${num(h?.swapGB, 1)} GB swap`}
       />
-      <div className="temperature-tiles">
-        {[
-          { label: 'CPU', value: cpu },
-          { label: 'GPU', value: gpu },
-        ].map((t) => {
-          const band = thermalBand(t.value);
-          return (
-            <div
-              key={t.label}
-              style={{
-                color: band.color,
-                borderColor: `color-mix(in srgb, ${band.color} 25%, transparent)`,
-                background: `color-mix(in srgb, ${band.color} 4%, transparent)`,
-              }}
-            >
-              <span>
-                <Thermometer size={15} />
-                {t.label}
-              </span>
-              <strong>
-                {num(t.value, 1)}
-                <small>°F</small>
-              </strong>
-              <span>{band.label}</span>
+      {/* No sensors on this Mac: no temperatures, no fan line (TRIM-UI: hide what doesn't
+          apply). */}
+      {temps.length > 0 && (
+        <dl className="std-stats hardware-temps">
+          {temps.map((t) => (
+            <div key={t.label}>
+              <dt>{t.label}</dt>
+              <dd style={{ color: bandTone(t.celsius) }}>
+                {num(temperatureIn(t.celsius, 'C', unit), 1)}
+                {temperatureSymbol(unit)}
+              </dd>
+              <small style={{ color: bandTone(t.celsius) }}>
+                {thermalBand(t.celsius).label}
+              </small>
             </div>
-          );
-        })}
-      </div>
-      <div className="hardware-footer">
-        <span>
-          <Fan size={16} />
-          {h?.fanRPM?.map((n) => num(n)).join(' / ') ?? '—'} RPM
-        </span>
-        <span
-          className={
-            h?.thermal === 'Serious' || h?.thermal === 'Critical'
-              ? 'danger-text'
-              : ''
-          }
-        >
-          Thermal pressure: {h?.thermal ?? 'Unknown'}
-        </span>
-      </div>
-      <div className="temperature-bands">
-        <span style={{ color: 'var(--c-87b9ff)' }}>Cool &lt;104°</span>
-        <span style={{ color: 'var(--c-82efb5)' }}>Normal 104–175°</span>
-        <span style={{ color: 'var(--c-f3c57e)' }}>Warm 176–193°</span>
-        <span style={{ color: 'var(--c-ff8d88)' }}>Hot ≥194°</span>
-      </div>
+          ))}
+          <div>
+            <dt>Thermal pressure</dt>
+            <dd className={alert ? 'danger-text' : undefined}>
+              {h?.thermal ?? 'Unknown'}
+            </dd>
+            {(!h || (h.fanRPM?.length ?? 0) > 0) && (
+              <small>
+                Fan {h?.fanRPM?.map((n) => num(n)).join(' / ') ?? '—'} RPM
+              </small>
+            )}
+          </div>
+        </dl>
+      )}
       <p className="footnote">
-        Display bands, not Apple safety limits. Cooler chips are usually fine.
-        macOS thermal pressure indicates heat stress. Swap {num(h?.swapGB, 1)}{' '}
-        GB.
+        {thermalBandLegend(unit)
+          .map((b) => b.text)
+          .join(' · ')}
+        . Bands are for display, not Apple’s safety limits.
       </p>
-      <Collapsible open={expanded} onOpenChange={setExpanded}>
-        <CollapsibleTrigger className="expand-button">
-          <span>{expanded ? 'Hide' : 'Show'} live hardware history</span>
-          <ChevronDown
-            size={16}
-            style={{ transform: expanded ? 'rotate(180deg)' : 'none' }}
-          />
-        </CollapsibleTrigger>
-        <CollapsibleContent>
+      <StdRows foot>
+        <FoldRow
+          label="Hardware history"
+          line="CPU, GPU and temperatures over time"
+          open={expanded}
+          onToggle={setExpanded}
+        >
           {expanded && <HardwareHistory paused={paused} />}
-        </CollapsibleContent>
-      </Collapsible>
+        </FoldRow>
+      </StdRows>
     </section>
   );
 }
@@ -353,16 +380,14 @@ export function ProcessPanel({ h }: { h: Hardware | undefined }) {
     [h?.processes, sort],
   );
   return (
-    <section className="panel">
+    <section className="panel process-panel">
+      {/* Redesign pass 2: a plain title, no eyebrow or slogan. */}
       <div className="panel-heading">
         <div>
-          <div className="eyebrow">PROCESSES</div>
-          <h2>What’s using your Mac.</h2>
+          <h2>Processes</h2>
         </div>
-        <Gauge size={20} className="muted" />
       </div>
       <div className="chart-toolbar">
-        <span className="muted small">Top processes</span>
         <Choice
           value={sort}
           onChange={setSort}
@@ -411,28 +436,63 @@ export function ProcessPanel({ h }: { h: Hardware | undefined }) {
     </section>
   );
 }
+/** A rate as every rate in the app reads (spec §6): "26¢/h", "4.2¢/h". */
+function centsRate(usdPerHour: number | null | undefined) {
+  if (usdPerHour == null || !Number.isFinite(usdPerHour)) return '—';
+  return `${centsTick(usdPerHour)}/h`;
+}
+function centsTick(usd: number) {
+  return `${usd < 0 ? '−' : ''}${centsText(Math.abs(usd * 100))}`;
+}
+/** Earnings detail › Chart (redesign pass 2, spec §4): the metric and period in the card's
+ * header, the model filter, the chart stacked by model with its legend under it, then the By
+ * model list. How it is counted folds in at the foot. */
+export type EarningsView = { range: Range; metric: string; model: string };
+export const DEFAULT_EARNINGS_VIEW: EarningsView = {
+  range: { preset: '24h' },
+  metric: 'usd',
+  model: ALL_EARNINGS,
+};
+
 export const EarningsPanel = memo(function EarningsPanel({
   m,
   at,
   forecast,
+  ledger,
+  lifetimeJobs,
+  view,
+  onView,
 }: {
   m: Monitor | undefined;
   at: number;
   forecast?: Forecast;
+  /** The hourly ledger's start and Darkbloom's 1,000-job window (lib/history-start). */
+  ledger?: RecordedHistory | null;
+  /** Darkbloom's lifetime count of this account's earnings. */
+  lifetimeJobs?: number | null;
+  /** The chart's window, measure and model, kept by the parent so they survive a switch to
+   * the Days or Credits tab (which unmounts this panel). Without them the panel keeps its own. */
+  view?: EarningsView;
+  onView?: (next: EarningsView) => void;
 }) {
   const screenActive = useScreenActive();
-  const [range, setRange] = useState<Range>({ preset: '24h' }),
-    [metric, setMetric] = useState('usd'),
-    [horizon, setHorizon] = useState('hour'),
-    [breakdown, setBreakdown] = useState('model'),
-    [model, setModel] = useState(ALL_EARNINGS);
+  const [own, setOwn] = useState<EarningsView>(DEFAULT_EARNINGS_VIEW);
+  const { range, metric, model } = view ?? own;
+  const update = onView ?? setOwn;
+  const setRange = (next: Range) => update({ range: next, metric, model });
+  const setMetric = (next: string) => update({ range, metric: next, model });
+  const setModel = (next: string) => update({ range, metric, model: next });
   const filtered = model !== ALL_EARNINGS;
-  const canBreakDown =
-    !filtered && (metric === 'usd' || metric === 'cumulative');
-  const byModel = canBreakDown && breakdown === 'model';
+  const canBreakDown = canBreakDownByModel(metric, model);
   const modelLabel = (name: string) =>
     name === UNATTRIBUTED ? 'Unattributed / adjustments' : shortModel(name);
   const b = bounds(range, at);
+  // A new install's history starts at Darkbloom's newest 1,000 jobs: say so, not a short chart.
+  const historyNote = historyStartNote({
+    history: ledger,
+    range: b,
+    lifetimeJobs,
+  });
   const modelOptions = useMemo(() => {
     const names = new Set(
       m?.hours.flatMap((h) => Object.keys(h.categories)) ?? [],
@@ -456,15 +516,22 @@ export const EarningsPanel = memo(function EarningsPanel({
   const selectedColor = filtered ? modelColor(model) : 'var(--c-82efb5)';
   const hours = useMemo(
     () =>
-      earningsMetrics(
-        filterEarningsHours(
-          m?.hours.filter((h) => h.at + 3600 > b.start && h.at < b.end) ?? [],
-          model,
+      // Hour buckets that straddle the window's edge count for the part inside it.
+      clipEarningsHours(
+        earningsMetrics(
+          filterEarningsHours(
+            m?.hours.filter((h) => h.at + 3600 > b.start && h.at < b.end) ??
+              [],
+            model,
+          ),
+          m?.observedAt ?? m?.updatedAt ?? at,
+          m?.coverageStartedAt,
+          m?.coverageIntervals,
+          (m?.gaps ?? 0) > (m?.coverageIntervals?.length ?? 0),
         ),
+        b.start,
+        b.end,
         m?.observedAt ?? m?.updatedAt ?? at,
-        m?.coverageStartedAt,
-        m?.coverageIntervals,
-        (m?.gaps ?? 0) > (m?.coverageIntervals?.length ?? 0),
       ),
     [m, b.start, b.end, at, model],
   );
@@ -473,26 +540,27 @@ export const EarningsPanel = memo(function EarningsPanel({
       usd: a.usd + h.usd,
       jobs: a.jobs == null || h.jobs == null ? null : a.jobs + h.jobs,
       seconds: a.seconds + h.seconds,
-      work: a.work + h.usd - (h.categories.base_reward ?? 0),
       rateComplete: a.rateComplete && h.rateComplete,
     }),
     {
       usd: 0,
       jobs: 0 as number | null,
       seconds: 0,
-      work: 0,
       rateComplete: true,
     },
   );
   const rateSeconds = total.rateComplete ? total.seconds : 0;
-  const hourlyRateChart = hours.flatMap((hour, index) => {
-    const previous = hours[index - 1];
-    const point = { at: hour.at, perHour: hour.perHour };
-    // Do not bridge missing hourly records or use forecast-only rows as zero earnings.
-    return previous && hour.at > previous.at + 3600
-      ? [{ at: previous.at + 3600, perHour: null }, point]
-      : [point];
-  });
+  // The total adds up only what was recorded: with time missing it reads "at least". An amount
+  // the lifetime total gives for a whole gap inside the period (no hour, no model) is added; never
+  // to one model's total.
+  const coverage = earningsCoverage(
+    { start: b.start, end: Math.min(b.end, at) },
+    m?.coverageIntervals,
+    !filtered,
+  );
+  const partialTotal = !!m && coverage.partial;
+  const recoveredTotal = !!m && metric !== 'perHour' && hasRecovered(coverage);
+  const shownUsd = total.usd + (recoveredTotal ? coverage.recoveredUsd : 0);
   const cumulative = useMemo(
     () =>
       cumulativeEarnings(
@@ -502,9 +570,17 @@ export const EarningsPanel = memo(function EarningsPanel({
       ),
     [hours, m?.observedAt, m?.updatedAt, m?.coverageStartedAt, at],
   );
-  const modelProjection = filterModelProjection(
-    forecast?.modelProjection,
-    model,
+  // At the Manager's number for the one model it projects, tagged with its source.
+  const projected = filterModelProjection(forecast?.modelProjection, model);
+  const projectedModel =
+    projected?.models.length === 1 ? projected.models[0] : null;
+  const expectedNow = useExpectedPay(projectedModel ? [projectedModel] : []);
+  const expectedOne = projectedModel
+    ? (expectedNow?.get(projectedModel) ?? null)
+    : null;
+  const modelProjection = projectionOnExpected(
+    projected,
+    expectedOne?.usdPerHour,
   );
   const perModel = useMemo(
     () =>
@@ -515,6 +591,24 @@ export const EarningsPanel = memo(function EarningsPanel({
       ),
     [hours, m?.observedAt, m?.updatedAt, m?.coverageStartedAt, at],
   );
+  // One row per tracked hour: the combined rate, and each model's part of it.
+  const hourlyRateChart = useMemo(
+    () => hourlyRateRows(hours, perModel.series),
+    [hours, perModel.series],
+  );
+  // Stacked by model whenever the chart can be (spec §4: no Combined choice). Per hour with
+  // only base rewards or older combined totals in the window draws the combined rate instead.
+  const perHourByModel =
+    canBreakDown && metric === 'perHour'
+      ? modelRateState(hourlyRateChart, perModel.series)
+      : 'ready';
+  const byModel = canBreakDown && perHourByModel !== 'noModels';
+  // By model has nothing to draw without a model's rate: show why instead.
+  const rateByModelState =
+    byModel && metric === 'perHour' ? perHourByModel : 'ready';
+  // Per hour, By model: the list leads with each model's average ¢/h (they add up to the
+  // headline's period average).
+  const rateCards = byModel && metric === 'perHour' && rateSeconds > 0;
   const projectionModels = modelProjection?.models ?? [];
   const projectionName = filtered
     ? selectedName
@@ -539,11 +633,8 @@ export const EarningsPanel = memo(function EarningsPanel({
   // subtotal still anchors the dotted forecast exactly, including joint rates.
   const needsProjectionBaseline = byModel;
   const liveRange = b.start < at && (!range.end || range.end >= at);
-  const projectionEnd =
-    range.end ??
-    (horizon === 'hour'
-      ? (forecast?.hourEnd ?? at)
-      : at + Number(horizon) * 3600);
+  // The projection runs to the end of this hour (the horizon picker went in pass 2).
+  const projectionEnd = range.end ?? forecast?.hourEnd ?? at;
   const cumulativeWithProjection = useMemo(
     () =>
       projectedCumulative(
@@ -578,9 +669,7 @@ export const EarningsPanel = memo(function EarningsPanel({
   const labels: Record<string, string> = {
     usd: 'Tracked earnings',
     cumulative: 'Cumulative tracked earnings',
-    perMinute: 'USD per tracked minute',
     perHour: 'Earnings per hour',
-    perJob: 'Average inference earnings / job',
   };
   const showForecast =
     forecast &&
@@ -611,13 +700,13 @@ export const EarningsPanel = memo(function EarningsPanel({
         detail: !modelProjection
           ? model === 'base_reward' || model === UNATTRIBUTED
             ? 'This category shows confirmed earnings only.'
-            : 'A forecast is available only when this model is running on its own; joint-model estimates are not split.'
+            : 'This hour’s estimate is available only when this model is running on its own; joint-model estimates are not split.'
           : projection == null
             ? forecast.earnings.status !== 'ready'
               ? forecast.earnings.detail
               : modelProjection.status !== 'ready'
                 ? modelProjection.detail
-                : 'Waiting for a fresh, recorded current hour to anchor this model’s forecast.'
+                : 'Waiting for a fresh, recorded current hour to anchor this model’s estimate.'
             : modelProjection.detail,
       },
     };
@@ -641,7 +730,9 @@ export const EarningsPanel = memo(function EarningsPanel({
         : hourlyChart;
   // Bars retain real elapsed time when hours are missing. Half-hour padding
   // keeps the first/last bucket fully visible without inventing zero samples.
-  const hourlyBars = metric !== 'cumulative' && metric !== 'perHour';
+  // Earnings per hour is a line, except By model, which stacks hourly bars.
+  const hourlyBars =
+    metric !== 'cumulative' && (metric !== 'perHour' || byModel);
   const firstAt = plottedRows[0]?.at ?? at;
   const lastAt = plottedRows.at(-1)?.at ?? at;
   const edgePadding = hourlyBars || firstAt === lastAt ? 1800 : 0;
@@ -669,33 +760,47 @@ export const EarningsPanel = memo(function EarningsPanel({
     return Math.max(maximum, positive, Math.abs(negative), predicted);
   }, 0);
   const axisPrecision = currencyAxisPrecision(axisMaximum);
+  // Per hour reads in ¢/h like every rate; the totals stay in $.
+  const axisTick = (v: number) =>
+    metric === 'perHour' ? centsTick(v) : money(v, axisPrecision);
+  const projectedBy = hasProjection
+    ? new Date(projectedEnd.at * 1000).toLocaleString([], {
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+      })
+    : '';
   return (
-    <section className="panel earnings-panel">
-      <div className="panel-heading">
-        <div>
-          <div className="eyebrow">EARNINGS</div>
-          <h2>
-            {metric === 'cumulative'
-              ? 'Cumulative earnings.'
-              : metric === 'perHour'
-                ? 'Earnings per hour.'
-                : 'Earnings over time.'}
-          </h2>
+    <section className="panel std-card earnings-panel earnings-detail">
+      <header className="earnings-detail-head">
+        <h2 className="std-card-title">
+          Earnings
+          <InfoTip label="About this chart" className="align-start">
+            Your confirmed credits, saved on this Mac by the hour. Base rewards
+            are included and shown apart.
+          </InfoTip>
+        </h2>
+        <div className="earnings-detail-pickers">
+          <Choice
+            label="Earnings chart metric"
+            value={metric}
+            onChange={setMetric}
+            options={[
+              { value: 'usd', label: 'Earnings' },
+              { value: 'cumulative', label: 'Cumulative' },
+              { value: 'perHour', label: 'Per hour' },
+            ]}
+          />
+          <RangePicker
+            value={range}
+            onChange={setRange}
+            label="Earnings range"
+            presets={EARNINGS_RANGES}
+          />
         </div>
-      </div>
-      <div className="chart-toolbar">
-        <Choice
-          label="Earnings chart metric"
-          value={metric}
-          onChange={setMetric}
-          options={[
-            { value: 'usd', label: 'Earnings' },
-            { value: 'cumulative', label: 'Cumulative earnings' },
-            { value: 'perMinute', label: 'USD / minute' },
-            { value: 'perHour', label: 'Earnings per hour' },
-            { value: 'perJob', label: 'USD / job' },
-          ]}
-        />
+      </header>
+      <div className="earnings-detail-filter">
         <Choice
           label="Filter earnings by model"
           value={model}
@@ -711,80 +816,52 @@ export const EarningsPanel = memo(function EarningsPanel({
             })),
           ]}
         />
-        {canBreakDown && (
-          <Choice
-            label="Earnings model breakdown"
-            value={breakdown}
-            onChange={setBreakdown}
-            options={[
-              { value: 'model', label: 'By model' },
-              { value: 'combined', label: 'Combined total' },
-            ]}
-          />
-        )}
-        <RangePicker value={range} onChange={setRange} label="Earnings range" />
-        {metric === 'cumulative' && liveRange && !range.end && (
-          <Choice
-            label="Projection horizon"
-            value={horizon}
-            onChange={setHorizon}
-            options={[
-              { value: 'hour', label: 'Project to hour end' },
-              { value: '1', label: 'Project next 1h' },
-              { value: '6', label: 'Project next 6h' },
-              { value: '24', label: 'Project next 24h' },
-            ]}
-          />
-        )}
       </div>
       <div className="chart-summary">
         <strong>
           {metric === 'perHour'
-            ? `${money(rateSeconds ? total.usd / (rateSeconds / 3600) : null)} / hr`
-            : metric === 'perMinute'
-              ? `${money(rateSeconds ? total.usd / (rateSeconds / 60) : null)} / min`
-              : metric === 'perJob'
-                ? `${money(total.jobs ? total.work / total.jobs : null)} / job`
-                : m
-                  ? money(total.usd)
-                  : '—'}
+            ? centsRate(periodRate(total.usd, rateSeconds))
+            : m
+              ? `${partialTotal ? '≥ ' : ''}${money(shownUsd)}${partialTotal ? '*' : ''}`
+              : '—'}
         </strong>
         <span>
-          {['perHour', 'perMinute', 'perJob'].includes(metric)
-            ? 'Period average · '
-            : ''}
-          {selectedName} ·{' '}
-          {total.jobs == null
-            ? 'Job count unavailable'
-            : `${num(total.jobs)} tracked jobs`}
+          {metric === 'perHour' ? 'Period average · ' : ''}
+          {/* The ledger is the account's hourly totals: every Mac on it, not just this one
+              (Overview's Today and Days are this Mac's). */}
+          {selectedName} · all Macs ·{' '}
+          {/* Before the first snapshot there is no ledger yet: never a zero. */}
+          {!m
+            ? 'Loading earnings…'
+            : total.jobs == null
+              ? 'Job count unavailable'
+              : `${partialTotal || recoveredTotal ? '≥ ' : ''}${num(total.jobs)} jobs`}
+          {partialTotal && metric !== 'perHour' && (
+            <span title={PARTIAL_TOTAL_DETAIL}>
+              {' '}
+              · * {partialTotalNote(coverage.missingSeconds, 'this period')}
+            </span>
+          )}
+          {recoveredTotal && (
+            <span title={RECOVERED_TOTAL_DETAIL}>
+              {' '}
+              ·{' '}
+              {recoveredTotalNote(
+                money(coverage.recoveredUsd),
+                coverage.recoveredSeconds,
+              )}
+            </span>
+          )}
         </span>
       </div>
-      <div className="earnings-stat-strip">
-        <div>
-          <span>Avg. inference / job</span>
-          <strong>{money(total.jobs ? total.work / total.jobs : null)}</strong>
-        </div>
-        <div>
-          <span>Per tracked minute</span>
-          <strong>
-            {money(rateSeconds ? total.usd / (rateSeconds / 60) : null)}
-          </strong>
-        </div>
-        <div>
-          <span>Per tracked hour</span>
-          <strong>
-            {money(rateSeconds ? total.usd / (rateSeconds / 3600) : null)}
-          </strong>
-        </div>
-      </div>
       <div className="earnings-chart">
-        {!screenActive ? null : (metric !== 'perJob' ||
-            hours.some((h) => h.perJob != null)) &&
-          (metric === 'cumulative'
-            ? cumulative.length
-            : metric === 'perHour'
-              ? hourlyRateChart.length
-              : chartHours.length) ? (
+        {!screenActive ? null : (
+            metric === 'cumulative'
+              ? cumulative.length
+              : metric === 'perHour'
+                ? hourlyRateChart.length && rateByModelState === 'ready'
+                : chartHours.length
+          ) ? (
           <ResponsiveContainer
             width="100%"
             height="100%"
@@ -792,13 +869,15 @@ export const EarningsPanel = memo(function EarningsPanel({
             initialDimension={{ width: 600, height: 206 }}
           >
             <ComposedChart<{ at: number }>
-              key={`${JSON.stringify(range)}:${metric}:${model}:${breakdown}:${horizon}`}
+              key={`${JSON.stringify(range)}:${metric}:${model}`}
               stackOffset="sign"
               data={plottedRows}
               margin={{
                 top: metric === 'cumulative' && hasProjection ? 28 : 15,
                 right: 16,
-                left: -12,
+                // The y-axis labels start at the card's padding, as the title does (pass 3,
+                // mac P3): no negative margin, and the axis as wide as its longest label.
+                left: 0,
                 bottom: 0,
               }}
             >
@@ -845,17 +924,14 @@ export const EarningsPanel = memo(function EarningsPanel({
                       value: 'Now',
                       position: 'insideTopLeft',
                       fill: 'var(--c-d8cce7)',
-                      fontSize: 13,
+                      fontSize: 12,
                     }}
                   />
                 </>
               )}
               <YAxis
-                tickFormatter={(v) => money(v, axisPrecision)}
-                width={Math.max(
-                  65,
-                  money(axisMaximum, axisPrecision).length * 7 + 10,
-                )}
+                tickFormatter={axisTick}
+                width={Math.ceil(axisTick(axisMaximum).length * 6.6) + 8}
                 tick={{ fill: 'var(--c-8997aa)', fontSize: 12 }}
                 axisLine={false}
                 tickLine={false}
@@ -866,9 +942,24 @@ export const EarningsPanel = memo(function EarningsPanel({
                   border: '1px solid var(--c-354153)',
                   borderRadius: 10,
                 }}
-                labelFormatter={(v) =>
-                  new Date(Number(v) * 1000).toLocaleString()
-                }
+                labelFormatter={(v, payload) => {
+                  if (metric !== 'usd')
+                    return new Date(Number(v) * 1000).toLocaleString();
+                  // Hourly dollar bars: the hour's total follows the time.
+                  const time = new Date(Number(v) * 1000).toLocaleString([], {
+                    year: 'numeric',
+                    month: 'numeric',
+                    day: 'numeric',
+                    hour: 'numeric',
+                    minute: '2-digit',
+                  });
+                  return hourTooltipTitle(
+                    time,
+                    payload?.[0]?.payload,
+                    at,
+                    money,
+                  );
+                }}
                 formatter={(v, name, item) => {
                   const key = String(item.dataKey ?? '');
                   const amounts = series.map(
@@ -880,7 +971,7 @@ export const EarningsPanel = memo(function EarningsPanel({
                   );
                   const share = shares && index >= 0 ? shares[index] : null;
                   return [
-                    `${money(Number(v))}${metric === 'perHour' ? ' / hr' : ''}${share != null ? ` · ${num(share, 1)}% of ${metric === 'cumulative' ? 'total so far' : 'hour total'}` : ''}`,
+                    `${metric === 'perHour' ? centsRate(Number(v)) : money(Number(v))}${share != null ? ` · ${num(share, 1)}% of ${metric === 'cumulative' ? 'total so far' : 'hour total'}` : ''}`,
                     name === 'projected'
                       ? 'Estimated remaining earnings'
                       : name === 'predicted'
@@ -1012,163 +1103,94 @@ export const EarningsPanel = memo(function EarningsPanel({
           </ResponsiveContainer>
         ) : (
           <div className="empty">
-            {metric === 'perJob' && hours.length
-              ? model === 'base_reward' || model === UNATTRIBUTED
-                ? 'This category has no model-attributed inference job average.'
-                : total.jobs == null
-                  ? 'Per-model job counts are unavailable for these historical records.'
-                  : 'No recorded inference jobs for this selection.'
-              : 'No tracked earnings in this window.'}
+            {!m
+              ? 'Loading earnings…'
+              : metric === 'perHour' && hourlyRateChart.length
+                ? 'No per-model rate in this window: its hours have no tracked time or a coverage gap. Confirmed amounts are listed below.'
+                : 'No tracked earnings in this window.'}
           </div>
         )}
       </div>
-      {byModel && (
-        <p className="model-chart-caption">
-          {metric === 'cumulative'
-            ? 'Each stacked bar shows the total earned so far in this period; colors show each model’s contribution.'
-            : 'Each stacked bar shows an hour’s earnings; colors show each model’s contribution.'}{' '}
-          Hover or tap for amounts and shares. Base rewards stay separate.
-          {metric === 'cumulative' && hasProjection
-            ? ` The solid ${projectionName} line joins its dotted projection at the same confirmed amount.`
-            : ''}
-        </p>
-      )}
-      {metric === 'cumulative' && (
-        <>
-          <div className="projection-legend">
-            <span>
-              <i />
-              {byModel ? 'Confirmed · by model' : 'Confirmed earnings'}
-            </span>
-            {needsProjectionBaseline && hasProjection && (
-              <span>
-                <i
-                  className="confirmed-total"
-                  style={{ background: projectionColor }}
-                />
-                Confirmed {projectionName}
-              </span>
-            )}
-            {hasProjection && (
-              <span style={{ color: projectionColor }}>
-                <i
-                  className="model-dotted"
-                  style={{ borderColor: projectionColor }}
-                />
-                Projected {projectionName}
-              </span>
-            )}
-          </div>
-          <div className="forecast-summary earnings">
-            <div className="forecast-title">
-              <span className="forecast-dot" />
-              Current-model projection
-            </div>
-            {hasProjection ? (
-              <>
-                <div className="forecast-values">
-                  <div>
-                    <span>Expected {projectionName}</span>
-                    <strong>≈{money(projectedEnd.predicted)}</strong>
-                  </div>
-                  <div>
-                    <span>By</span>
-                    <strong>
-                      {new Date(projectedEnd.at * 1000).toLocaleString([], {
-                        month: 'short',
-                        day: 'numeric',
-                        hour: 'numeric',
-                        minute: '2-digit',
-                      })}
-                    </strong>
-                  </div>
-                </div>
-                <p className="forecast-explanation">
-                  Estimated inference pace: ≈
-                  {money(modelProjection?.ratePerHour)} / hour.{' '}
-                  {modelProjection?.models.map(shortModel).join(' + ')} ·{' '}
-                  {num(modelProjection?.hours, 1)} observed hours across{' '}
-                  {plural(modelProjection?.days, 'day')}.{' '}
-                  {modelProjection?.detail} Assumes these models stay online.
-                  This is an estimate, not a guaranteed payout.
-                  {range.end && range.end > at + 86400
-                    ? ' Projection is limited to the next 24 hours.'
-                    : ''}
-                </p>
-              </>
-            ) : (
-              <p className="forecast-unavailable">
-                {!liveRange
-                  ? 'Historical periods show confirmed earnings only. Choose a live period to project the currently running models.'
-                  : filtered && !modelProjection
-                    ? (earningsForecast?.earnings.detail ??
-                      'No projection for this selection.')
-                    : modelProjection?.status !== 'ready'
-                      ? (modelProjection?.detail ??
-                        'Waiting for model earnings history.')
-                      : 'Waiting for a fresh recorded hour to anchor the projection.'}
-              </p>
-            )}
-          </div>
-          <p className="footnote cumulative-note">
-            {filtered && (model === 'base_reward' || model === UNATTRIBUTED)
-              ? 'This category shows confirmed earnings only.'
-              : filtered
-                ? 'The projection starts at this model’s confirmed earnings. Base rewards and other models are excluded.'
-                : byModel
-                  ? 'The projection starts at the serving models’ confirmed earnings; other models and base rewards stay separate.'
-                  : 'The projection starts at the confirmed combined total, including base rewards.'}{' '}
-            Future estimates add inference earnings only. Gaps mark missing
-            hourly records.
-          </p>
-        </>
-      )}
-      {metric === 'usd' && (
+      <HistoryStartNote note={historyNote} />
+      {/* The legend, under the chart (spec §4). */}
+      {metric === 'cumulative' ? (
         <div className="projection-legend">
           <span>
             <i />
-            Earned
+            {byModel ? 'Confirmed · by model' : 'Confirmed earnings'}
           </span>
-          {showForecast && earningsForecast?.earnings.status === 'ready' && (
+          {needsProjectionBaseline && hasProjection && (
             <span>
-              <i className="faint" />
-              Estimated rest of this hour
+              <i
+                className="confirmed-total"
+                style={{ background: projectionColor }}
+              />
+              Confirmed {projectionName}
+            </span>
+          )}
+          {hasProjection && (
+            <span style={{ color: projectionColor }}>
+              <i
+                className="model-dotted"
+                style={{ borderColor: projectionColor }}
+              />
+              Projected {projectionName}
             </span>
           )}
         </div>
+      ) : (
+        <div className="projection-legend">
+          {byModel ? (
+            series.map((s) => (
+              <span key={s.model}>
+                <i style={{ background: s.color }} />
+                {modelLabel(s.model)}
+              </span>
+            ))
+          ) : (
+            <span>
+              <i style={{ background: selectedColor }} />
+              {metric === 'perHour' ? 'Earned per hour' : 'Earned'}
+            </span>
+          )}
+          {metric === 'usd' &&
+            showForecast &&
+            earningsForecast?.earnings.status === 'ready' && (
+              <span>
+                <i className="faint" />
+                Estimated rest of this hour
+              </span>
+            )}
+        </div>
       )}
-      {m?.liveCredits && (
-        <p className="footnote">
-          {m.liveCredits.status === 'synced'
-            ? 'Live confirmed credits are included between Monitor updates.'
-            : m.liveCredits.status === 'partial'
-              ? 'Known new credits are included; tracking coverage has not fully caught up.'
-              : m.liveCredits.status === 'stale'
-                ? 'Showing saved confirmed credits while earnings reconnect.'
-                : m.liveCredits.detail}{' '}
-          The same ledger updates every earnings view. Hourly source precision
-          is unchanged.
+      {/* Cumulative: where the dotted line ends, the one estimate on this card. */}
+      {metric === 'cumulative' && (
+        <p className="earnings-detail-projection">
+          {hasProjection ? (
+            <>
+              Projected {projectionName}:{' '}
+              <strong>≈{money(projectedEnd.predicted)}</strong> by {projectedBy}
+            </>
+          ) : !liveRange ? (
+            'A past period shows confirmed earnings only.'
+          ) : filtered && !modelProjection ? (
+            (earningsForecast?.earnings.detail ??
+            'No projection for this selection.')
+          ) : modelProjection?.status !== 'ready' ? (
+            (modelProjection?.detail ?? 'Waiting for model earnings history.')
+          ) : (
+            'Waiting for a fresh recorded hour to anchor the projection.'
+          )}
         </p>
       )}
-      {!total.rateComplete && (
-        <p className="footnote">
-          Rate unavailable for this period: a coverage gap affects its hourly
-          earnings. Confirmed amounts remain included.
-        </p>
-      )}
-      {(metric === 'perHour' || metric === 'perMinute') && (
-        <p className="footnote">
-          {filtered
-            ? 'Selected earnings per tracked time, including periods when other models ran.'
-            : 'Rates include base rewards.'}{' '}
-          Partial hours use observed time; gaps mark missing records.
-        </p>
-      )}
-      {showForecast && metric !== 'cumulative' && metric !== 'perHour' && (
-        <ForecastSummary value={earningsForecast} kind="earnings" />
-      )}
-      {byModel && (
-        <p className="model-period-caption">Share of the selected period</p>
+      {series.length > 0 && (
+        <h3 className="model-period-caption">
+          {rateCards
+            ? 'By model · average per hour'
+            : recoveredTotal
+              ? 'By model · share of what was recorded'
+              : 'By model · share of the period'}
+        </h3>
       )}
       <div className={`earnings-breakdown${byModel ? ' with-shares' : ''}`}>
         {series.map((s, index) => (
@@ -1177,15 +1199,20 @@ export const EarningsPanel = memo(function EarningsPanel({
               <i style={{ background: s.color }} />
               {modelLabel(s.model)}
             </span>
-            <strong>{money(s.usd)}</strong>
+            <strong>
+              {rateCards
+                ? centsRate(periodRate(s.usd, rateSeconds))
+                : money(s.usd)}
+            </strong>
             <small className="model-contribution">
+              {rateCards ? `${money(s.usd)} earned · ` : ''}
               {periodShares
-                ? `${num(periodShares[index], 1)}% of period earnings`
+                ? `${num(periodShares[index], 1)}% of ${recoveredTotal ? 'recorded' : 'period'} earnings`
                 : series.some((s) => s.usd < 0)
                   ? 'Share unavailable with negative adjustments'
                   : 'No earnings in this period'}
               {hasProjection && modelProjection?.models.includes(s.model)
-                ? ' · Forecast model'
+                ? ' · in projection'
                 : ''}
             </small>
             {byModel && periodShares && (
@@ -1201,19 +1228,113 @@ export const EarningsPanel = memo(function EarningsPanel({
           </div>
         ))}
       </div>
-      <p className="footnote">
-        Hourly source: includes the entire boundary hours. Rates use observed
-        time within those hours; inference/job excludes base rewards. History
-        begins{' '}
-        {m?.coverageStartedAt
-          ? new Date(m.coverageStartedAt * 1000).toLocaleString()
-          : 'when available'}
-        . {m?.gaps ? `${m.gaps} coverage gaps may reduce tracked totals.` : ''}
-        {filtered
-          ? ' Only this selection is included in the chart and summary. Older missing category job counts remain unavailable; unlabeled earnings stay in Unattributed / adjustments.'
-          : ''}
-        {m?.status === 'stale' ? ' History is stale.' : ''}
-      </p>
+      {!total.rateComplete && (
+        <p className="footnote">
+          <span className="pulse-gap-marker" title={GAP_SENTENCE}>
+            gap · rate unavailable
+          </span>
+        </p>
+      )}
+      {/* The chart's explanations, folded at the foot (spec §3: one ⓘ, two short sentences). */}
+      <StdRows foot>
+        <FoldRow label="How it’s counted">
+          {byModel && rateByModelState === 'ready' && (
+            <p>Base rewards stay separate.</p>
+          )}
+          {m?.liveCredits && (
+            <p>
+              {m.liveCredits.status === 'synced'
+                ? 'Live confirmed credits are included between Monitor updates.'
+                : m.liveCredits.status === 'partial'
+                  ? 'Known new credits are included; tracking coverage has not fully caught up.'
+                  : m.liveCredits.status === 'stale'
+                    ? 'Showing saved confirmed credits while earnings reconnect.'
+                    : m.liveCredits.detail}{' '}
+              The same ledger updates every earnings view.
+            </p>
+          )}
+          {!total.rateComplete && <p>{GAP_SENTENCE}</p>}
+          {partialTotal && <p>{PARTIAL_TOTAL_DETAIL}</p>}
+          {recoveredTotal && <p>{RECOVERED_TOTAL_DETAIL}</p>}
+          {metric === 'perHour' && (
+            <p>
+              {filtered
+                ? 'Selected earnings per tracked time, including periods when other models ran.'
+                : byModel
+                  ? 'Each model’s ¢/h is what it earned in the hour over the hour’s full tracked time, including time when other models ran; a mid-hour switch splits the bar by what each model earned. The models and base rewards add up to the combined rate. An hour where a model recorded nothing is left blank.'
+                  : 'Rates include base rewards.'}{' '}
+              Partial hours use observed time; gaps mark missing records.
+            </p>
+          )}
+          {metric === 'cumulative' && (
+            <>
+              {byModel && rateByModelState === 'ready' && hasProjection && (
+                <p className="model-chart-caption">
+                  The solid {projectionName} line joins its dotted projection at
+                  the same confirmed amount.
+                </p>
+              )}
+              {hasProjection && (
+                <p className="forecast-explanation">
+                  Estimated inference earnings: ≈
+                  {centsRate(modelProjection?.ratePerHour)}
+                  {expectedOne && (
+                    <>
+                      {' '}
+                      <SourceTag
+                        source={expectedOne}
+                        title={`${modelProjection?.models.map(shortModel).join(' + ')} · ≈${centsRate(modelProjection?.ratePerHour)}`}
+                      />
+                    </>
+                  )}
+                  .{' '}
+                  {modelProjection?.models.map(shortModel).join(' + ')} ·{' '}
+                  {expectedOne ? (
+                    'the Manager’s estimate for the next hour. '
+                  ) : (
+                    <>
+                      {num(modelProjection?.hours, 1)} observed hours across{' '}
+                      {plural(modelProjection?.days, 'day')}.{' '}
+                      {modelProjection?.detail}{' '}
+                    </>
+                  )}
+                  Assumes these models stay online.
+                  This is an estimate, not a guaranteed payout.
+                  {range.end && range.end > at + 86400
+                    ? ' Projection is limited to the next 24 hours.'
+                    : ''}
+                </p>
+              )}
+              <p className="cumulative-note">
+                {filtered && (model === 'base_reward' || model === UNATTRIBUTED)
+                  ? 'This category shows confirmed earnings only.'
+                  : filtered
+                    ? 'The projection starts at this model’s confirmed earnings. Base rewards and other models are excluded.'
+                    : byModel
+                      ? 'The projection starts at the serving models’ confirmed earnings; other models and base rewards stay separate.'
+                      : 'The projection starts at the confirmed combined total, including base rewards.'}{' '}
+                Future estimates add inference earnings only. Gaps mark missing
+                hourly records.
+              </p>
+            </>
+          )}
+          <p>
+            Hourly source: includes the entire boundary hours. Rates use
+            observed time within those hours. History begins{' '}
+            {m?.coverageStartedAt
+              ? new Date(m.coverageStartedAt * 1000).toLocaleString()
+              : 'when available'}
+            .{' '}
+            {m?.gaps
+              ? `${m.gaps} coverage gaps may reduce tracked totals.`
+              : ''}
+            {filtered
+              ? ' Only this selection is included in the chart and summary. Older missing category job counts remain unavailable; unlabeled earnings stay in Unattributed / adjustments.'
+              : ''}
+            {m?.status === 'stale' ? ' History is stale.' : ''}
+          </p>
+        </FoldRow>
+      </StdRows>
     </section>
   );
 });
@@ -1232,7 +1353,9 @@ export const CreditsPanel = memo(function CreditsPanel({
       return readCreditPreferences(null);
     }
   });
-  const { sort, category, limit, view, showSummary } = preferences;
+  // Earnings detail › Credits is the list (redesign pass 2): the Model leaderboard went, and a
+  // saved leaderboard choice reads as the list.
+  const { sort, category, limit, showSummary } = preferences;
   const [model, setModel] = useState('');
   const [page, setPage] = useState(1),
     [range, setRange] = useState<Range>({ preset: 'all' });
@@ -1335,22 +1458,13 @@ export const CreditsPanel = memo(function CreditsPanel({
   const pages = Math.max(1, Math.ceil((data?.count ?? 0) / Number(limit)));
   const previousDisabled = !data || page <= 1;
   const nextDisabled = !data || page >= pages;
-  const leaderboard = (data?.leaderboard ?? []).filter(
-    (row) => row.model !== 'base_reward',
-  );
   function resetPage() {
     setPage(1);
     setBrowseWindow(null);
   }
   return (
-    <section className="panel credits-panel">
-      <div className="panel-heading">
-        <div>
-          <div className="eyebrow">RECENT CREDITS</div>
-          <h2>Your credits, a little clearer.</h2>
-        </div>
-        <CircleDollarSign size={20} className="muted" />
-      </div>
+    <section className="panel std-card credits-panel">
+      <h2 className="std-card-title">Credit history</h2>
       <div className="chart-toolbar">
         <Choice
           label="Credit sort order"
@@ -1420,63 +1534,56 @@ export const CreditsPanel = memo(function CreditsPanel({
         {creditSortOptions.find((o) => o.value === sort)?.label.toLowerCase()} ·
         account-level history
       </p>
-      <div className="credit-view-options">
-        <div className="app-result-toggle" aria-label="Credit view">
-          <button
-            type="button"
-            aria-pressed={view === 'list'}
-            onClick={() => setPreferences((p) => ({ ...p, view: 'list' }))}
-          >
-            Credit list
-          </button>
-          <button
-            type="button"
-            aria-pressed={view === 'models'}
-            onClick={() => setPreferences((p) => ({ ...p, view: 'models' }))}
-          >
-            Model leaderboard
-          </button>
-        </div>
-        <label>
-          <input
-            type="checkbox"
-            checked={showSummary}
-            onChange={(e) =>
-              setPreferences((p) => ({ ...p, showSummary: e.target.checked }))
-            }
-          />
-          Show summary
-        </label>
-      </div>
-      {showSummary && data && (
-        <div
-          className="credit-summary"
-          aria-label="Credit statistics for selected range"
+      {/* The selection's summary, folded (one fold style); open or closed is remembered. */}
+      <StdRows>
+        <FoldRow
+          className="credit-summary-fold"
+          label="Summary"
+          line="Totals for this selection"
+          open={showSummary}
+          onToggle={(open) =>
+            setPreferences((p) =>
+              p.showSummary === open ? p : { ...p, showSummary: open },
+            )
+          }
         >
-          <div>
-            <span>Inference credits</span>
-            <strong>{money(data.summary.inferenceUsd)}</strong>
-            <small>{num(data.count)} credits in this selection</small>
-          </div>
-          <div>
-            <span>Base rewards</span>
-            <strong>{money(data.summary.baseRewardUsd)}</strong>
-            <small>Kept separate from model earnings</small>
-          </div>
-          <div>
-            <span>Average credit</span>
-            <strong>{money(data.summary.averageUsd)}</strong>
-            <small>Across the full filtered range</small>
-          </div>
-          <div>
-            <span>Largest credit</span>
-            <strong>{money(data.summary.maxUsd)}</strong>
-            <small>
-              {num(data.summary.outputTokens)} reported output tokens in range
-            </small>
-          </div>
-        </div>
-      )}
+          {showSummary && data && (
+            <div
+              className="credit-summary"
+              aria-label="Credit statistics for selected range"
+            >
+              <div>
+                <span>Inference credits</span>
+                <strong>{money(data.summary.inferenceUsd)}</strong>
+                <small>
+                  {num(data.count)} credits in this selection
+                  {data.summary.tinyCount
+                    ? `, ${num(data.summary.tinyCount)} of them paid $0.000002 or less`
+                    : ''}
+                </small>
+              </div>
+              <div>
+                <span>Base rewards</span>
+                <strong>{money(data.summary.baseRewardUsd)}</strong>
+                <small>Kept separate from model earnings</small>
+              </div>
+              <div>
+                <span>Average credit</span>
+                <strong>{money(data.summary.averageUsd)}</strong>
+                <small>Across the full filtered range</small>
+              </div>
+              <div>
+                <span>Largest credit</span>
+                <strong>{money(data.summary.maxUsd)}</strong>
+                <small>
+                  {num(data.summary.outputTokens)} reported output tokens in
+                  range
+                </small>
+              </div>
+            </div>
+          )}
+        </FoldRow>
+      </StdRows>
       <p className="footnote">
         {browseWindow
           ? `Browsing credits through ${new Date(browseWindow.end * 1000).toLocaleString()}. Return to page 1 for the latest arrivals.`
@@ -1494,51 +1601,9 @@ export const CreditsPanel = memo(function CreditsPanel({
             : 'Retrying automatically.'}
         </p>
       )}
-      {view === 'models' && (
-        <div className="credit-leaderboard" aria-label="Model leaderboard">
-          <p className="footnote">
-            Ranked by confirmed inference dollars in this selection. Account
-            totals can include several Macs; this is not an earnings-per-hour
-            comparison or a model recommendation. Base rewards remain separate.
-          </p>
-          {leaderboard.map((row, index) => (
-            <div className="credit-rank-row" key={JSON.stringify(row.model)}>
-              <span className="credit-rank">{index + 1}</span>
-              <div>
-                <strong>
-                  {row.model ? shortModel(row.model) : 'Unattributed'}
-                </strong>
-                <small>
-                  {num(row.count)} credits · {num(row.outputTokens)} reported
-                  output tokens
-                </small>
-                <div className="credit-rank-track" aria-hidden="true">
-                  <i
-                    style={{
-                      width: `${data && data.summary.inferenceUsd > 0 ? Math.min(100, Math.max(0, (row.usd / data.summary.inferenceUsd) * 100)) : 0}%`,
-                      background: modelColor(row.model ?? 'unattributed'),
-                    }}
-                  />
-                </div>
-              </div>
-              <strong>{money(row.usd)}</strong>
-            </div>
-          ))}
-          {data && !leaderboard.length && (
-            <p className="empty">No inference credits in this selection.</p>
-          )}
-        </div>
-      )}
-      <div
-        className="credits credits-scroll"
-        hidden={view !== 'list'}
-        aria-busy={!data && !error}
-      >
+      <div className="credits credits-scroll" aria-busy={!data && !error}>
         {data?.entries.map((entry) => (
           <div className="credit-row" key={entry.id}>
-            <span className="credit-icon">
-              <Check size={15} />
-            </span>
             <div>
               <strong>
                 {entry.model ? shortModel(entry.model) : 'Unattributed'}
@@ -1570,48 +1635,46 @@ export const CreditsPanel = memo(function CreditsPanel({
           </div>
         )}
       </div>
-      {view === 'list' && (
-        <Pagination aria-label="Credit history pages">
-          <PaginationContent>
-            <PaginationItem>
-              <PaginationPrevious
-                href="#"
-                aria-disabled={previousDisabled}
-                tabIndex={previousDisabled ? -1 : 0}
-                onClick={(e) => {
-                  e.preventDefault();
-                  if (!previousDisabled) {
-                    setPage(page - 1);
-                    if (page === 2) setBrowseWindow(null);
-                  }
-                }}
-              />
-            </PaginationItem>
-            <PaginationItem>
-              <span className="page-number">
-                {page} / {data ? pages : '…'}
-              </span>
-            </PaginationItem>
-            <PaginationItem>
-              <PaginationNext
-                href="#"
-                aria-disabled={nextDisabled}
-                tabIndex={nextDisabled ? -1 : 0}
-                onClick={(e) => {
-                  e.preventDefault();
-                  if (!nextDisabled) {
-                    // Reuse the window that produced page 1, not the later click
-                    // time, so new arrivals cannot move its last row onto page 2.
-                    if (page === 1)
-                      setBrowseWindow(saved?.window ?? bounds(range));
-                    setPage(page + 1);
-                  }
-                }}
-              />
-            </PaginationItem>
-          </PaginationContent>
-        </Pagination>
-      )}
+      <Pagination aria-label="Credit history pages">
+        <PaginationContent>
+          <PaginationItem>
+            <PaginationPrevious
+              href="#"
+              aria-disabled={previousDisabled}
+              tabIndex={previousDisabled ? -1 : 0}
+              onClick={(e) => {
+                e.preventDefault();
+                if (!previousDisabled) {
+                  setPage(page - 1);
+                  if (page === 2) setBrowseWindow(null);
+                }
+              }}
+            />
+          </PaginationItem>
+          <PaginationItem>
+            <span className="page-number">
+              {page} / {data ? pages : '…'}
+            </span>
+          </PaginationItem>
+          <PaginationItem>
+            <PaginationNext
+              href="#"
+              aria-disabled={nextDisabled}
+              tabIndex={nextDisabled ? -1 : 0}
+              onClick={(e) => {
+                e.preventDefault();
+                if (!nextDisabled) {
+                  // Reuse the window that produced page 1, not the later click
+                  // time, so new arrivals cannot move its last row onto page 2.
+                  if (page === 1)
+                    setBrowseWindow(saved?.window ?? bounds(range));
+                  setPage(page + 1);
+                }
+              }}
+            />
+          </PaginationItem>
+        </PaginationContent>
+      </Pagination>
       <p className="footnote">
         The API supplies the latest 1,000 credits; new credits are saved
         locally. Available since{' '}

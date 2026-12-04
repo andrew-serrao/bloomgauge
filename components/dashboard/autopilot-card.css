@@ -1,0 +1,107 @@
+/* Darkbloom Autopilot's card (autopilot-card.tsx), styled like the stall-recovery card. */
+.autopilot-card {
+  margin: 0 0 16px;
+  padding: 16px 20px;
+  border: 1px solid var(--c-293643);
+  border-left: 3px solid var(--c-94a6b7);
+  border-radius: 10px;
+  background: var(--c-121a22);
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.autopilot-card.active,
+.autopilot-card.transitioning {
+  border-left-color: var(--c-82efb5);
+}
+.autopilot-card.paused,
+.autopilot-card.recovering {
+  border-left-color: var(--c-f3c57e);
+}
+/* The compact card inside the home's Now card (redesign pass 2): the kit's tokens, neutral
+   (Autopilot's phase is its words, not a colour). */
+.autopilot-card.compact {
+  margin: 0 0 var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-control);
+}
+.autopilot-card.compact .autopilot-head strong {
+  color: var(--text-1);
+}
+.autopilot-card.compact .autopilot-head small {
+  color: var(--text-3);
+}
+.autopilot-card.compact p {
+  margin: var(--space-1) 0 var(--space-2);
+  color: var(--text-2);
+}
+.autopilot-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+.autopilot-head strong {
+  color: var(--c-dfe8ee);
+  font-weight: 600;
+}
+.autopilot-head small {
+  color: var(--c-94a6b7);
+  font-size: 12px;
+}
+.autopilot-card p {
+  margin: 8px 0 8px;
+  color: var(--c-c8d4dc);
+}
+.autopilot-card p.small {
+  font-size: 14px;
+}
+.autopilot-card .footnote {
+  margin-top: 4px;
+}
+.autopilot-confirm {
+  margin: 12px 0 4px;
+  padding: 12px 16px;
+  border: 1px solid var(--c-655031);
+  border-radius: 10px;
+  background: var(--c-2c2419);
+}
+.autopilot-confirm p {
+  margin: 0 0 12px;
+  color: var(--c-f3c57e);
+}
+.autopilot-confirm strong {
+  font-weight: 600;
+}
+.autopilot-result {
+  margin: 8px 0;
+}
+.autopilot-result.failed p,
+.autopilot-result.unconfirmed p {
+  color: var(--c-f3c57e);
+}
+.autopilot-refusal .autopilot-result p {
+  color: inherit;
+}
+
+/* Turn off: a visible button under the notice's first line (Oct 2). */
+.autopilot-turn-off {
+  margin: 8px 0 12px;
+}
+
+/* More › Settings' Join row (Oct 7): the confirmation, an error and the result take the full
+   width under the row's text and button. */
+.autopilot-setting > .autopilot-confirm,
+.autopilot-setting > .autopilot-result,
+.autopilot-setting > .notice {
+  flex-basis: 100%;
+  margin: 0;
+}
+.autopilot-setting > .provider-actions {
+  margin: 0;
+}
+.autopilot-setting > p.small {
+  margin: 0;
+  font-size: 14px;
+}

@@ -7,24 +7,30 @@ Read only: no backfill, model commands, or changes to the financial ledger.
 import math
 from collections import defaultdict
 from model_combinations import members
-from workload import aggregate, credit_measurements
+from workload import credit_measurements
 from demand_baselines import conditional, network_minutes, read_view
 
 
 def unit_earnings(rows):
-    """Realized job yields, weighted by matching requests/tokens, never local counters."""
-    stats = aggregate(rows)
+    """Realized job yields, weighted by matching requests/tokens, never local counters.
+
+    These fields of workload.aggregate, with its exact expressions, but without the totals
+    and percentile sorts this view never reads (it runs for every chart bucket)."""
+    jobs = [r for r in rows if r['micro_usd'] >= 0]
+    outputs = [r['output'] for r in jobs if r['output'] is not None]
+    complete = [r for r in jobs if r['prompt'] is not None and r['output'] is not None]
+    tokens = sum(r['prompt'] + r['output'] for r in complete)
+    output_rows = [r for r in jobs if r['output'] is not None]
     return {
-        key: stats[key]
-        for key in (
-            'requests',
-            'adjustments',
-            'usdPerRequest',
-            'usdPerMillionOutput',
-            'usdPerMillionTokens',
-            'outputSamples',
-            'completeTokenSamples',
-        )
+        'requests': len(jobs),
+        'adjustments': len(rows) - len(jobs),
+        'usdPerRequest': sum(r['micro_usd'] for r in jobs) / 1e6 / len(jobs) if jobs else None,
+        'usdPerMillionOutput': sum(r['micro_usd'] for r in output_rows) / sum(outputs)
+        if sum(outputs)
+        else None,
+        'usdPerMillionTokens': sum(r['micro_usd'] for r in complete) / tokens if tokens else None,
+        'outputSamples': len(outputs),
+        'completeTokenSamples': len(complete),
     }
 
 
@@ -46,8 +52,17 @@ def _model_history(store, account, device, start, end, now, selected=None, signa
     end = min(end, now)
     evidence = store.evidence(account, device, start, end, now) if end > start else {}
     solo = [m for m in evidence if len(members(m)) == 1]
+    # Only joined to this Mac's evidence minutes (conditional), so read just those minutes.
     network = (
-        network_minutes(store, solo, start, min(end, now - 120)) if signals is not None else {}
+        network_minutes(
+            store,
+            solo,
+            start,
+            min(end, now - 120),
+            {m: [x['at'] for x in evidence[m]['minutes']] for m in solo},
+        )
+        if signals is not None
+        else {}
     )
     comparisons = {}
     compared_minutes = {}
@@ -102,22 +117,20 @@ def _model_history(store, account, device, start, end, now, selected=None, signa
     matched = defaultdict(list)
     paid_groups = {}
     for credit in credits:
-        g = paid_groups.setdefault(
-            credit['model'],
-            {
-                'model': credit['model'],
+        model, at = credit['model'], credit['at']
+        g = paid_groups.get(model)
+        if g is None:
+            g = paid_groups[model] = {
+                'model': model,
                 'microUSD': 0,
                 'jobs': 0,
-                'first': credit['at'],
-                'last': credit['at'],
-            },
-        )
+                'first': at,
+                'last': at,
+            }
         g['microUSD'] += credit['micro_usd']
         g['jobs'] += 1
-        g['last'] = credit['at']
-        for configuration in configurations.get(
-            (int(credit['at'] // 60) * 60, credit['model']), ()
-        ):
+        g['last'] = at
+        for configuration in configurations.get((int(at // 60) * 60, model), ()):
             matched[configuration].append(credit_measurements(credit))
     paid = [{**g, 'usd': g['microUSD'] / 1e6} for g in paid_groups.values()]
     rows = {}
@@ -175,17 +188,17 @@ def _model_history(store, account, device, start, end, now, selected=None, signa
 
         def bucket(at):
             key = math.floor(at / step) * step
-            return groups.setdefault(
-                key,
-                {
+            group = groups.get(key)
+            if group is None:
+                group = groups[key] = {
                     'microUSD': 0,
                     'paidJobs': 0,
                     'warmHours': 0,
                     'earlierHours': 0,
                     'matchedUSD': 0,
                     'matchedSeconds': 0,
-                },
-            )
+                }
+            return group
 
         for source, name in ((older, 'earlierHours'), (warm, 'warmHours')):
             for r in source:

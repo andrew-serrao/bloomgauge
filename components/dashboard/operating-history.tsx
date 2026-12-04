@@ -1,6 +1,6 @@
 'use client';
 import { recordSupportIssue } from '@/lib/support-issues';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   validEnergy,
   validTariff,
@@ -99,19 +99,31 @@ export function EnergyPanel({ paused }: { paused: boolean }) {
     }
   }
   const c = data?.comparison;
+  // Pay per hour reads in cents (the glossary's ¢/h); the samples carry USD per hour.
+  const centsSamples = useMemo(
+    () =>
+      (data?.samples ?? []).map((s) => ({
+        ...s,
+        inferenceRate: s.inferenceRate == null ? s.inferenceRate : s.inferenceRate * 100,
+        costRate: s.costRate == null ? s.costRate : s.costRate * 100,
+      })),
+    [data?.samples],
+  );
   return (
     <section
       className="panel research-panel"
       aria-label="Energy and electricity cost"
     >
+      {/* Pass 2: a plain title, no eyebrow or slogan; the sensor's state is plain text (green
+          is only for pay and serving), amber while it waits. */}
       <div className="panel-heading">
-        <div>
-          <div className="eyebrow">ENERGY / THIS MAC</div>
-          <h2>What it takes to earn.</h2>
-        </div>
-        <span className={`status-pill ${fresh ? 'good' : 'warn'}`}>
+        <h2 className="std-card-title">Energy</h2>
+        <small
+          className="std-state"
+          data-tone={paused || fresh ? undefined : 'warn'}
+        >
           {paused ? 'View paused' : fresh ? 'Sensor live' : 'Waiting / saved'}
-        </span>
+        </small>
       </div>
       <div className="chart-toolbar">
         <RangePicker
@@ -131,15 +143,11 @@ export function EnergyPanel({ paused }: { paused: boolean }) {
           <strong>{num(fresh || paused ? live?.watts : null, 1)} W</strong>
           {live
             ? `${live.powerSource} · ${age(live.at)}`
-            : 'Waiting for a supported sensor'}
+            : 'Waiting for a supported sensor on this Mac model'}
         </span>
         <span>
           Observed energy<strong>{num(data?.totals.kwh, 4)} kWh</strong>
           {num((data?.totals.seconds ?? 0) / 60, 1)} observed minutes
-        </span>
-        <span>
-          Estimated AC cost<strong>{money(data?.totals.costUsd)}</strong>
-          {num((data?.totals.acSeconds ?? 0) / 60, 1)} AC minutes
         </span>
         <span>
           Current electricity rate
@@ -242,6 +250,8 @@ export function EnergyPanel({ paused }: { paused: boolean }) {
         height={230}
         syncId="energy-history"
       />
+      {/* One electricity cost (UI review, Oct 6: $0.0028 above and $0.0025 here): the one over
+          the minutes compared with pay, so pay − electricity = after electricity. */}
       <h3>Money and cost · matching observed minutes</h3>
       <div className="research-factor-grid energy-totals">
         <span>
@@ -253,15 +263,18 @@ export function EnergyPanel({ paused }: { paused: boolean }) {
           <strong>{c?.seconds ? money(c.accountBaseUsd) : '—'}</strong>
         </span>
         <span>
-          Estimated electricity
+          Electricity cost, est.
           <strong>{c?.seconds ? money(c.costUsd) : '—'}</strong>
+          {c?.seconds
+            ? `over the ${num(c.seconds / 60)} minutes compared`
+            : ''}
         </span>
         <span>
-          After estimated electricity<strong>{money(c?.afterCostUsd)}</strong>
+          After electricity<strong>{money(c?.afterCostUsd)}</strong>
         </span>
       </div>
       <StudyChart
-        data={data?.samples ?? []}
+        data={centsSamples}
         series={[
           {
             key: 'inferenceRate',
@@ -270,18 +283,18 @@ export function EnergyPanel({ paused }: { paused: boolean }) {
           },
           {
             key: 'costRate',
-            label: 'Estimated electricity',
+            label: 'Electricity cost, est.',
             color: 'var(--c-f3c57e)',
           },
         ]}
         from={from}
         to={to}
-        unit="USD / observed hour"
+        unit="¢/h · observed hours"
         syncId="energy-history"
       />
       <p className="footnote">
         Only {num((c?.seconds ?? 0) / 60)} complete AC minutes with matching
-        covered credits, settled for two minutes, enter the comparison. Quiet
+        covered credits, settled for two minutes, enter the comparison. Idle
         time counts; missing power or credits do not. This is partial-period
         reporting, not full-period profit. Base rewards remain account-level.
       </p>
@@ -319,10 +332,11 @@ export function ConcurrencyHistoryPanel({ paused }: { paused: boolean }) {
   const b = bounds(range),
     from = data?.from ?? b.start,
     to = data?.to ?? b.end;
+  // Neither pay nor typical: info blue and neutral, not green or purple (polish 1.62).
   const series =
     metric === 'counts'
       ? [
-          { key: 'running', label: 'Generating', color: 'var(--c-82efb5)' },
+          { key: 'running', label: 'Generating', color: 'var(--c-91bcff)' },
           {
             key: 'waiting',
             label: 'Backend waiting',
@@ -330,8 +344,8 @@ export function ConcurrencyHistoryPanel({ paused }: { paused: boolean }) {
           },
           {
             key: 'pending',
-            label: 'Coordinator in flight',
-            color: 'var(--c-b49cff)',
+            label: 'Sent, not started yet',
+            color: 'var(--foreground)',
           },
         ]
       : metric === 'limits'
@@ -351,15 +365,14 @@ export function ConcurrencyHistoryPanel({ paused }: { paused: boolean }) {
             {
               key: 'score',
               label: 'Network reputation',
-              color: 'var(--c-82efb5)',
+              color: 'var(--foreground)',
             },
           ];
   return (
     <section className="panel research-panel" aria-label="Concurrency history">
       <div className="panel-heading">
         <div>
-          <div className="eyebrow">CONCURRENCY / HISTORY</div>
-          <h2>Assignments, queue and capacity.</h2>
+          <h2>Over time</h2>
         </div>
       </div>
       <div className="chart-toolbar">
@@ -421,7 +434,7 @@ export function ConcurrencyHistoryPanel({ paused }: { paused: boolean }) {
       />
       <p className="footnote">
         {data?.method ??
-          'Recording begins with fresh, authenticated, warm-session readings. Missing data is unknown.'}{' '}
+          'Recording begins with fresh, signed-in readings while serving. Missing data is unknown.'}{' '}
         Limits are shown separately from active work.
       </p>
       <p className="footnote">

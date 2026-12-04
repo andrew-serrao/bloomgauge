@@ -1,6 +1,7 @@
 """Operator-only Developer ID preflight and resumable DMG notarization.
 
-Credentials stay in Keychain. This tool does not install or publish BloomGauge.
+Credentials stay in Keychain, or in an App Store Connect API key file that only the
+operator's account can read (see api_key()). This tool does not install or publish BloomGauge.
 Submission receipts bind Apple's job to exact bytes; a pending job is never
 silently resubmitted. Run finish again after Apple has processed the upload.
 """
@@ -28,6 +29,44 @@ def run(command, timeout=55, json_output=False):
     return result.stdout if json_output else result.stdout + result.stderr
 
 
+# Durable fallback for notarization credentials. A Keychain profile has vanished several times
+# since macOS 27, so an App Store Connect API key file can be used instead:
+#   ~/.appstoreconnect/bloom-notary.json  {"keyId": "...", "issuerId": "..."}  (IDs only, not secret;
+#   leave issuerId out for an Individual API key)
+#   ~/.appstoreconnect/private_keys/AuthKey_<keyId>.p8  (mode 600, never read by this tool)
+# When both are present they are used; otherwise the Keychain profile is.
+API_KEY_DIR = Path(os.environ.get('BLOOM_NOTARY_KEY_DIR', str(Path.home() / '.appstoreconnect')))
+
+
+def api_key():
+    config = API_KEY_DIR / 'bloom-notary.json'
+    if not config.is_file() or config.is_symlink():
+        return None
+    data = json.loads(config.read_text())
+    # issuerId is only for Team API keys; Individual API keys have none (notarytool: "Do not provide").
+    key_id, issuer = data.get('keyId', ''), data.get('issuerId') or ''
+    if not re.fullmatch(r'[A-Z0-9]{8,12}', key_id) or (issuer and not re.fullmatch(r'[0-9a-f-]{36}', issuer)):
+        raise RuntimeError('bloom-notary.json needs keyId (and issuerId for a Team key) from App Store Connect.')
+    key = API_KEY_DIR / 'private_keys' / f'AuthKey_{key_id}.p8'
+    if not key.is_file() or key.is_symlink():
+        raise RuntimeError('The API key file named in bloom-notary.json is missing.')
+    if key.stat().st_mode & 0o077:
+        raise RuntimeError('The API key file must be readable only by you (chmod 600).')
+    return ['--key', str(key), '--key-id', key_id, *(['--issuer', issuer] if issuer else [])]
+
+
+def auth(profile):
+    """notarytool credential arguments: the API key file if configured, else the Keychain profile."""
+    key = api_key()
+    if key:
+        return key
+    if not profile:
+        raise RuntimeError(
+            'Set BLOOM_NOTARY_PROFILE to an existing Keychain profile (or configure the API key file); do not pass a password.'
+        )
+    return ['--keychain-profile', profile]
+
+
 def preflight(identity, profile=None):
     rows = []
     identities = run(['/usr/bin/security', 'find-identity', '-v', '-p', 'codesigning'])
@@ -41,23 +80,18 @@ def preflight(identity, profile=None):
         except (RuntimeError, subprocess.TimeoutExpired):
             found = False
         rows.append({'check': tool, 'passed': found})
-    if profile:
+    try:
+        credentials = auth(profile)
+    except (OSError, ValueError, RuntimeError):
+        credentials = None
+    if credentials:
         try:
-            run(
-                [
-                    '/usr/bin/xcrun',
-                    'notarytool',
-                    'history',
-                    '--keychain-profile',
-                    profile,
-                    '--output-format',
-                    'json',
-                ]
-            )
+            run(['/usr/bin/xcrun', 'notarytool', 'history', *credentials, '--output-format', 'json'])
             authenticated = True
         except (RuntimeError, subprocess.TimeoutExpired):
             authenticated = False
-        rows.append({'check': 'Keychain notarization authentication', 'passed': authenticated})
+        label = 'API key' if credentials[0] == '--key' else 'Keychain'
+        rows.append({'check': f'{label} notarization authentication', 'passed': authenticated})
     else:
         rows.append({'check': 'Keychain notarization profile configured', 'passed': False})
     return {
@@ -140,8 +174,7 @@ def submit(dmg, profile):
             'notarytool',
             'submit',
             str(dmg),
-            '--keychain-profile',
-            profile,
+            *auth(profile),
             '--output-format',
             'json',
             '--no-wait',
@@ -187,8 +220,7 @@ def finish(dmg, profile):
                 'notarytool',
                 'info',
                 job,
-                '--keychain-profile',
-                profile,
+                *auth(profile),
                 '--output-format',
                 'json',
             ],
@@ -234,13 +266,13 @@ def installer_readme(path, signed):
         text = text.replace(
             'DEVELOPER PREVIEW. This build is not yet Apple-notarized or approved for public distribution.\n'
             'Do not bypass Gatekeeper to distribute this preview. A signed, notarized beta follows Apple Developer ID setup and independent Mac testing.',
-            'PRIVATE BETA CANDIDATE. This app is signed with Apple Developer ID.\n'
-            'Your beta organizer must finish notarization and download checks before sharing this installer. '
-            'If macOS blocks it, contact the organizer; do not disable security protections.',
+            'This app is signed with Apple Developer ID.\n'
+            'If macOS blocks it, do not turn off security protections; download it again from '
+            'bloomgauge.io or email support@bloomgauge.io.',
         )
         text = text.replace(
             'this preview is not notarized.',
-            'Apple notarization does not replace independent device testing.',
+            'official downloads are notarized by Apple.',
         )
     return text
 
@@ -267,10 +299,7 @@ def main():
             result = preflight(args.identity, args.profile)
             code = 0 if result['ready'] else 2
         else:
-            if not args.profile:
-                raise RuntimeError(
-                    'Set BLOOM_NOTARY_PROFILE to an existing Keychain profile; do not pass a password.'
-                )
+            auth(args.profile)  # fails early when neither credential is configured
             if args.dmg.is_symlink() or not args.dmg.is_file() or args.dmg.suffix != '.dmg':
                 raise RuntimeError('Choose a regular DMG file, not a symlink.')
             result = (submit if args.command == 'submit' else finish)(

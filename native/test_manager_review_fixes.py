@@ -5,6 +5,7 @@ provider command is mocked.
 """
 
 import copy
+import itertools
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -19,7 +20,7 @@ import test_prewarm as warm_fixtures
 from model_combinations import selection_key
 from optimizer import DemandDeferred, NothingSent, Optimizer
 from prewarm import WarmupDeferred
-from test_demand_optimizer import decision as legacy_upgrade
+from test_fixtures_demand import decision as base_view
 from test_manager_control_path import NEMOTRON, idle_policy
 
 PAIR = selection_key(['a', 'b'])
@@ -35,7 +36,7 @@ class ManagerDecisionHarness(tm.Harness):
         self.o.demand_auto.evidence = Mock(return_value=({}, {}))
 
     def legacy(self, account, device, rows, current, raw, rules, now, *args, **kwargs):
-        d = legacy_upgrade()
+        d = base_view()
         d.update(at=now, currentModel=current, policy=rules, target=None, kind=None)
         return d
 
@@ -132,6 +133,324 @@ class DeferredReloadTests(tm.Harness):
         self.ticks(0, 600)
         self.assertEqual((self.restores(), self.loads()), (['a'], []))
 
+    # --- G4 (Oct 14): a reload Darkbloom turns away again and again, with room to spare ---
+
+    @staticmethod
+    def turned_away():
+        """The endpoint's 429/503: Darkbloom itself would not admit the warm-up."""
+        return WarmupDeferred(
+            'Darkbloom temporarily could not admit the warm-up.', code='warmup-capacity'
+        )
+
+    def test_reloads_darkbloom_turns_away_with_room_fall_back_to_a_restart_sooner(self):
+        self.o.perform_prewarm = Mock(side_effect=self.turned_away())
+        self.dark()
+        self.ticks(0, 1200)
+        self.assertEqual(len(self.loads()), manager.RELOAD_REFUSALS)
+        self.assertEqual(self.restores(), ['a'])
+        self.assertEqual(self.events('failed'), [])
+        # Said once, with the restart it started, so the history shows why it came early.
+        said = [e for e in self.events('manager') if 'turned the reload of a away' in e]
+        self.assertEqual(len(said), 1, self.events('manager'))
+        self.assertIn('away 2 times', said[0])
+        self.assertIn('restarts it instead of trying again', said[0])
+
+    def test_refusals_without_room_keep_all_the_tries(self):
+        # The model fits only with the file-cache cleanup's credit: a retry may still help.
+        real = self.o.selection_budget
+        self.o.selection_budget = Mock(
+            side_effect=lambda *a, **k: {**real(*a, **k), 'afterUnloadGB': 18.0}
+        )
+        self.o.purge_credit = Mock(return_value=10)
+        self.o.perform_prewarm = Mock(side_effect=self.turned_away())
+        self.dark()
+        self.ticks(0, 1200)
+        self.assertEqual(len(self.loads()), manager.RELOAD_DEFERRALS)
+
+    def test_one_refusal_among_the_apps_own_readiness_waits_is_not_enough(self):
+        self.o.perform_prewarm = Mock(
+            side_effect=[self.turned_away()]
+            + [WarmupDeferred('Waiting for supported models.', code='readiness-changed')] * 20
+        )
+        self.dark()
+        self.ticks(0, 600)  # the 10-minute window, then the first reload, refused
+        tries = self.o.state['manager']['watchdog']
+        self.assertEqual((tries['deferred'], tries['refused']), (1, 1))
+        self.ticks(660, 1200)
+        self.assertEqual(len(self.loads()), manager.RELOAD_DEFERRALS)
+        self.assertEqual(self.restores(), ['a'])
+        self.assertEqual([e for e in self.events('manager') if 'turned the reload' in e], [])
+
+    def test_refusals_are_counted_over_the_dark_spell_in_the_watchdog_record(self):
+        self.o.perform_prewarm = Mock(side_effect=self.turned_away())
+        self.dark()
+        self.ticks(0, 600)  # the 10-minute window, then the first reload, refused
+        tries = self.o.state['manager']['watchdog']
+        self.assertEqual((tries['deferred'], tries['refused']), (1, 1))
+        self.ticks(660, 660)  # the 60-second wait, then the second, refused
+        tries = self.o.state['manager']['watchdog']
+        self.assertEqual((tries['deferred'], tries['refused']), (2, 2))
+        self.assertEqual(self.restores(), [])
+        self.ticks(720, 720)  # a third try is not made: Darkbloom has refused twice
+        self.assertEqual(len(self.loads()), 2)
+        self.assertEqual(self.restores(), ['a'])
+
+    def test_refusals_between_the_apps_own_readiness_waits_still_add_up(self):
+        self.o.perform_prewarm = Mock(
+            side_effect=[
+                self.turned_away(),
+                WarmupDeferred('Waiting for supported models.', code='readiness-changed'),
+                self.turned_away(),
+            ]
+        )
+        self.dark()
+        self.ticks(0, 1200)
+        self.assertEqual(len(self.loads()), 3)
+        self.assertEqual(self.restores(), ['a'])
+
+    def test_the_early_restart_is_said_once_even_when_it_is_held_and_tried_again(self):
+        self.o.perform_prewarm = Mock(side_effect=self.turned_away())
+        # Asked twice per try (when it is dispatched, then just before the command): yes, then no.
+        self.o.guardian_check = Mock(side_effect=itertools.cycle([None, 'Held for the test.']))
+        self.dark()
+        self.ticks(0, 1800)
+        self.assertEqual(self.restores(), [])
+        self.assertGreaterEqual(self.o.guardian_check.call_count, 6)  # tried again and again
+        self.assertEqual(len([e for e in self.events('manager') if 'turned the reload' in e]), 1)
+
+    def test_a_held_early_restart_leaves_the_reloads_going_as_before(self):
+        # The restart budget holds the restart: Darkbloom's refusals do not end the reloads early
+        # then. They go on up to RELOAD_DEFERRALS, and the restart that follows is held as ever.
+        self.o.perform_prewarm = Mock(side_effect=self.turned_away())
+        self.o.guardian_check = Mock(return_value='The next restart is allowed at 9:00 PM.')
+        self.dark()
+        self.ticks(0, 1200)
+        self.assertEqual(len(self.loads()), manager.RELOAD_DEFERRALS)
+        self.assertEqual(self.restores(), [])
+        self.assertIn('The next restart is allowed at 9:00 PM.', self.o.detail)
+        self.assertEqual([e for e in self.events('manager') if 'turned the reload' in e], [])
+
+    def test_a_reload_darkbloom_admits_after_a_held_early_restart_recovers_the_mac(self):
+        self.o.perform_prewarm = Mock(side_effect=[self.turned_away(), self.turned_away(), True])
+        self.o.guardian_check = Mock(return_value='The next restart is allowed at 9:00 PM.')
+        self.dark()
+        self.ticks(0, 780)
+        self.assertEqual((self.loads(), self.restores()), (['a', 'a', 'a'], []))
+        self.assertEqual(self.o.state['lastSwitchResult']['outcome'], 'recovered')
+        self.assertEqual([e for e in self.events('manager') if 'turned the reload' in e], [])
+
+    def test_a_held_restart_after_the_early_one_waits_instead_of_reloading(self):
+        # The early restart went, and so did the next; neither brought the model back. The one
+        # after the back-off is held: the reloads that remain are not used in its place (the
+        # restarts are what the budget bounds, and the Guardian's replays count a purge for each
+        # reload that follows a restart).
+        self.o.perform_prewarm = Mock(side_effect=self.turned_away())
+        self.o.verify_started = Mock(return_value=False)
+        self.dark()
+        self.ticks(0, 3000)
+        self.assertEqual((len(self.loads()), len(self.restores())), (2, 4))
+        self.o.guardian_check = Mock(return_value='The next restart is allowed at 9:00 PM.')
+        said = set()
+        for offset in range(3060, 9001, 60):
+            self.at(offset)
+            said.add(self.o.detail)
+        self.assertEqual((len(self.loads()), len(self.restores())), (2, 4))
+        self.assertTrue(any('The next restart is allowed at 9:00 PM.' in d for d in said), said)
+
+    def test_the_early_restart_waits_for_the_budget_to_reopen_then_goes(self):
+        self.o.perform_prewarm = Mock(side_effect=self.turned_away())
+        held = Mock(return_value='The next restart is allowed at 9:00 PM.')
+        self.o.guardian_check = held
+        self.dark()
+        self.ticks(0, 720)  # the third try would be the restart: held, so a reload instead
+        self.assertEqual((len(self.loads()), self.restores()), (3, []))
+        held.return_value = None  # the budget reopens
+        self.ticks(780, 900)
+        self.assertEqual(self.restores(), ['a'])
+        self.assertEqual(len([e for e in self.events('manager') if 'turned the reload' in e]), 1)
+
+    def test_the_early_restart_also_serves_the_recovery_after_a_failed_switch(self):
+        self.o.state['manager']['recovery'] = {
+            'failedTarget': 'b', 'previous': 'a', 'at': self.now - 10, 'attempts': 0,
+        }  # fmt: skip
+        self.o.perform_prewarm = Mock(side_effect=self.turned_away())
+        self.dark()
+        self.ticks(0, 300, 30)  # the grace for b, reloads at 180 and 240, the restart at 300
+        self.assertEqual((self.loads(), self.restores()), (['a', 'a'], ['a']))
+        said = [e for e in self.events('manager') if 'turned the reload of a away' in e]
+        self.assertEqual(len(said), 1, self.events('manager'))
+        self.assertIn('Restored a after the switch to b failed', self.events('manager-notice')[0])
+
+    def test_the_early_restart_needs_readings_room_and_nothing_loaded(self):
+        ask = self.o.manager.refused_with_room
+        raw, tries = copy.deepcopy(self.o.raw), {'refused': manager.RELOAD_REFUSALS}
+        raw['warm_models'] = []
+        self.assertTrue(ask(tries, 'a', raw, self.o.live))
+        # A model that is serving (one of a pair) is not taken down for it.
+        self.assertFalse(ask(tries, 'a', {**raw, 'warm_models': ['a']}, self.o.live))
+        self.assertFalse(ask(tries, 'a', raw, None))  # no readings to check
+        self.assertFalse(ask({'refused': manager.RELOAD_REFUSALS - 1}, 'a', raw, self.o.live))
+        self.assertFalse(ask({}, 'a', raw, self.o.live))
+        self.o.selection_budget = Mock(return_value=None)  # a model that is not available
+        self.assertFalse(ask(tries, 'a', raw, self.o.live))
+        self.o.selection_budget = Mock(side_effect=RuntimeError('no readings'))
+        self.assertFalse(ask(tries, 'a', raw, self.o.live))  # a check that fails keeps reloading
+
+    def test_the_early_restart_keeps_the_fast_path_a_memory_refusal_started(self):
+        # Oct 14: Darkbloom refused the load for memory, then turned the reloads away. The first
+        # reload went a few minutes in (the 30-second wait, after the observation floor); the
+        # restart that follows the second refusal is not another 10-minute window.
+        self.o.manual_selection.permission_status = Mock(return_value={'status': 'ready'})
+        self.o.perform_prewarm = Mock(side_effect=self.turned_away())
+        self.dark(last_model_load_error={**self.REFUSED, 'at': self.now + 1})
+        self.ticks(0, 330, 30)  # reloads at 210 and 270, the restart at 330 (not at 600)
+        self.assertEqual((self.loads(), self.restores()), (['a', 'a'], ['a']))
+        self.assertEqual(len([e for e in self.events('manager') if 'turned the reload' in e]), 1)
+
+    # --- G4 and drains (Darkbloom 0.9.22): the 503 a drain gives is the same 503 ---
+
+    def drain(self, shape='lifecycle', on=True):
+        """Darkbloom's own drain (an update, a reconnect: `lifecycle`; a model switch:
+        `model_switch`) as its state shows it, or over."""
+        self.o.raw.pop('lifecycle', None)
+        self.o.raw.pop('model_switch', None)
+        if on:
+            self.o.raw[shape] = {'outcome': 'draining', 'remaining': 0}
+
+    def tries(self, key='watchdog'):
+        return self.o.state['manager'][key]
+
+    def test_a_drain_time_503_does_not_make_the_next_try_a_restart(self):
+        # A reload turned away, then Darkbloom's update closes admission and the second gets the
+        # same 503 before its state shows the drain. Once the drain shows, the two do not add up.
+        self.o.perform_prewarm = Mock(side_effect=self.turned_away())
+        self.dark()
+        self.ticks(0, 660)  # reloads at 600 and 660, both turned away
+        self.assertEqual((self.tries()['deferred'], self.tries()['refused']), (2, 2))
+        self.drain()
+        self.at(675)
+        # The refusals start over; the retries (RELOAD_DEFERRALS) are counted as before.
+        self.assertEqual((self.tries()['deferred'], self.tries()['refused']), (2, 0))
+        self.at(720)  # nothing is sent into a drain that shows
+        self.assertEqual((len(self.loads()), self.restores()), (2, []))
+        self.assertIn('Darkbloom is draining', self.o.detail)
+        self.drain(on=False)
+        self.ticks(735, 800, 15)  # the next try is a reload again (3rd and 4th), not a restart
+        self.assertEqual((len(self.loads()), self.restores()), (4, []))
+        self.assertEqual(self.tries()['refused'], 2)
+        # Two refusals outside a drain still end the reloads: G4 is as it was.
+        self.ticks(815, 860, 15)
+        self.assertEqual((len(self.loads()), self.restores()), (4, ['a']))
+        said = [e for e in self.events('manager') if 'turned the reload of a away' in e]
+        self.assertEqual(len(said), 1, self.events('manager'))
+
+    def test_a_drain_that_shows_voids_the_recoverys_refusals_too(self):
+        self.o.state['manager']['recovery'] = {
+            'failedTarget': 'b', 'previous': 'a', 'at': self.now - 10, 'attempts': 0,
+        }  # fmt: skip
+        self.o.perform_prewarm = Mock(side_effect=self.turned_away())
+        self.dark()
+        self.ticks(0, 240, 30)  # the grace for b, reloads at 180 and 240, both turned away
+        self.assertEqual((len(self.loads()), self.tries('recovery')['refused']), (2, 2))
+        self.drain('model_switch')  # a model switch's drain is Darkbloom's too
+        self.at(255)
+        self.assertEqual(self.tries('recovery')['refused'], 0)
+        self.drain(on=False)
+        self.ticks(270, 390, 30)  # reloads at 300 and 360 (the 3rd and 4th), not a restart
+        self.assertEqual((len(self.loads()), self.restores()), (4, []))
+        self.ticks(420, 420)
+        self.assertEqual(self.restores(), ['a'])
+
+    def test_a_drain_that_shows_leaves_a_dark_spells_other_records_alone(self):
+        self.o.perform_prewarm = Mock(side_effect=self.turned_away())
+        self.dark()
+        self.ticks(0, 660)
+        before = copy.deepcopy(self.o.state['manager'])
+        self.drain()
+        self.at(675)
+        after = copy.deepcopy(self.o.state['manager'])
+        self.assertEqual(after['watchdog'].pop('refused'), 0)
+        self.assertEqual(before['watchdog'].pop('refused'), 2)
+        for kept in (before, after):
+            kept.pop('lastAction', None)
+        self.assertEqual(after, before)
+
+    # --- G5 (Oct 14): the 30-second fast path follows the refusal, not the target ---
+
+    REFUSED = {
+        'model': 'a',
+        'message': 'Insufficient memory (13.5 GB free, need 18.0 GB) to load without evicting '
+        'resident models',
+    }
+
+    def refused_dark(self, home='b', credit=6.0, after=20.0, **refusal):
+        """Darkbloom (serving a) refused a's load for memory while the Manager's home is `home`,
+        which fits only with the file-cache cleanup: `after` GB once a is unloaded, `credit` more
+        from the cleanup, and the whole of it (34 GB) once the cleanup has run."""
+        real = self.o.selection_budget
+        cleaned = []
+        self.o.purge_before_load = Mock(side_effect=lambda model: cleaned.append(model) or True)
+        self.o.selection_budget = Mock(
+            side_effect=lambda *a, **k: {**real(*a, **k), 'afterUnloadGB': 34 if cleaned else after}
+        )
+        self.target(home)
+        self.o.purge_credit = Mock(return_value=credit)
+        self.dark(last_model_load_error={**self.REFUSED, 'at': self.now + 1, **refusal})
+        return cleaned
+
+    def test_a_memory_refusal_of_what_darkbloom_serves_keeps_the_fast_path_for_another_home(self):
+        cleaned = self.refused_dark()
+        self.ticks(0, manager.OBSERVE_SECONDS - 60, 30)
+        self.assertEqual(self.restores(), [])
+        self.assertIn('refused for memory that clearing the macOS file cache frees', self.o.detail)
+        self.at(manager.OBSERVE_SECONDS + 15)
+        # Home is b: a restart onto it after the cleanup, not the 10-minute window (the test below).
+        self.assertEqual((self.restores(), self.loads()), (['b'], []))
+        self.assertEqual(cleaned, ['b'])
+
+    def test_without_the_refusal_another_home_waits_the_window(self):
+        self.refused_dark(model='c')  # Darkbloom's error is about a model nobody serves
+        self.ticks(0, 540, 30)
+        self.assertEqual(self.restores(), [])
+        self.assertNotIn('file cache', self.o.detail)
+        self.at(600)
+        self.assertEqual(self.restores(), ['b'])
+
+    def test_the_fast_path_for_another_home_needs_the_cleanup_to_have_something_to_free(self):
+        self.refused_dark(credit=0)
+        self.ticks(0, 540, 30)
+        self.assertEqual(self.restores(), [])
+        self.assertNotIn('file cache', self.o.detail)
+
+    def test_the_fast_path_for_another_home_needs_the_home_to_fit_with_the_cleanup(self):
+        self.refused_dark(after=5.0, credit=6.0)  # 5 + 6 < 23.3 GB
+        self.ticks(0, 540, 30)
+        self.assertEqual(self.restores(), [])
+        self.assertNotIn('file cache', self.o.detail)
+
+    def test_a_home_that_never_loads_here_is_not_hurried_by_another_models_refusal(self):
+        # G2's guard: no restore to hurry for a home the Mac can never load; its status line
+        # keeps the fit story for the whole wait.
+        self.refused_dark()
+        with patch('manager.never_home', return_value='Too big for this Mac.'):
+            self.ticks(0, 540, 30)
+        self.assertEqual(self.restores(), [])
+        self.assertNotIn('file cache', self.o.detail)
+
+    def test_a_home_that_fits_without_the_cleanup_is_not_hurried(self):
+        # Oct 14: 20 of 48 GB in use, nothing for a cleanup to free. That is G4's case.
+        self.refused_dark(after=34.0, credit=6.0)
+        self.ticks(0, 540, 30)
+        self.assertEqual(self.restores(), [])
+        self.assertNotIn('file cache', self.o.detail)
+
+    def test_an_old_refusal_does_not_hurry_another_home(self):
+        # The error is from before this provider session started: not this dark spell's.
+        self.refused_dark(at=self.now - 600)
+        self.ticks(0, 540, 30)
+        self.assertEqual(self.restores(), [])
+        self.assertNotIn('file cache', self.o.detail)
+
     def test_a_launchctl_failure_before_the_warm_up_is_not_an_idle_reload_attempt(self):
         # Optimizer.perform_prewarm: a failed launchctl read (None) before anything was sent.
         o = self.o
@@ -216,6 +535,7 @@ class CacheRecoveryOnBatteryTests(unittest.TestCase):
         # a cold model blocked by 24 GB of file cache, on battery
         self.o.live['hardware'].update(memoryAvailableGB=10, cachedFilesGB=24)
         self.o.on_ac_power = Mock(return_value=False)
+        self.o.cache_permission_ready = Mock(return_value=True)
         self.o.stop.wait.side_effect = self.collect
 
     def collect(self, seconds):

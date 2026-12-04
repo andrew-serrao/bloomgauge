@@ -63,6 +63,9 @@ export type CreditHistory = {
     minUsd: number | null;
     maxUsd: number | null;
     outputTokens: number;
+    /** Jobs in the selection that paid $0.000002 or less (native/tiny_jobs.py); absent from an
+     * older backend. */
+    tinyCount?: number;
   };
   leaderboard: {
     model: string | null;
@@ -112,6 +115,7 @@ export function validCreditHistory(v: unknown): v is CreditHistory {
       (k) => s[k] === null || finite(s[k]),
     ) &&
     whole(s.outputTokens) &&
+    (s.tinyCount === undefined || whole(s.tinyCount)) &&
     v.leaderboard.every(
       (r) =>
         record(r) &&

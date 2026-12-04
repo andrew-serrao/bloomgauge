@@ -1,11 +1,13 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
-import { Bell, Smartphone, TrendingUp } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { startChartPolling } from '@/lib/chart-polling';
 import { usePageVisible } from '@/lib/use-page-visibility';
-import { useAppNavigation, useScreenActive } from './app-navigation';
-import { age, money, num, shortModel } from './shared';
+import { rate } from '@/lib/optimizer-manager';
+import { useScreenActive } from './app-navigation';
+import { age, num, shortModel } from './shared';
+import { timesUsual } from '@/lib/glossary';
+import { InfoTip } from './info-tip';
+import { ActionRow, FoldRow, SwitchRow } from './std-rows';
 
 type DemandModel = {
   model: string;
@@ -53,7 +55,7 @@ type PushState = {
 };
 async function readJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch(url, { signal, cache: 'no-store' });
-  if (!response.ok) throw new Error('Waiting for the dashboard connection.');
+  if (!response.ok) throw new Error('Waiting for the connection…');
   return response.json();
 }
 async function savePush(body: object): Promise<PushState> {
@@ -91,7 +93,7 @@ async function bounded<T>(operation: Promise<T>): Promise<T> {
           () =>
             reject(
               new Error(
-                'Notification setup timed out. Check this device’s permission, then retry.',
+                'Timed out. Check this device’s permission, then retry.',
               ),
             ),
           20000,
@@ -103,10 +105,17 @@ async function bounded<T>(operation: Promise<T>): Promise<T> {
   }
 }
 
-/** This device's phone push subscription: enable, test, delivery status. Shown inside
- * the Notifications card, or alone as the old model-switch card (`legacy`) when the
- * Mac runs a BloomGauge without notification settings. */
-export function PhoneNotifications({ legacy = false }: { legacy?: boolean }) {
+/** This device's phone push subscription: a switch row, then the "Send a test" fold with the
+ * Mac's test (`macTest`) and this device's (pass 2, More › Settings › Notifications). Inside
+ * StdRows. `legacy`: the old model-switch row, when the Mac runs a BloomGauge without
+ * notification settings (no Mac test, so the test is a plain row). */
+export function PhoneNotifications({
+  legacy = false,
+  macTest,
+}: {
+  legacy?: boolean;
+  macTest?: ReactNode;
+}) {
   const active = useScreenActive();
   const visible = usePageVisible();
   const [data, setData] = useState<PushState | null>(null);
@@ -232,10 +241,10 @@ export function PhoneNotifications({ legacy = false }: { legacy?: boolean }) {
         const permission = await Notification.requestPermission();
         if (permission !== 'granted')
           throw new Error(
-            'Notifications are not allowed. You can change this in your phone’s notification settings.',
+            'Notifications are blocked. Allow them in your phone’s settings.',
           );
         if (!data?.publicKey)
-          throw new Error('Wait for notification settings to connect.');
+          throw new Error('Not connected yet. Try again.');
         await bounded(
           navigator.serviceWorker.register('/push-sw.js', { scope: '/' }),
         );
@@ -298,102 +307,102 @@ export function PhoneNotifications({ legacy = false }: { legacy?: boolean }) {
       setBusy(false);
     }
   }
-  return (
-    <div className="demand-notifications">
-      <div>
-        {legacy ? (
-          <strong>
-            <Bell size={15} /> Model-switch notifications
-          </strong>
-        ) : (
-          <strong>
-            <Smartphone size={15} /> This phone or browser
-          </strong>
-        )}
-        <p className="small muted">
-          {!enabled
-            ? 'On iPhone, open your private dashboard in Safari, add it to the Home Screen, then open it there to enable alerts.'
-            : legacy
-              ? 'Registered on this device. Get the new model and why it changed, after warm-up succeeds. Demand-spike alerts are off.'
-              : 'Registered on this device. It gets the alerts turned on for Phone above.'}
-        </p>
-        {!supported && (
-          <p className="small muted">
-            Enable this from a supported phone Home Screen app or browser.
-          </p>
-        )}
-        {data && (!data.supported || contactMissing) && (
-          <p className="notice">{data.detail}</p>
-        )}
-        {enabled && !device?.lastSentAt && !device?.lastError && (
-          <p className="small muted">
-            No accepted delivery yet. Send a test to check this device.
-          </p>
-        )}
-        {device?.lastSentAt && (
-          <p className="small muted">
-            This device: last accepted by push service {age(device.lastSentAt)}.
-            This does not confirm display on the phone.
-          </p>
-        )}
-        {device?.lastError && <p className="notice">{device.lastError}</p>}
-        {testAt != null && (
-          <p className="small muted" role="status">
-            {testComplete
-              ? device?.lastTestError
-                ? `Test failed: ${device.lastTestError}`
-                : 'Test accepted by the push service. Check this device’s notifications.'
-              : 'Test queued. Keep BloomGauge running on the Mac while it sends.'}
-          </p>
-        )}
-        {enabled && coolingDown && (
-          <p className="small muted">
-            Another test is available after the retry delay.
-          </p>
-        )}
-        {readError && (
-          <p className="notice">Delivery status is not live. {readError}</p>
-        )}
-      </div>
-      {enabled && (
-        <Button
-          type="button"
-          variant="outline"
-          disabled={
-            busy || initializing || contactMissing || coolingDown || !!readError
-          }
-          onClick={() => void sendTest()}
-        >
-          Send test notification
-        </Button>
+  const status = !supported
+    ? 'Not supported in this browser'
+    : initializing
+      ? 'Connecting…'
+      : busy
+        ? 'Saving…'
+        : enabled
+          ? legacy
+            ? 'On for this device'
+            : 'On · gets the Phone alerts above'
+          : 'On iPhone: Safari → Add to Home Screen, then turn on there';
+  const notices = (
+    <>
+      {data && (!data.supported || contactMissing) && (
+        <p className="notice">{data.detail}</p>
       )}
-      <Button
-        type="button"
-        variant="outline"
-        disabled={!supported || !data?.supported || busy || initializing}
-        onClick={() => void change()}
-      >
-        {busy
-          ? 'Saving…'
-          : initializing
-            ? 'Connecting…'
-            : enabled
-              ? 'Turn off on this device'
-              : 'Enable notifications'}
-      </Button>
+      {device?.lastError && <p className="notice">{device.lastError}</p>}
+      {readError && <p className="notice">Not live · {readError}</p>}
       {error && (
         <p role="alert" className="notice">
           {error}
         </p>
       )}
-    </div>
+    </>
+  );
+  const testLine =
+    testAt != null
+      ? testComplete
+        ? device?.lastTestError
+          ? `Test failed: ${device.lastTestError}`
+          : 'Test sent · check this device'
+        : 'Test queued · keep BloomGauge open on the Mac'
+      : coolingDown
+        ? 'Test again later'
+        : device?.lastSentAt
+          ? `Last sent ${age(device.lastSentAt)}`
+          : 'No delivery yet';
+  const phoneTest = enabled && (
+    <ActionRow
+      label="This phone or browser"
+      line={<span role="status">{testLine}</span>}
+      action="Send a test"
+      actionLabel="Send a test to this phone or browser"
+      disabled={initializing || contactMissing || coolingDown || !!readError}
+      busy={busy}
+      onAction={() => void sendTest()}
+    />
+  );
+  return (
+    <>
+      <SwitchRow
+        label={
+          legacy ? (
+            'Model-switch notifications'
+          ) : (
+            <>
+              This phone or browser
+              {/* The privacy note and the night tip, one tap away (Andrew, Oct 8: fewer
+                  words). */}
+              <InfoTip label="About phone notifications">
+                Phone notifications are encrypted on their way through Apple’s
+                or Google’s push service. With Show amounts off, alerts say
+                “well above usual” instead.
+              </InfoTip>
+            </>
+          )
+        }
+        line={status}
+        checked={enabled}
+        disabled={!supported || !data?.supported || busy || initializing}
+        onChange={() => void change()}
+      >
+        {notices}
+      </SwitchRow>
+      {legacy ? (
+        phoneTest
+      ) : (
+        <FoldRow
+          className="notification-tests"
+          label="Send a test"
+          line={enabled ? 'To this Mac or this phone' : 'To this Mac'}
+        >
+          {macTest}
+          {phoneTest}
+        </FoldRow>
+      )}
+    </>
   );
 }
 
-export function DemandAlertsPanel() {
+/** Demand watch (pass 2: a fold in More › Settings › Notifications, beside the Demand spikes
+ * alert it feeds; it was a card on Analysis › Network). What it watches, each model's reading
+ * and its recent spikes. Mount it only while its fold is open: it reads every 15 s. */
+export function DemandWatch() {
   const active = useScreenActive();
   const visible = usePageVisible();
-  const navigation = useAppNavigation();
   const [data, setData] = useState<DemandState | null>(null);
   const [error, setError] = useState('');
   const [expanded, setExpanded] = useState(false);
@@ -418,35 +427,16 @@ export function DemandAlertsPanel() {
   const labels: Record<string, string> = {
     spike: 'Sustained spike',
     watching: 'Checking spike',
-    normal: 'No sustained spike',
-    learning: 'Learning baseline',
+    normal: 'No spike',
+    learning: 'Learning usual demand',
     stale: 'Waiting for data',
-    no_headroom: 'No warm capacity',
+    no_headroom: 'No free capacity',
   };
-  function reviewModels() {
-    if (navigation.mobile) navigation.navigate('switch');
-    else {
-      navigation.selectTab('mac');
-      requestAnimationFrame(() =>
-        document
-          .querySelector('.manual-model-control')
-          ?.scrollIntoView({ block: 'center', behavior: 'smooth' }),
-      );
-    }
-  }
   return (
-    <section className="panel demand-alert-panel">
-      <div className="panel-heading">
-        <div>
-          <div className="eyebrow">DEMAND WATCH</div>
-          <h2>Catch a busy window.</h2>
-        </div>
-        <TrendingUp size={21} />
-      </div>
+    <div className="demand-watch">
       <p className="small muted">
-        Scans eligible models every minute. Looks for a sustained rise in active
-        + queued requests and demand per warm provider, with time-of-day
-        comparisons when coverage allows.
+        Checks each model every minute for a sustained rise in requests and Load
+        (requests per Mac serving it).
       </p>
       {stale && (
         <p className="notice">
@@ -459,111 +449,82 @@ export function DemandAlertsPanel() {
           Waiting for eligible models and enough recorded network history.
         </p>
       )}
-      <div className="demand-watch-list">
-        {(expanded ? models : models.slice(0, 4)).map((model) => (
-          <article
-            className={`demand-watch-model ${!stale && model.status === 'spike' ? 'is-spike' : ''}`}
-            key={model.model}
-          >
-            <div className="demand-watch-title">
-              <strong>
-                {shortModel(model.model)}
-                {model.current ? ' · running' : ''}
-              </strong>
-              <span>
-                {stale ? 'Saved' : (labels[model.status] ?? model.status)}
-              </span>
-            </div>
-            <div className="demand-watch-metrics">
-              <div>
-                <span>5m active + queued</span>
-                <strong>{num(model.load, 1)}</strong>
+      {!!models.length && (
+        <ol className="manager-evidence-rows demand-watch-rows">
+          {(expanded ? models : models.slice(0, 4)).map((model) => (
+            <li
+              key={model.model}
+              className={
+                !stale && model.status === 'spike' ? 'is-spike' : undefined
+              }
+            >
+              <div className="manager-evidence-model">
+                <strong>
+                  {shortModel(model.model)}
+                  {model.current ? ' · Serving' : ''}
+                </strong>
+              </div>
+              <div className="manager-evidence-rate">
                 <small>
-                  {model.loadRatio != null
-                    ? `${num(model.loadRatio, 1)}× usual`
-                    : 'Learning usual load'}
+                  {stale ? 'Saved' : (labels[model.status] ?? model.status)}
                 </small>
               </div>
-              <div>
-                <span>Per warm provider</span>
-                <strong>
-                  {model.pressureRatio != null
-                    ? `${num(model.pressureRatio, 1)}×`
-                    : '—'}
-                </strong>
-                <small>relative demand</small>
-              </div>
-              <div>
-                <span>This Mac’s history</span>
-                <strong>
-                  {money(model.localRatePerHour)}
-                  <small> / hr</small>
-                </strong>
-                <small>{num(model.localWarmHours, 1)} warm hours</small>
-              </div>
-            </div>
-            <p className="small muted">
-              {model.baselineScope === 'daytype_hour'
-                ? 'Comparable day & time'
-                : 'All recorded hours'}{' '}
-              · {num(model.baselineHours, 1)}h network baseline
-            </p>
-            {model.status !== 'normal' && (
-              <p className="small muted">{model.detail}</p>
-            )}
-          </article>
-        ))}
-      </div>
-      <div className="chart-toolbar">
-        {models.length > 4 && (
-          <button
-            className="text-button"
-            onClick={() => setExpanded(!expanded)}
-          >
-            {expanded
-              ? 'Show fewer models'
-              : `Show all ${models.length} models`}
-          </button>
-        )}
-        <Button variant="outline" onClick={reviewModels}>
-          Review model selection
-        </Button>
-        <Button
-          variant="outline"
-          onClick={() => {
-            navigation.navigate('test');
-            if (!navigation.mobile)
-              requestAnimationFrame(() =>
-                document
-                  .querySelector('.demand-auto-panel')
-                  ?.scrollIntoView({ block: 'start' }),
-              );
-          }}
+              <small className="manager-evidence-why">
+                {[
+                  `${num(model.load, 1)} requests (${
+                    model.loadRatio != null
+                      ? timesUsual(model.loadRatio)
+                      : 'learning usual'
+                  })`,
+                  `Load ${
+                    model.pressureRatio != null
+                      ? timesUsual(model.pressureRatio)
+                      : '—'
+                  }`,
+                  model.localRatePerHour != null
+                    ? `${rate(model.localRatePerHour)} here over ${num(model.localWarmHours, 1)} h serving`
+                    : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </small>
+              {model.status !== 'normal' && (
+                <small className="manager-evidence-why">{model.detail}</small>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+      {models.length > 4 && (
+        <button
+          type="button"
+          className="text-link"
+          onClick={() => setExpanded(!expanded)}
         >
-          Demand auto-switch
-        </Button>
-      </div>
+          {expanded ? 'Show fewer models' : `Show all ${models.length} models`}
+        </button>
+      )}
       <p className="footnote">
-        Network concurrency is a demand signal, not completed requests per
-        minute. The $/hour values are verified historical paid work on this Mac,
-        including warm idle time. Demand auto-switch is a separate opt-in
-        strategy that also checks paid performance, switching costs and memory.
+        Requests are a demand signal, not completed work. ¢/h is this Mac’s
+        verified pay for that model, idle time serving included.
       </p>
       {!!data?.alerts.length && (
-        <details className="demand-alert-history">
-          <summary>Recent alerts · {data.alerts.length}</summary>
+        <>
+          <p className="small">
+            <strong>Recent spikes</strong>
+          </p>
           {data.alerts.slice(0, 10).map((event) => (
             <p className="small muted" key={event.id}>
               {shortModel(event.model)} ·{' '}
-              {new Date(event.at * 1000).toLocaleString()}
+              {new Date(event.at * 1000).toLocaleString([], {
+                weekday: 'short',
+                hour: 'numeric',
+                minute: '2-digit',
+              })}
             </p>
           ))}
-        </details>
+        </>
       )}
-      <p className="small muted">
-        To get demand spikes on your Mac or phone too, turn them on in Optimizer
-        → Overview → Notifications.
-      </p>
-    </section>
+    </div>
   );
 }

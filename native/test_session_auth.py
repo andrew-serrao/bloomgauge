@@ -68,12 +68,12 @@ class SessionCookieTests(unittest.TestCase):
         )
         self.assertEqual(self.request(self.local, '/api/support/auto')[0], 200)  # reads stay open
         self.assertEqual(
-            self.request(self.local, '/api/contact')[0], 403
-        )  # except personal details
+            self.request(self.local, '/api/browser-view')[0], 403
+        )  # except a secret (the browser view's link)
         self.assertEqual(
-            self.request(self.local, '/api/contact', headers={'Cookie': 'bloom_session=' + TOKEN})[
-                0
-            ],
+            self.request(
+                self.local, '/api/browser-view', headers={'Cookie': 'bloom_session=' + TOKEN}
+            )[0],
             200,
         )
 

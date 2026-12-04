@@ -24,6 +24,10 @@ recent = collections.deque(maxlen=RECENT)
 # Silent until setup() runs (tests, tools): no fallback printing to stderr.
 logging.getLogger('bloom').addHandler(logging.NullHandler())
 _lock = threading.Lock()
+# Errors noted before setup() (left_out: modules are imported before the app configures
+# logging), written by setup() once it has. (logger, message, exception)
+_early = []
+_early_lock = threading.Lock()
 
 
 class _Repeats(logging.Filter):
@@ -92,9 +96,51 @@ def setup(data_path=None, level=logging.INFO):
         handler.addFilter(_Repeats())
         handler.setFormatter(fmt)
         root.addHandler(handler)
-    root._bloom_configured = True
+    with _early_lock:
+        root._bloom_configured = True
+        early = _early[:]
+        del _early[:]
+    for log, message, error in early:
+        log.error(message, exc_info=error)
     return root
+
+
+def left_out(error, name, log, message):
+    """An optional (Guardian) module `name`, whose import raised `error`, is left out: quietly
+    when this build doesn't have it (the public tree: a ModuleNotFoundError for `name`). Any
+    other error means it is there but broken: `message` is logged on `log` with the error, at
+    once if setup() ran, else by setup() (imports come before the app configures logging, and
+    until then 'bloom' drops everything)."""
+    if isinstance(error, ModuleNotFoundError) and error.name == name:
+        return
+    with _early_lock:
+        if not getattr(logging.getLogger('bloom'), '_bloom_configured', False):
+            _early.append((log, message, error))
+            return
+    log.error(message, exc_info=error)
 
 
 def recent_warnings():
     return list(recent)
+
+
+class Throttle:
+    """At most one log line per key every `seconds`, for messages that differ each time (a
+    path, a count), which the handlers' identical-message filter can't hold back. allow(key)
+    is None while held back, else how many were held back since the last line. Keys must
+    come from a small fixed set."""
+
+    def __init__(self, seconds=REPEAT_SECONDS, clock=time.monotonic):
+        self.seconds, self.clock = seconds, clock
+        self.lock = threading.Lock()
+        self.last, self.held = {}, {}
+
+    def allow(self, key):
+        now = self.clock()
+        with self.lock:
+            last = self.last.get(key)
+            if last is not None and now - last < self.seconds:
+                self.held[key] = self.held.get(key, 0) + 1
+                return None
+            self.last[key] = now
+            return self.held.pop(key, 0)

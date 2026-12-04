@@ -70,7 +70,7 @@ def forecast(now, monitor, provider, minutes, recent):
             'projected': None,
             'additional': None,
             'expectedRate': None,
-            'detail': 'Learning your provider’s recent output pace.',
+            'detail': 'Learning this Mac’s recent output.',
         },
     }
     e = result['earnings']
@@ -95,11 +95,11 @@ def forecast(now, monitor, provider, minutes, recent):
     if not provider.get('online'):
         e.update(
             status='offline',
-            detail='Provider offline. Forecast resumes when fresh readings return.',
+            detail='Provider offline. The estimate resumes when fresh readings return.',
         )
         t.update(
             status='offline',
-            detail='Provider offline. Forecast resumes when fresh readings return.',
+            detail='Provider offline. The estimate resumes when fresh readings return.',
         )
     elif not provider.get('tracking', {}).get('counting'):
         e.update(
@@ -159,7 +159,7 @@ def forecast(now, monitor, provider, minutes, recent):
                 ratePerHour=additional / max(1, end - observed) * 3600,
                 detail='Recent 5–15 minute job earnings blended with this hour and up to six completed hours. Base rewards smoothed separately.'
                 if recent
-                else 'This hour’s pace blended with up to six completed hours. Learning recent job activity.',
+                else 'This hour so far, blended with up to six completed hours. Learning recent job activity.',
             )
     elif current and not fresh:
         e.update(
@@ -168,7 +168,7 @@ def forecast(now, monitor, provider, minutes, recent):
     elif not complete(hour, observed):
         e.update(
             status='partial',
-            detail='This hour has a tracking gap. An end-of-hour earnings total would be incomplete.',
+            detail='This hour has a tracking gap, so its estimate would be incomplete.',
         )
 
     current_minutes = [
@@ -216,9 +216,9 @@ def forecast(now, monitor, provider, minutes, recent):
         expectedRate=expected,
         additional=additional,
         projected=None if t['partial'] else actual + additional,
-        detail='Expected pace for the remaining hour, including idle periods. Output totals are approximated from provider counter samples.'
+        detail='Expected output rate for the rest of this hour, including idle periods. Output totals are approximated from provider counter samples.'
         + (
-            ' Earlier readings are missing, so only remaining output is forecast.'
+            ' Earlier readings are missing, so only remaining output is estimated.'
             if t['partial']
             else ''
         ),

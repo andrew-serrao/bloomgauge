@@ -1,4 +1,6 @@
-export type BloomTone = 'green' | 'yellow' | 'red' | 'neutral';
+import { readDarkbloomSetup } from './darkbloom-setup';
+
+export type BloomTone = 'green' | 'yellow' | 'red' | 'neutral' | 'purple';
 export type BloomHealthSnapshot = {
   at: number;
   earnings?: {
@@ -13,11 +15,16 @@ export type BloomHealthSnapshot = {
     tracking?: { counting?: boolean; detail?: string };
   };
   pulse?: { status: string };
+  /** The "Finish setting up Darkbloom" card (native/darkbloom_setup.py). */
+  darkbloomSetup?: unknown;
 };
 export type BloomHealth = {
   tone: BloomTone;
   detail: string;
   urgent?: boolean;
+  /** The switch readout's own answer (1.61 G3): shown at once, never held back by the
+   * presentation grace period, so the header agrees with the Control card. */
+  immediate?: boolean;
   /** Replaces the tone's usual label (a steady pause is not "Paused" or "Background"). */
   label?: string;
 };
@@ -29,6 +36,8 @@ export type BloomHealth = {
 // (native/model_readiness.py, provider_reporting.py; pinned by lib/bloom-status.test.mjs).
 export const steadyPauseDetails = [
   "isn't loaded right now",
+  // 59: a pair with one model loaded keeps its readings ("Counting X only · Y isn't loaded.").
+  "isn't loaded.",
   'Not loaded now:',
   'are loaded yet',
   'waiting to observe fresh serving output',
@@ -45,10 +54,64 @@ export function steadyPause(data: BloomHealthSnapshot): string | null {
     tracking?.counting === false &&
     steadyPauseDetails.some((d) => detail.includes(d))
   )
-    return detail;
+    // In the glossary's words (glossary.ts countingText): "Counting paused · …".
+    return detail.replace(/^(\s*)statistics paused/i, '$1Counting paused');
   if (tracking?.counting !== false && data.pulse?.status === 'unmatched')
-    return 'Pace waits until Darkbloom’s provider roster matches this Mac’s session.';
+    return 'Pace waits until Darkbloom matches this Mac to its session.';
   return null;
+}
+/** The switch readout's header light (lib/switch-readout.ts headerLight): Ready, Switching,
+ * Checking or Not ready. Passed in only while a fresh readout exists; null keeps the
+ * older rules below. */
+export type ReadoutLight = {
+  tone: 'ok' | 'work' | 'hold' | 'bad' | 'idle';
+  text: string;
+};
+const GREEN_DETAIL =
+  'Dashboard and confirmed earnings readings are current. Green does not mean paid work is arriving or guarantee earnings.';
+function readoutHealth(light: ReadoutLight, error: string): BloomHealth {
+  const label = light.text;
+  switch (light.tone) {
+    case 'work':
+      return {
+        tone: 'purple',
+        label,
+        immediate: true,
+        detail: 'A model switch is running. Control → Now shows each step.',
+      };
+    case 'bad':
+      return {
+        tone: 'red',
+        label,
+        immediate: true,
+        detail:
+          'No model is ready to earn yet. Control → Now shows which light is red.',
+      };
+    case 'idle':
+      return {
+        tone: 'neutral',
+        label,
+        immediate: true,
+        detail:
+          'Waiting for fresh model readings. Nothing shows as ready or not ready until they arrive.',
+      };
+    case 'hold':
+      return {
+        tone: 'yellow',
+        label,
+        immediate: true,
+        detail: 'A model change is waiting. Control → Now says why.',
+      };
+    default:
+      return {
+        tone: 'green',
+        label,
+        immediate: true,
+        detail: error
+          ? `A refresh was interrupted; retrying automatically. The last confirmed readings are still recent. ${error}`
+          : GREEN_DETAIL,
+      };
+  }
 }
 export type BloomStatusState = {
   tone: BloomTone;
@@ -57,7 +120,10 @@ export type BloomStatusState = {
   settled?: boolean;
 };
 
-/** Presentation only. Never feed this grace period into model/control guards. */
+/** Presentation only. Never feed this grace period into model/control guards.
+ * `readout` (1.61 G3): the switch readout's header light while a fresh one exists. It
+ * answers "is a model ready?" in place of the older provider, statistics and Pulse
+ * checks below; BloomGauge's own freshness checks above it still come first. */
 export function bloomHealth(
   data: BloomHealthSnapshot | null,
   now: number,
@@ -65,12 +131,13 @@ export function bloomHealth(
   error: string,
   paused: boolean,
   visible: boolean,
+  readout: ReadoutLight | null = null,
 ): BloomHealth {
   if (paused || !visible)
     return {
       tone: 'neutral',
       detail: paused
-        ? 'This view is paused. Collection and the optimizer continue independently.'
+        ? 'This view is paused. Collection and the Manager continue independently.'
         : 'This view is in the background. It will refresh when you return.',
     };
   if (!data)
@@ -95,6 +162,15 @@ export function bloomHealth(
       detail:
         error ||
         'No fresh dashboard reading for at least a minute. Check that the Mac is awake, BloomGauge is open, and phone access is connected.',
+    };
+  // A brand-new Mac isn't a problem: it is setting up (the Overview card shows the steps).
+  // BloomGauge's own faults above (no fresh reading, clock) still show.
+  if (readDarkbloomSetup(data.darkbloomSetup)?.show)
+    return {
+      tone: 'neutral',
+      label: 'Setting up',
+      detail:
+        'Darkbloom isn’t set up on this Mac yet, so there are no earnings to show. Earnings → My Macs has the steps; each one ticks by itself.',
     };
   const earnings = data.earnings,
     earningsAge = earnings?.updatedAt == null ? null : now - earnings.updatedAt;
@@ -143,11 +219,12 @@ export function bloomHealth(
       detail:
         'BloomGauge is connected, but earnings are waiting for a fresh confirmed reading.',
     };
+  if (readout) return readoutHealth(readout, error);
   if (!data.provider?.online)
     return {
       tone: 'yellow',
       detail:
-        'BloomGauge is connected. Darkbloom is stopped or its provider reading is not yet available; check model controls if this is unexpected.',
+        'BloomGauge is connected. Darkbloom is stopped or its provider reading is not yet available; see Control → Now if this is unexpected.',
     };
   const steady = steadyPause(data);
   if (steady)
@@ -170,7 +247,7 @@ export function bloomHealth(
     tone: 'green',
     detail: error
       ? `A refresh was interrupted; retrying automatically. The last confirmed readings are still recent. ${error}`
-      : 'Dashboard and confirmed earnings readings are current. Green does not mean paid work is arriving or guarantee earnings.',
+      : GREEN_DETAIL,
   };
 }
 
@@ -187,7 +264,9 @@ export function advanceBloomStatus(
     !previous ||
     health.tone === 'neutral' ||
     previous.tone === 'neutral' ||
+    previous.tone === 'purple' ||
     health.urgent ||
+    health.immediate ||
     health.tone === 'red'
   )
     return { tone: health.tone, candidate: health.tone, since: now, settled };
@@ -220,4 +299,5 @@ export const bloomStatusLabel: Record<BloomTone, string> = {
   yellow: 'Updating',
   red: 'Attention',
   neutral: 'Paused',
+  purple: 'Switching',
 };

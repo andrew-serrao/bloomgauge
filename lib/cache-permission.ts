@@ -20,13 +20,31 @@ export function cachePermissionMessage(
   status: CachePermissionResult['status'],
 ): string {
   return {
-    completed: 'Setup finished. Checking the current permission…',
-    cancelled:
-      'Permission change cancelled. Your model selection is unchanged.',
+    completed: 'Setup finished. Checking…',
+    cancelled: 'Cancelled. Your model is unchanged.',
     failed:
-      'Could not change the permission. Existing administrator rules were left for review. Check permission or open Help & feedback.',
-    busy: 'Another permission dialog is open in BloomGauge. Finish or cancel that dialog first.',
-    unavailable:
-      'Permission setup is unavailable here. Open the installed BloomGauge app on your Mac.',
+      'Couldn’t change the permission; existing admin rules were left as they are. See Help & feedback.',
+    busy: 'Finish the other permission dialog first.',
+    unavailable: 'Open BloomGauge on your Mac to change this.',
   }[status];
+}
+
+/** The window's macOS permission dialog is open: its component writes the time it began under
+ * this key and clears it when the dialog ends (components/dashboard/cache-recovery-permission.tsx),
+ * so the menu bar panel can hold Stop while the Manual model controls do. A record this old was
+ * left behind (the app quit with the dialog open) and means nothing. */
+export const cachePermissionOpenKey = 'bloom-cache-permission-open-v1';
+export const CACHE_PERMISSION_OPEN_MS = 10 * 60 * 1000;
+export function cachePermissionOpen(
+  raw: string | null,
+  nowMs: number,
+): boolean {
+  const at = Number(raw);
+  return (
+    raw !== null &&
+    Number.isFinite(at) &&
+    at > 0 &&
+    nowMs - at >= -5000 &&
+    nowMs - at < CACHE_PERMISSION_OPEN_MS
+  );
 }

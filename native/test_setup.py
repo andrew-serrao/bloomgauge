@@ -5,7 +5,8 @@ import unittest
 import urllib.error
 from collector import Collector
 from history import History
-from setup import Setup, earnings_connection
+from setup import Setup, earnings_connection, memory_gb
+from unittest import mock
 import test_remote
 
 
@@ -140,6 +141,43 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(c.energy.tariff()['rate'], 0.123)
             c.close()
             c.history.close()
+
+    def test_requirement_facts_come_from_the_system_even_before_sensors(self):
+        with tempfile.TemporaryDirectory() as home:
+            c = Collector(home=home)
+            try:
+                c.hardware = {}  # the sensor helper hasn't reported yet (first launch, preview)
+                state = c.setup.status(c)
+                self.assertGreater(state['memoryGB'], 1)
+                self.assertAlmostEqual(state['memoryGB'], memory_gb())
+                self.assertRegex(state['macOS'], r'^\d+(\.\d+)*$')
+                self.assertIn(state['architecture'], ('arm64', 'x86_64'))
+                c.hardware = {'memoryTotalGB': 64}
+                self.assertEqual(c.setup.status(c)['memoryGB'], 64)
+            finally:
+                c.close()
+                c.history.close()
+
+    def test_memory_reading_fails_quietly(self):
+        with mock.patch('setup.os.sysconf', side_effect=ValueError):
+            self.assertIsNone(memory_gb())
+        with mock.patch('setup.os.sysconf', return_value=0):
+            self.assertIsNone(memory_gb())
+
+    def test_whats_new_is_skipped_only_for_the_version_setup_finished_on(self):
+        h = History(':memory:')
+        s = Setup(h, Path('/nonexistent'))
+        self.assertFalse(s.new_install('development'))  # not set up yet
+        with mock.patch('setup.installed_version', return_value='1.36.64'):
+            s.complete({'action': 'complete', 'understood': True})
+        self.assertEqual(h.cache('setup-v1')['completedVersion'], '1.36.64')
+        self.assertTrue(s.new_install('1.36.64'))
+        self.assertFalse(s.new_install('1.36.65'))  # updated since: What's new shows
+        self.assertFalse(s.new_install(None))
+        # Setup finished before this existed (no version saved): an existing user.
+        h.cache('setup-v1', {'completed': True, 'existingInstall': False, 'completedAt': 1})
+        self.assertFalse(s.new_install('1.36.64'))
+        h.close()
 
     def test_no_implicit_automation_permission(self):
         h = History(':memory:')

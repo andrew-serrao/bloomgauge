@@ -17,7 +17,8 @@ class SwitchFailureDetailsTests(unittest.TestCase):
     def setUp(self):
         fixtures.ControllerTests.setUp(self)
         self.options = ['--local-endpoint', '--port', '8000']
-        self.o.state['pending'] = {'kind': 'automatic', 'automaticMode': 'week', 'model': 'b'}
+        # A restore to b: a switch nobody picked by hand (seven-day rotations are gone, beta 58).
+        self.o.state['pending'] = {'kind': 'restore', 'model': 'b'}
         self.o.recovery_ready.return_value = None
         self.o.command = Mock(side_effect=self.start_target)
         self.o.read_state.side_effect = lambda: {
@@ -126,7 +127,7 @@ class SwitchFailureDetailsTests(unittest.TestCase):
 
         self.o.verify_started = Mock(side_effect=verify)
         self.switch()
-        self.assertEqual(self.o.state['mode'], 'week')
+        self.assertEqual(self.o.state['mode'], 'observe')
         self.assertEqual(self.o.state['expectedModel'], 'b')
         self.assertEqual(self.o.state['lastSwitchResult']['outcome'], 'switched')
         self.assertNotIn('lastSwitchFailure', self.o.state)
@@ -145,7 +146,7 @@ class SwitchFailureDetailsTests(unittest.TestCase):
         self.o.recovery_ready.side_effect = wait_for_idle
         self.switch()
         self.o.recovery_ready.assert_called_once()
-        self.assertEqual(self.o.state['mode'], 'week')
+        self.assertEqual(self.o.state['mode'], 'observe')
         self.assertEqual(self.o.state['lastSwitchResult']['outcome'], 'switched')
         self.assertNotIn('lastSwitchFailure', self.o.state)
         self.assertIn('no recovery restart was needed', self.o.detail)

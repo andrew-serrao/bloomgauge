@@ -6,7 +6,6 @@ import {
   THEME_PREFERENCES,
   applyTheme,
   getThemePreference,
-  nextThemePreference,
   setThemePreference,
   subscribeThemePreference,
   type ThemePreference,
@@ -22,28 +21,14 @@ export function useThemePreference(): ThemePreference {
   );
 }
 
-/** Header button: cycles System -> Light -> Dark. */
-export function ThemeToggle() {
-  const preference = useThemePreference();
-  // Re-apply once after load: starts following system changes and tells the
-  // Mac app which appearance the page uses.
+/** Re-apply the saved choice once after load: starts following system changes
+ * and tells the Mac app which appearance the page uses. The page calls it; the
+ * header's theme button that used to is gone (1.62 polish), and the choice is
+ * More → Settings → Appearance. */
+export function useApplySavedTheme() {
   useEffect(() => {
     applyTheme(getThemePreference());
   }, []);
-  const Icon = icons[preference];
-  const next = nextThemePreference(preference);
-  const label = `Appearance: ${THEME_LABELS[preference]}. Switch to ${THEME_LABELS[next]}`;
-  return (
-    <button
-      type="button"
-      className="icon-button theme-toggle"
-      onClick={() => setThemePreference(next)}
-      title={label}
-      aria-label={label}
-    >
-      <Icon size={17} />
-    </button>
-  );
 }
 
 /** The same choice as three buttons, for the More screen. */

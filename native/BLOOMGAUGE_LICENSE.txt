@@ -1,0 +1,15 @@
+BloomGauge
+Copyright 2026 Andrew Serrao (https://bloomgauge.io). All rights reserved.
+
+This app contains its source files so it can run on your Mac. Having them does not give you
+a license to copy, change or redistribute them.
+
+Source-available parts: files that are also published at https://github.com/andrew-serrao/bloomgauge
+are licensed under the terms in that repository's LICENSE file for that version (PolyForm Shield
+1.0.0 for versions after 1.36.63; MIT for 1.36.63 and earlier).
+
+All other parts of this app are proprietary and all rights are reserved. You may use the app
+as distributed by bloomgauge.io.
+
+Third-party components and their licenses: THIRD_PARTY_NOTICES.md, SPARKLE_LICENSE,
+STATS_LICENSE and python-licenses/ in this folder.

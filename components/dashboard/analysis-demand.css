@@ -1,0 +1,273 @@
+/* Analysis > Network (1.63), the parts Demand had. Theme tokens only: --foreground,
+   --muted-foreground, --border, --primary. */
+
+.demand-next .panel-heading h2,
+.demand-day h2,
+.demand-pays .panel-heading h2 {
+  font-size: 17px;
+}
+.demand-next-table {
+  width: 100%;
+  max-width: 760px;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+.demand-next-table th,
+.demand-next-table td {
+  padding: 12px 4px;
+  border-top: 1px solid var(--border);
+  text-align: left;
+  font-weight: 400;
+}
+.demand-next-table thead th {
+  border-top: 0;
+  padding-top: 4px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.demand-next-table .numeric {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.demand-next-table td:last-child {
+  padding-left: 16px;
+  color: var(--muted-foreground);
+}
+.demand-next-table tbody th i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 8px;
+  border-radius: 6px;
+  vertical-align: 0;
+}
+.demand-next-table tbody th small {
+  margin-left: 8px;
+  color: var(--muted-foreground);
+}
+.demand-next-table tr[aria-current] th,
+.demand-next-table tr[aria-current] td.numeric {
+  font-weight: 600;
+}
+/* Network's cards are one stack now (analysis-screens.css .analysis-stack): its gap spaces
+   them, not margins. */
+.models-now .panel-heading h2,
+.model-prices .panel-heading h2 {
+  font-size: 17px;
+}
+/* What each model pays: the answer under the plain title (1.62 polish). */
+.model-prices-answer {
+  margin: 4px 0 0;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--muted-foreground);
+}
+
+/* The answer's link to Models: inline in the sentence, with a 44 px tall hit area. */
+.model-prices-link {
+  position: relative;
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--foreground);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.model-prices-link::after {
+  content: '';
+  position: absolute;
+  inset: -12px -6px;
+}
+.model-prices-link:hover {
+  text-decoration: underline;
+}
+
+/* Every model, now: four columns, a row opens on its details. */
+.models-now-list {
+  max-width: 760px;
+}
+.models-now-row,
+.model-prices-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 56px 56px 64px;
+  gap: 8px;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 2px;
+  font-size: 14px;
+}
+.models-now-list.no-next .models-now-row {
+  grid-template-columns: minmax(0, 1fr) 56px 56px;
+}
+/* A phone: narrower number columns, so a name and its "Yours" fit one line. */
+@media (max-width: 680px) {
+  .models-now-list .models-now-row {
+    grid-template-columns: minmax(0, 1fr) 40px 40px 60px;
+  }
+  .models-now-list.no-next .models-now-row {
+    grid-template-columns: minmax(0, 1fr) 40px 40px;
+  }
+}
+.models-now-row > span:not(:first-child),
+.model-prices-row > span:not(:first-child) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.models-now-head,
+.model-prices-head {
+  min-height: 0;
+  padding-top: 0;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.models-now-item {
+  border-top: 1px solid var(--border);
+}
+.models-now-item > summary {
+  cursor: pointer;
+  list-style: none;
+}
+.models-now-item > summary::-webkit-details-marker {
+  display: none;
+}
+.models-now-name,
+.model-prices-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.models-now-name small,
+.model-prices-name small {
+  margin-left: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--primary);
+}
+.models-now-name small.cant-run {
+  color: var(--muted-foreground);
+}
+.models-now-name i,
+.model-prices-name i {
+  display: block;
+  height: 5px;
+  margin-top: 4px;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+}
+/* Warm Macs out of all connected, or price against the top: neutral, since green = pays well
+   only (polish 1.62). */
+.models-now-name i b,
+.model-prices-name i b {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--muted-foreground);
+}
+/* Next hr is a forecast: purple, as typical and forecast read everywhere (spec §2.7). */
+.models-now-row > .models-now-next {
+  color: var(--c-a995ff);
+}
+.models-now-detail {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+  margin: 0 2px 12px;
+  font-size: 14px;
+}
+.models-now-detail dt {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.models-now-detail dd {
+  margin: 2px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+.models-now-more {
+  margin-top: 8px;
+}
+
+/* What each model pays: three columns, a row opens on its week. */
+.model-prices-row {
+  grid-template-columns: minmax(0, 1fr) 78px 64px;
+}
+.model-prices-list {
+  max-width: 760px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.model-prices-list > li {
+  border-top: 1px solid var(--border);
+}
+.model-prices-list button.model-prices-row {
+  width: 100%;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.model-prices-row em {
+  margin-left: 4px;
+  font-style: normal;
+  font-size: 12px;
+}
+.model-prices-row em.up {
+  color: var(--c-82efb5);
+}
+.model-prices-row em.down {
+  color: var(--c-f3c57e);
+}
+.model-prices-list .spot-price-panel {
+  margin: 4px 0 12px;
+}
+.network-now-note {
+  margin-top: 8px;
+}
+
+/* When it pays you (Analysis › Models, folded): time of day down, weekday and weekend across.
+   Neutral: these are this Mac's averages, not a pay zone. */
+.demand-pays-table {
+  width: 100%;
+  max-width: 560px;
+  margin-top: 8px;
+  border-collapse: collapse;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.demand-pays-table th,
+.demand-pays-table td {
+  padding: 8px 4px;
+  border-top: 1px solid var(--border);
+  text-align: right;
+  font-weight: 400;
+  vertical-align: top;
+}
+.demand-pays-table thead th {
+  border-top: 0;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.demand-pays-table tbody th {
+  text-align: left;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.demand-pays-table td {
+  color: var(--muted-foreground);
+}
+.demand-pays-table td.measured {
+  color: var(--foreground);
+  font-weight: 600;
+}
+.demand-pays-table td small {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted-foreground);
+}

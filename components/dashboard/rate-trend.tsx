@@ -45,6 +45,9 @@ export function RateTrend({
   readingDecimals = 3,
   readingUnit = unit,
   intervalOverview = false,
+  scale = 1,
+  showRange = true,
+  rateUnit = ` ${unit}`,
 }: {
   pulse?: RateReading;
   paused: boolean;
@@ -66,6 +69,12 @@ export function RateTrend({
   readingDecimals?: number;
   readingUnit?: string;
   intervalOverview?: boolean;
+  /** Shown readings are the source's ×scale (tokens per second read as per hour: 3600). */
+  scale?: number;
+  /** False when the card shows the range picker in its header (its one period picker). */
+  showRange?: boolean;
+  /** The reference's unit in the key, short ("/h": "Dashed line: … (365k/h)"). */
+  rateUnit?: string;
 }) {
   const [detail, setDetail] = useState(false);
   const [inspection, setInspection] = useState<{
@@ -154,12 +163,20 @@ export function RateTrend({
   const maxGap = Math.max(maxSourceGap, (history?.bucketSeconds ?? 1) * 2);
   // Use the exact same sample as the dial, including its frozen sample while
   // paused. A late history response must not move ahead of the visible meter.
-  const current =
+  const live =
     connected && pulse?.status === 'live'
       ? (pulse.windows[windowSeconds]?.rate ?? null)
       : null;
+  const current = live == null ? null : live * scale;
+  const samples = history?.samples ?? [];
   const rows = pulseChartRows(
-    history?.samples ?? [],
+    scale === 1
+      ? samples
+      : samples.map((p) => ({
+          ...p,
+          rate60: p.rate60 == null ? null : p.rate60 * scale,
+          rate300: p.rate300 == null ? null : p.rate300 * scale,
+        })),
     pulse
       ? {
           at: pulse.at,
@@ -337,16 +354,18 @@ export function RateTrend({
           className="pulse-trend-status"
           style={liveEdge ? { color: activeColor } : undefined}
         >
-          {liveEdge ? '● Live' : rangeLabel}
+          {liveEdge ? '● Live' : ''}
         </span>
       </div>
-      <div className="pulse-trend-range">
-        <RangePicker
-          value={range}
-          onChange={onRangeChange}
-          label={`${title} chart date range`}
-        />
-      </div>
+      {showRange && (
+        <div className="pulse-trend-range">
+          <RangePicker
+            value={range}
+            onChange={onRangeChange}
+            label={`${title} chart date range`}
+          />
+        </div>
+      )}
       <strong
         style={{
           color: last?.sessionId != null ? lineColor(last.sessionId) : color,
@@ -404,7 +423,7 @@ export function RateTrend({
           ref={graphRef}
           viewBox={`0 0 ${size.width} ${size.height}`}
           role="img"
-          aria-label={`Model history: ${title.toLowerCase()} in ${unit}, ${rangeLabel}. ${detail ? resolution : `${resolution} of recorded pace, weighted by time.`} ${bars ? 'Bars show observed averages; thin marks show the observed range. The strip below marks recorded coverage; striped sections have no readings.' : 'Gaps and session boundaries remain separate.'} Dot is the exact latest reading. ${windowSeconds}-second rolling rate. ${edgeLabel} reading ${format(endpoint, readingDecimals)} ${unit}. ${reference == null ? 'No comparison baseline yet.' : `Dashed current-model reference ${format(reference, 3)} ${unit}.`}`}
+          aria-label={`Model history: ${title.toLowerCase()} in ${unit}, ${rangeLabel}. ${detail ? resolution : `${resolution} of recorded readings, weighted by time.`} ${bars ? 'Bars show observed averages; thin marks show the observed range. The strip below marks recorded coverage; striped sections have no readings.' : 'Gaps and session boundaries remain separate.'} Dot is the exact latest reading. ${windowSeconds}-second rolling window. ${edgeLabel} reading ${format(endpoint, readingDecimals)} ${unit}. ${reference == null ? 'No comparison baseline yet.' : `Dashed current-model reference ${format(reference, 3)} ${unit}.`}`}
         >
           {ticks.map((tick) => (
             <g key={tick}>
@@ -684,7 +703,8 @@ export function RateTrend({
         <span className="pulse-trend-midtime">{stamp((start + end) / 2)}</span>
         <span>{stamp(end)}</span>
       </div>
-      {modelLegend.length > 0 && (
+      {/* One model needs no key (the 1.62 review: cut the legend to what an owner needs). */}
+      {modelLegend.length > 1 && (
         <div
           className="pulse-model-legend"
           aria-label={`${title} model colors`}
@@ -725,29 +745,25 @@ export function RateTrend({
           <p className="pulse-trend-gap-note">Recorded history has gaps.</p>
         )
       )}
-      <p className="pulse-trend-axis-key">
-        {unit} · local time
-        {reference != null && (
-          <>
-            <br />
-            Dashed: current reference {format(reference, 3)} {unit}
-          </>
-        )}
-      </p>
+      {reference != null && (
+        <p className="pulse-trend-axis-key">
+          {`Dashed line: your average earlier this session (${format(reference, 3)}${rateUnit})`}
+        </p>
+      )}
       <p
         className="pulse-trend-note"
         title="Trend uses time-weighted averages sized to this chart and range. Gaps and sessions stay separate. Detail retains recorded peaks. Tap or hover to inspect."
       >
+        {/* The window is the select above; only a state worth saying goes first. */}
         {error || !connected
           ? history
-            ? 'Saved readings · reconnecting'
-            : 'History unavailable'
+            ? 'Saved readings · reconnecting · '
+            : 'History unavailable · '
           : loading
-            ? 'Loading history…'
+            ? 'Loading history… · '
             : paused
-              ? 'View paused'
-              : `${windowSeconds === '300' ? '5m' : '60s'} pace`}
-        {' · '}
+              ? 'View paused · '
+              : ''}
         {resolution.toLowerCase()}
         {' · '}
         <button

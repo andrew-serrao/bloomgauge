@@ -1,8 +1,17 @@
 'use client';
-import { memo, useEffect, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
+import { ageText } from '@/lib/age-text';
 import { modelLabel } from '@/lib/model-label';
+import { logRows, logScale, logTickText, logValueText } from '@/lib/log-scale';
 import { startChartPolling } from '@/lib/chart-polling';
+import {
+  historyStartDetail,
+  historyStartText,
+  type HistoryStart,
+} from '@/lib/history-start';
+import { InfoTip } from './info-tip';
 import { usePageVisible } from '@/lib/use-page-visibility';
+import { thermalBandOf, type ThermalBand } from '@/lib/temperature';
 import { useScreenActive } from './app-navigation';
 import {
   Dialog,
@@ -16,6 +25,7 @@ import {
   CartesianGrid,
   Line,
   LineChart,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -86,26 +96,22 @@ export const shortModel = (s: string): string => {
   }
   return s === 'base_reward' ? 'Base reward' : modelLabel(s);
 };
+/** 'Just now', '45s ago', '47 min ago', '2 h ago', '3 days ago' (lib/age-text.ts). */
 export const age = (at: number | null | undefined, now = Date.now() / 1000) =>
-  at == null
-    ? 'Not received'
-    : now - at < 10
-      ? 'Just now'
-      : now - at < 120
-        ? `${Math.round(now - at)}s ago`
-        : `${Math.floor((now - at) / 60)}m ago`;
-export const fahrenheit = (c: number | null | undefined) =>
-  c == null ? null : c * 1.8 + 32;
-export const thermalBand = (f: number | null) =>
-  f == null
-    ? { label: 'Unavailable', color: 'var(--c-8291a6)' }
-    : f < 104
-      ? { label: 'Cool', color: 'var(--c-87b9ff)' }
-      : f < 176
-        ? { label: 'Normal', color: 'var(--c-82efb5)' }
-        : f < 194
-          ? { label: 'Warm', color: 'var(--c-f3c57e)' }
-          : { label: 'Hot', color: 'var(--c-ff8d88)' };
+  ageText(at, now);
+export const thermalBandStyle: Record<
+  ThermalBand,
+  { label: string; color: string }
+> = {
+  unavailable: { label: 'Unavailable', color: 'var(--c-8291a6)' },
+  cool: { label: 'Cool', color: 'var(--c-87b9ff)' },
+  normal: { label: 'Normal', color: 'var(--c-82efb5)' },
+  warm: { label: 'Warm', color: 'var(--c-f3c57e)' },
+  hot: { label: 'Hot', color: 'var(--c-ff8d88)' },
+};
+/** Band label and colour for a reading in °C (the bands are set in °C). */
+export const thermalBand = (celsius: number | null | undefined) =>
+  thermalBandStyle[thermalBandOf(celsius)];
 export type Range = { preset: string; start?: number; end?: number };
 const seconds: Record<string, number> = {
   '5m': 300,
@@ -115,6 +121,7 @@ const seconds: Record<string, number> = {
   '8h': 28800,
   '12h': 43200,
   '24h': 86400,
+  '3d': 259200,
   '7d': 604800,
   '30d': 2592000,
   '90d': 7776000,
@@ -208,6 +215,7 @@ export function RangePicker({
             '8h',
             '12h',
             '24h',
+            '3d', // a user asked for it back (Oct 8; Overview's hourly bars have 3d)
             '7d',
             '30d',
             'all',
@@ -306,6 +314,9 @@ export type HistoryPoint = {
   memoryUsedGB?: number | null;
   cpuTempF?: number | null;
   gpuTempF?: number | null;
+  /** cpuTempF / gpuTempF in the unit on screen (lib/temperature.ts). */
+  cpuTemp?: number | null;
+  gpuTemp?: number | null;
   requestsPerMinute?: number | null;
   outputTokens?: number | null;
 };
@@ -386,17 +397,54 @@ export const TimeChart = memo(function TimeChart({
   area = false,
   precision = 2,
   showPoints = false,
+  reference,
+  log = false,
 }: {
   data: HistoryPoint[];
-  series: { key: string; label: string; color: string }[];
+  /** width / dash: optional per-line emphasis and secondary encoding (lines only). */
+  series: {
+    key: string;
+    label: string;
+    color: string;
+    width?: number;
+    dash?: string;
+  }[];
   height?: number;
   unit?: string;
   area?: boolean;
   precision?: number;
   showPoints?: boolean;
+  /** A marked level, always in view (the axis stretches to include it), e.g. 1 request per
+   * warm Mac on the Load / warm provider chart. */
+  reference?: { y: number; label: string };
+  /** Log scale (lib/log-scale.ts): zeros stay on the 0 line; axis and tooltips show real values. */
+  log?: boolean;
 }) {
   const active = useScreenActive();
   const pageVisible = usePageVisible();
+  const scale = useMemo(
+    () =>
+      log
+        ? logScale([
+            ...data.flatMap((point) =>
+              series.map((s) => point[s.key as keyof HistoryPoint]),
+            ),
+            reference?.y,
+          ])
+        : null,
+    [log, data, series, reference?.y],
+  );
+  const shown = useMemo(
+    () =>
+      scale
+        ? logRows(
+            data,
+            series.map((s) => s.key),
+            scale,
+          )
+        : data,
+    [scale, data, series],
+  );
   const long = data.length > 1 && data[data.length - 1].at - data[0].at > 86400;
   const axis = (n: number) =>
     long
@@ -440,19 +488,52 @@ export const TimeChart = memo(function TimeChart({
         tickLine={false}
         tick={{ fill: 'var(--c-8997aa)', fontSize: 12 }}
       />
-      <YAxis
-        axisLine={false}
-        tickLine={false}
-        tick={{ fill: 'var(--c-8997aa)', fontSize: 12 }}
-        tickFormatter={(n) =>
-          `${unit.includes('USD') ? '$' : ''}${num(n, axisPrecision)}`
-        }
-      />
+      {scale ? (
+        <YAxis
+          axisLine={false}
+          tickLine={false}
+          tick={{ fill: 'var(--c-8997aa)', fontSize: 12 }}
+          domain={[0, scale.top]}
+          ticks={scale.ticks}
+          tickFormatter={(n) =>
+            `${unit.includes('USD') ? '$' : ''}${logTickText(scale.fromChart(n))}`
+          }
+        />
+      ) : (
+        <YAxis
+          axisLine={false}
+          tickLine={false}
+          tick={{ fill: 'var(--c-8997aa)', fontSize: 12 }}
+          tickFormatter={(n) =>
+            `${unit.includes('USD') ? '$' : ''}${num(n, axisPrecision)}`
+          }
+        />
+      )}
       <Tooltip
         contentStyle={tipStyle}
         labelFormatter={(v) => new Date(Number(v) * 1000).toLocaleString()}
-        formatter={(v, n) => [`${num(Number(v), precision)}${unit}`, n]}
+        formatter={(v, n) => [
+          scale
+            ? `${logValueText(scale.fromChart(Number(v)), precision)}${unit}`
+            : `${num(Number(v), precision)}${unit}`,
+          n,
+        ]}
       />
+      {reference && Number.isFinite(reference.y) ? (
+        <ReferenceLine
+          y={scale ? scale.toChart(reference.y)! : reference.y}
+          ifOverflow="extendDomain"
+          stroke="var(--c-8997aa)"
+          strokeOpacity={0.75}
+          strokeWidth={1.25}
+          label={{
+            value: reference.label,
+            position: 'insideTopLeft',
+            fill: 'var(--c-8997aa)',
+            fontSize: 11,
+          }}
+        />
+      ) : null}
     </>
   );
   return (
@@ -470,7 +551,7 @@ export const TimeChart = memo(function TimeChart({
         >
           {area ? (
             <AreaChart
-              data={data}
+              data={shown}
               margin={{ top: 10, right: 10, left: -15, bottom: 0 }}
             >
               {common}
@@ -491,7 +572,7 @@ export const TimeChart = memo(function TimeChart({
             </AreaChart>
           ) : (
             <LineChart
-              data={data}
+              data={shown}
               margin={{ top: 10, right: 10, left: -15, bottom: 0 }}
             >
               {common}
@@ -502,7 +583,8 @@ export const TimeChart = memo(function TimeChart({
                   dataKey={s.key}
                   name={s.label}
                   stroke={s.color}
-                  strokeWidth={1.7}
+                  strokeWidth={s.width ?? 1.7}
+                  strokeDasharray={s.dash}
                   dot={showPoints ? { r: 3 } : false}
                   isAnimationActive={false}
                   connectNulls={false}
@@ -517,6 +599,25 @@ export const TimeChart = memo(function TimeChart({
     </div>
   );
 });
+/** Why an earnings chart starts where it does, while its range reaches further back. */
+export function HistoryStartNote({ note }: { note: HistoryStart | null }) {
+  if (!note) return null;
+  return (
+    <p className="history-start-note">
+      {historyStartText(note, (at) =>
+        new Date(at * 1000).toLocaleString([], {
+          month: 'short',
+          day: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit',
+        }),
+      )}{' '}
+      <InfoTip label="Why the chart starts here">
+        {historyStartDetail(note)}
+      </InfoTip>
+    </p>
+  );
+}
 export function HistoryNote({
   data,
   error,
@@ -540,7 +641,7 @@ export function HistoryNote({
         : !data
           ? 'Loading saved history…'
           : data.coverageStart != null
-            ? `Recorded since ${new Date(data.coverageStart * 1000).toLocaleString()}. ${aggregation === 'total' ? `${bucket} bucket totals.` : seconds > 1 ? `${bucket} chart averages; raw readings are retained.` : 'One-second readings.'} Gaps mean the app was not collecting.`
+            ? `Recorded since ${new Date(data.coverageStart * 1000).toLocaleString()}. ${aggregation === 'total' ? `${bucket} bucket totals.` : seconds > 1 ? `${bucket} chart averages; raw readings are retained.` : 'One-second readings.'} Gaps mean BloomGauge wasn’t running, or the Mac was asleep.`
             : 'History begins when the collector starts.'}
     </p>
   );

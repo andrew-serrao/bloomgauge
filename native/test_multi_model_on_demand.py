@@ -218,11 +218,8 @@ class ReadinessCopyTests(unittest.TestCase):
             "Statistics paused · gemma isn't loaded right now. Counting resumes when Darkbloom "
             'loads it again.',
         )
-        self.assertEqual(
-            self.detail(['a', 'b'], ['a']),
-            'Statistics paused · a pair counts only while both models are loaded. '
-            'Not loaded now: b.',
-        )
+        # 59: a verified pair with one model loaded keeps readings for it (test_readings_per_model).
+        self.assertEqual(self.detail(['a', 'b'], ['a']), "Counting a only · b isn't loaded.")
         self.assertTrue(self.detail(['a', 'b'], None).endswith('Not loaded now: a, b.'))
 
     def test_three_or_more_models_point_to_one_model_for_per_model_statistics(self):

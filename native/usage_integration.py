@@ -9,6 +9,7 @@ import plistlib
 import threading
 import time
 
+import installation
 from usage_reporting import UsageReporter, STATE_FILENAME
 
 ROOT = Path(__file__).resolve().parent
@@ -37,6 +38,12 @@ class UsageIntegration:
             pass
         self.reporter = None
         self.invitation_path = None
+        # A test build (installation.test_build) sends no usage reports and never asks, as in
+        # the setup preview; More → Help → About says sharing is off in test builds and can't be
+        # turned on (status' testBuild).
+        self.test_build = installation.test_build()
+        if self.test_build:
+            network_enabled = False
         self.invitation_enabled = network_enabled is True
         try:
             directory = (
@@ -134,7 +141,17 @@ class UsageIntegration:
             **safe,
             'invitationEligible': self.invitation_eligible(remote),
             'invitationOffered': False,
+            **({'testBuild': True} if self.test_build else {}),
         }
+
+    def sharing_on(self):
+        """Optional usage sharing is on: chosen and saved (the reporter's `enabled`). Anonymous
+        feature counts follow it on an install without a choice of its own (feature_counts.py).
+        Fails closed."""
+        try:
+            return self.reporter is not None and self.reporter.status().get('enabled') is True
+        except Exception:
+            return False
 
     def invitation_eligible(self, remote=False):
         """Fail closed on unknown choices. This check never creates analytics state."""
@@ -198,7 +215,7 @@ class UsageIntegration:
                 reporter.observe(
                     setup_completed=setup.get('completed') is True,
                     setup_error='connection' if connection_error else 'none',
-                    optimizer_used=mode in ('week', 'optimize', 'combo', 'demand'),
+                    optimizer_used=mode == 'demand',
                 )
             reporter.tick()
         except Exception:
@@ -226,6 +243,8 @@ class UsageIntegration:
             raise PermissionError('Manage usage sharing on the Mac.')
         if action == 'consent' and type(data['enabled']) is not bool:
             raise ValueError('Choose whether to share optional usage.')
+        if self.test_build and action == 'consent' and data['enabled']:
+            raise PermissionError('Usage sharing is off in test builds.')
         if self.reporter is None:
             raise RuntimeError('Usage sharing is unavailable.')
         if action == 'offer-invitation':
@@ -236,6 +255,7 @@ class UsageIntegration:
             self.reporter.update_metadata(self.metadata())
             self.reporter.set_consent(data['enabled'])
             self.observe()
+            self.feature_counts_follow()
         elif action == 'retry-delete':
             self.reporter.retry_delete()
         else:
@@ -246,6 +266,20 @@ class UsageIntegration:
                 if remote:
                     self.reporter.record('phoneUsed')
         return self.status(remote)
+
+    def feature_counts_follow(self):
+        """Anonymous feature counts follow usage sharing on an install without a choice of its
+        own: sharing turned off deletes what they haven't sent at once
+        (feature_counts.FeatureCounts.sync)."""
+        try:
+            counts = getattr(self.collector, 'feature_counts', None)
+            if counts is not None:
+                counts.sync()
+            reliability = getattr(self.collector, 'reliability_counts', None)
+            if reliability is not None:
+                reliability.sync()  # the daily reliability counts follow the same switch
+        except Exception:
+            pass  # never fails the usage choice; the counts' own minute check deletes them too
 
     def close(self):
         try:

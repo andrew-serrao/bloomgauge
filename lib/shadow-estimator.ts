@@ -21,6 +21,12 @@ export type ShadowPrediction = {
   lower: number | null;
   upper: number | null;
   extrapolated: boolean;
+  /** basis 'shared' (b52): the starting curve is this Mac's class's, and from few Macs. Absent
+   * from older rows. */
+  sameHardware?: boolean;
+  thin?: boolean;
+  /** basis 'shared': most hours of the starting curve earned $0. */
+  paysRarely?: boolean;
 };
 export type ShadowScore = {
   windows: number;
@@ -103,11 +109,11 @@ export function shadowProgress(
   if (e.status === 'disabled') return 'The shadow test is off on this Mac.';
   const o = e.overall;
   if (!o || !o.pairedWindows)
-    return `Scoring starts once predictions are 30 minutes old and a model has run steadily through them. It needs ${SHADOW_READY_DAYS} scored days and ${SHADOW_READY_WINDOWS} compared half-hours.`;
+    return `Scoring starts once predictions are 30 min old; it needs ${SHADOW_READY_DAYS} days and ${SHADOW_READY_WINDOWS} compared half-hours.`;
   const progress = `${Math.min(o.pairedWindows, SHADOW_READY_WINDOWS)} of ${SHADOW_READY_WINDOWS} compared half-hours, ${Math.min(o.daysScored, SHADOW_READY_DAYS)} of ${SHADOW_READY_DAYS} days`;
   const misses =
     finite(o.pairedCurveMAE) && finite(o.pairedMatchedMAE)
-      ? ` Typical miss so far: ${money(o.pairedCurveMAE)}/hr shadow vs ${money(o.pairedMatchedMAE)}/hr current method${e.leader === 'curve' ? ' (shadow ahead)' : e.leader === 'matched' ? ' (current method ahead)' : ''}.`
+      ? ` Typical miss: ${money(o.pairedCurveMAE)}/h shadow vs ${money(o.pairedMatchedMAE)}/h Expected now${e.leader === 'curve' ? ' (shadow ahead)' : e.leader === 'matched' ? ' (Expected now ahead)' : ''}.`
       : '';
   return e.status === 'ready'
     ? `Enough scoring to review: ${progress}.${misses} It only takes over if it proves more accurate.`

@@ -1,47 +1,83 @@
-'use client';
-import { useState, type ReactNode } from 'react';
-import { distinctLabels } from '@/lib/model-label';
-import { Check } from 'lucide-react';
-import { Button } from '@/components/ui/button';
-import { Choice, money, shortModel } from './shared';
+"use client";
+import { useEffect, useState } from "react";
+import { distinctLabels } from "@/lib/model-label";
+import { Check } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { shortModel } from "./shared";
+import { DemandSettings, type DemandRules } from "./demand-auto";
+import { EXCURSIONS_PER_DAY } from "@/lib/optimizer-manager";
+import { ActionRow, FoldRow } from "./std-rows";
 import {
-  DataGatheringControl,
-  DemandSettings,
-  NumberSetting,
-  type DataGathering,
-  type DemandRules,
-} from './demand-auto';
-import { planMinimum, type Strategy } from '@/lib/optimizer-manager';
-import {
-  applyStyle,
-  optimizerStyles,
-  snap,
-  styleIndex,
-  tuningRanges,
-} from '@/lib/optimizer-tuning';
+  DOWNLOAD_PATH,
+  downloadTag,
+  postDownload,
+  readDownloadView,
+  type DownloadView,
+} from "@/lib/model-download";
+import type { PaidBuild } from "@/lib/paid-builds";
+import { PaidBuildNotice } from "./paid-build-notice";
 
-const learningChoices = [0, 30, 60, 120, 180, 240];
-const learningLabel = (minutes: number) =>
-  minutes === 0
-    ? 'Off'
-    : minutes < 60
-      ? `${minutes} min a day`
-      : `${Number((minutes / 60).toFixed(2))} hour${minutes === 60 ? '' : 's'} a day`;
+/** GET the Mac's one-model download while the list shows: every 2 s while one runs, else 6 s.
+ * 'phone' on the phone listener (404/403: setup is Mac-only), which shows no Download. */
+function useModelDownload(active: boolean) {
+  const [view, setView] = useState<DownloadView | "phone" | null>(null);
+  const running = view !== "phone" && !!view?.running;
+  useEffect(() => {
+    if (!active || view === "phone") return;
+    const control = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function read() {
+      let again = true;
+      try {
+        const response = await fetch(DOWNLOAD_PATH, {
+          cache: "no-store",
+          signal: control.signal,
+        });
+        if (response.status === 404 || response.status === 403) {
+          setView("phone");
+          again = false;
+          return;
+        }
+        if (response.ok) {
+          const value = readDownloadView(await response.json());
+          if (value) setView(value);
+        }
+      } catch {
+        /* Tried again below. */
+      } finally {
+        if (again && !control.signal.aborted)
+          timer = setTimeout(read, running ? 2000 : 6000);
+      }
+    }
+    void read();
+    return () => {
+      control.abort();
+      clearTimeout(timer);
+    };
+  }, [active, running, view === "phone"]); // eslint-disable-line react-hooks/exhaustive-deps
+  return { view: view === "phone" ? null : view, setView };
+}
 
 export type PlanModel = {
   id: string;
   name: string;
   available: boolean;
   reason?: string;
+  /** False when the model isn't on this Mac yet (its chip is dimmed and can't be picked). */
+  downloaded?: boolean;
+  /** False when not downloaded and this Mac can't download it (Darkbloom doesn't offer it here). */
+  downloadable?: boolean;
+  /** Downloaded, but this Mac must serve it once in Manual before the Manager may use it
+   * (M5-only models such as Qwen 3.8: native/optimizer.py runtime_proof). */
+  needsTrial?: boolean;
 };
 
 const sameSet = (a: string[], b: string[]) =>
   a.length === b.length && a.every((id) => b.includes(id));
 
-/** Follow demand's plan, edited in place on the optimizer card. */
+/** The Manager's plan, edited in place on its card. */
 export function OptimizerPlan({
   on,
-  strategy = null,
   excursions = null,
   models,
   currentModel,
@@ -51,18 +87,14 @@ export function OptimizerPlan({
   onRules,
   savedSelected,
   savedRules,
-  gathering,
-  onGathering,
   onSave,
   onDiscard,
   editable,
   lockedReason,
   busy,
-  children,
+  paidBuilds = [],
 }: {
   on: boolean;
-  /** Manager: only the model pool and a few safety limits apply; legacy knobs are hidden. */
-  strategy?: Strategy | null;
   excursions?: boolean | null;
   models: PlanModel[];
   currentModel?: string;
@@ -72,20 +104,39 @@ export function OptimizerPlan({
   onRules: (next: DemandRules) => void;
   savedSelected: string[];
   savedRules?: DemandRules;
-  gathering?: DataGathering;
-  onGathering: (seconds: number) => void;
   onSave: () => void;
   onDiscard: () => void;
   editable: boolean;
   lockedReason: string;
   busy: boolean;
-  children?: ReactNode;
+  /** $0 builds in the saved list whose paid build is missing (lib/paid-builds.ts). */
+  paidBuilds?: readonly PaidBuild[];
 }) {
   const [editing, setEditing] = useState(false);
+  // Download from the chip (Andrew, Nov 5): the first tap asks, the second starts it.
+  const [asked, setAsked] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState("");
   const dirty =
     !sameSet(selected, savedSelected) ||
     (!!savedRules && JSON.stringify(rules) !== JSON.stringify(savedRules));
-  const choices = [
+  const download = useModelDownload(editing || dirty);
+  const fetchRun = download.view?.run ?? null;
+  const fetching = !!download.view?.running;
+  async function startDownload(id: string) {
+    setAsked(null);
+    setDownloadError("");
+    try {
+      const next = await postDownload({
+        action: "start",
+        requestId: crypto.randomUUID(),
+        model: id,
+      });
+      if (next) download.setView(next);
+    } catch (error) {
+      setDownloadError(error instanceof Error ? error.message : String(error));
+    }
+  }
+  const choices: PlanModel[] = [
     ...models,
     ...selected
       .filter((id) => !models.some((m) => m.id === id))
@@ -93,98 +144,61 @@ export function OptimizerPlan({
         id,
         name: id,
         available: false,
-        reason: id.startsWith('@combo:')
-          ? 'A model pair BloomGauge holds'
-          : 'Not in the current catalog',
+        reason: id.startsWith("@combo:")
+          ? "A model pair BloomGauge holds"
+          : "Not in the current catalog",
       })),
   ];
-  // The strategy being saved sets the minimum, as the backend checks it.
-  const fewest = planMinimum(strategy, rules);
-  const tooFew = selected.length < fewest;
+  // The Manager can hold one model.
+  const tooFew = selected.length < 1;
   const confirmTooLong = rules.confirmationMinutes > rules.minRunMinutes;
-  const style = styleIndex(rules);
-  const shownStyle = style ?? 2;
   const toggle = (id: string) =>
     onSelected(
       selected.includes(id)
         ? selected.filter((m) => m !== id)
         : [...selected, id],
     );
-  const managed = strategy === 'manager';
-  if (managed && !editing && !dirty) {
+  if (!editing && !dirty) {
     const count =
       savedSelected.length || models.filter((m) => m.available).length;
     return (
-      <div className="optimizer-plan-summary">
-        <span>
-          {on ? 'BloomGauge keeps' : 'When on, BloomGauge keeps'} the best of{' '}
-          <strong>{count ? `${count} models` : 'your models'}</strong> running,{' '}
-          <strong>restores it automatically</strong> after a failure
-          {excursions === true ? (
-            <>
-              {' '}
-              and <strong>moves only on strong network evidence</strong>
-            </>
-          ) : excursions === false ? (
-            <>
-              {' '}
-              and <strong>does not move for network evidence</strong>
-            </>
-          ) : null}
-          {excursions === false ? (
-            '.'
-          ) : (
-            <>
-              . At most <strong>3 evidence-based switches</strong> a day.
-            </>
-          )}
-        </span>
-        <button
-          type="button"
-          className="text-link"
-          onClick={() => setEditing(true)}
-        >
-          Edit
-        </button>
-      </div>
+      <>
+        <PaidBuildNotice swaps={paidBuilds} />
+        {/* One row (copy cut, Oct 8; a standard row since 1.62): the evidence switch above says
+            whether it moves; what the Manager does is the mode's sub-label and ⓘ (polish 1.62). */}
+        <ActionRow
+          label="Models the Manager uses"
+          line={`${count ? `${count} models` : "Your models"}${
+            excursions !== false
+              ? ` · at most ${EXCURSIONS_PER_DAY} switches a day`
+              : ""
+          }`}
+          action="Edit"
+          actionLabel="Edit the models the Manager uses"
+          onAction={() => setEditing(true)}
+        />
+      </>
     );
   }
-  if (!managed && !on && !editing && !dirty) {
-    return (
-      <div className="optimizer-plan-summary">
-        <span>
-          When on, BloomGauge chooses from{' '}
-          <strong>{savedSelected.length || 'all available'} models</strong>,
-          protects pace above{' '}
-          <strong>{money(rules.protectUsdPerHour)} / hour</strong> and{' '}
-          {rules.learningMinutesPerDay ? (
-            <>
-              learns for up to{' '}
-              <strong>{learningLabel(rules.learningMinutesPerDay)}</strong>
-            </>
-          ) : (
-            <>
-              has learning <strong>off</strong>
-            </>
-          )}
-          .
-        </span>
-        <button
-          type="button"
-          className="text-link"
-          onClick={() => setEditing(true)}
-        >
-          Edit
-        </button>
-      </div>
-    );
-  }
+  // A dimmed chip only said why on hover; a new user read it as "one model only" (Nov 5).
+  const notDownloaded = choices.some(
+    (m) =>
+      !m.available &&
+      m.downloaded === false &&
+      m.downloadable !== false &&
+      !selected.includes(m.id),
+  );
+  const needsTrial = choices.some(
+    (m) => !m.available && m.needsTrial && !selected.includes(m.id),
+  );
+  // On the Mac a not-downloaded chip downloads its model; the phone only says so.
+  const canDownload = !!download.view;
   const labels = distinctLabels(
     choices.map((m) => m.id),
     shortModel,
   );
   return (
-    <div className="optimizer-plan" aria-label="Optimizer plan">
+    <div className="optimizer-plan" aria-label="Manager plan">
       <p className="optimizer-plan-label">Models BloomGauge can use</p>
       <div
         className="optimizer-plan-models"
@@ -195,6 +209,35 @@ export function OptimizerPlan({
           const label = labels(model.id);
           const chosen = selected.includes(model.id);
           const serving = on && model.id === currentModel;
+          const fetchable =
+            canDownload &&
+            !chosen &&
+            !model.available &&
+            model.downloaded === false &&
+            model.downloadable !== false;
+          const tag = downloadTag(fetchRun, model.id);
+          if (fetchable)
+            return (
+              <button
+                key={model.id}
+                type="button"
+                aria-pressed={false}
+                className="optimizer-plan-fetch"
+                title={model.reason || undefined}
+                disabled={fetching}
+                onClick={() =>
+                  asked === model.id
+                    ? void startDownload(model.id)
+                    : setAsked(model.id)
+                }
+              >
+                {label}
+                <small>
+                  {tag ??
+                    (asked === model.id ? "tap again to download" : "download")}
+                </small>
+              </button>
+            );
           return (
             <button
               key={model.id}
@@ -202,7 +245,7 @@ export function OptimizerPlan({
               aria-pressed={chosen}
               title={
                 serving
-                  ? 'Serving now; stays selected while on'
+                  ? "Serving now; stays selected while on"
                   : model.reason || undefined
               }
               disabled={!editable || serving || (!model.available && !chosen)}
@@ -211,98 +254,44 @@ export function OptimizerPlan({
               {chosen && <Check size={13} aria-hidden="true" />}
               {label}
               {serving && <small>serving</small>}
+              {!serving && !chosen && !model.available && (
+                <small>
+                  {model.needsTrial
+                    ? "try in Manual first"
+                    : model.downloaded === false
+                      ? model.downloadable === false
+                        ? "not for this Mac"
+                        : "not downloaded"
+                      : "unavailable"}
+                </small>
+              )}
             </button>
           );
         })}
       </div>
-      {!managed && (
-        <div className="optimizer-plan-grid">
-          <NumberSetting
-            id="protect-level"
-            label="Protect earnings above"
-            unit="USD / hour"
-            disabled={!editable}
-            hint="While the current model pays at least this, BloomGauge won’t interrupt it to learn. Confident upgrades can still switch."
-            value={rules.protectUsdPerHour}
-            range={tuningRanges.protectUsdPerHour}
-            onChange={(next) =>
-              onRules({
-                ...rules,
-                protectUsdPerHour: snap('protectUsdPerHour', next),
-              })
-            }
-          />
-          <label>
-            Learning time
-            <Choice
-              value={String(rules.learningMinutesPerDay)}
-              disabled={!editable}
-              label="Learning time per day"
-              onChange={(next) =>
-                onRules({ ...rules, learningMinutesPerDay: Number(next) })
-              }
-              options={[
-                ...new Set([...learningChoices, rules.learningMinutesPerDay]),
-              ]
-                .sort((a, b) => a - b)
-                .map((v) => ({ value: String(v), label: learningLabel(v) }))}
-            />
-            <small className="plan-hint">
-              Time BloomGauge may spend measuring other models while pace is
-              below your protect level, so it knows where to go when the current
-              model fades.
-            </small>
-          </label>
-          <DataGatheringControl
-            compact
-            value={gathering}
-            onSet={onGathering}
-            disabled={busy || !on}
-          />
-        </div>
-      )}
-      {!managed && (
-        <div className="optimizer-style">
-          <div className="optimizer-style-head">
-            <label htmlFor="optimizer-style">
-              How actively BloomGauge switches
-            </label>
-            <strong>
-              {style === null ? 'Custom' : optimizerStyles[style].label}
-            </strong>
-          </div>
-          <input
-            id="optimizer-style"
-            type="range"
-            min={0}
-            max={optimizerStyles.length - 1}
-            step={1}
-            value={shownStyle}
-            disabled={!editable}
-            aria-valuetext={
-              style === null ? 'Custom settings' : optimizerStyles[style].label
-            }
-            onChange={(event) =>
-              onRules(applyStyle(rules, Number(event.target.value)))
-            }
-          />
-          <div className="optimizer-style-scale" aria-hidden="true">
-            <span>Passive</span>
-            <span>Balanced</span>
-            <span>Aggressive</span>
-          </div>
-          <p className="footnote">
-            {style === null
-              ? 'You have changed individual settings under Fine-tune. Move the slider to apply a style to all of them.'
-              : optimizerStyles[style].summary}{' '}
-            Safety checks, memory headroom and your protect level always apply.
-          </p>
-        </div>
-      )}
-      {managed && (
+      <p className="footnote">The Manager uses only these models.</p>
+      {/* While editing: the paid builds still missing from the picks so far. */}
+      <PaidBuildNotice
+        swaps={paidBuilds.filter((s) => !selected.includes(s.paid))}
+      />
+      {notDownloaded && (
         <p className="footnote">
-          The manager uses these models for its home model and any excursion.
-          Memory headroom and the daily move limit under Fine-tune always apply.
+          {canDownload
+            ? "Models marked download aren’t on this Mac yet. Tap one to download it (often 10–60 minutes); it becomes selectable when done."
+            : "Dimmed models aren’t downloaded on this Mac yet. Download them from BloomGauge on your Mac."}
+        </p>
+      )}
+      {needsTrial && (
+        <p className="footnote">
+          Models marked try in Manual first need a check Darkbloom runs on each Mac. Switch
+          to one in Manual and let it serve about 10 minutes; after that the Manager can use it.
+        </p>
+      )}
+      {(downloadError ||
+        (fetchRun &&
+          (fetchRun.status === "failed" || fetchRun.status === "stopped"))) && (
+        <p className="footnote" role="status">
+          {downloadError || fetchRun?.detail}
         </p>
       )}
       {!editable && lockedReason && <p className="footnote">{lockedReason}</p>}
@@ -310,12 +299,12 @@ export function OptimizerPlan({
         <div className="optimizer-plan-save" role="status">
           <span>
             {tooFew
-              ? `Choose at least ${fewest === 1 ? 'one model' : 'two models'}.`
+              ? "Choose at least one model."
               : confirmTooLong
-                ? 'Confirmation time must be no longer than the minimum run.'
+                ? "Confirmation time must be no longer than the minimum run."
                 : on
-                  ? 'Changes apply right away; the current model keeps serving.'
-                  : 'Saved for the next time you turn the optimizer on.'}
+                  ? "Applies now; the current model keeps serving."
+                  : "Applies when you turn the Manager on."}
           </span>
           <Button
             variant="ghost"
@@ -327,34 +316,30 @@ export function OptimizerPlan({
           >
             Discard
           </Button>
-          <Button disabled={busy || tooFew || confirmTooLong} onClick={onSave}>
+          <Button
+            variant="outline"
+            disabled={busy || tooFew || confirmTooLong}
+            onClick={onSave}
+          >
             Save changes
           </Button>
         </div>
       )}
-      {managed && editing && !dirty && (
+      {editing && !dirty && (
         <div className="optimizer-plan-save">
-          <span>{editable ? 'No unsaved changes.' : ''}</span>
+          <span>{editable ? "No unsaved changes." : ""}</span>
           <Button variant="ghost" onClick={() => setEditing(false)}>
             Done
           </Button>
         </div>
       )}
-      <details className="optimizer-plan-fine-tune">
-        <summary>
-          {managed
-            ? 'Fine-tune limits and strategy'
-            : 'Fine-tune limits and other strategies'}
-        </summary>
-        <DemandSettings
-          flat
-          value={rules}
-          onChange={onRules}
-          disabled={!editable}
-          strategy={strategy}
-        />
-        {!managed && children}
-      </details>
+      <FoldRow
+        className="optimizer-plan-fine-tune"
+        label="Fine-tune limits"
+        line="Minimum run, evidence time, memory headroom, moves a day"
+      >
+        <DemandSettings value={rules} onChange={onRules} disabled={!editable} />
+      </FoldRow>
     </div>
   );
 }

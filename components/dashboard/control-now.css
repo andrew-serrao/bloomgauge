@@ -1,0 +1,85 @@
+/* Control (pass 2): the parts of Control › Now and its Autopilot view that aren't standard rows
+   (std-rows.css), in the kit's tokens. */
+
+/* Under Autopilot the Control tab shows the Autopilot notice and What pays now: the notice as a
+   standard card (surface-1 panel, plain 17/600 title, the state as a quiet word on the right),
+   one card gap between them. */
+.autopilot-owns-models .autopilot-models-notice {
+  margin: 0 0 var(--card-gap);
+  padding: var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--surface-1);
+  color: var(--text-1);
+}
+.autopilot-owns-models .autopilot-models-notice .autopilot-head strong {
+  color: var(--text-1);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.2px;
+}
+.autopilot-owns-models .autopilot-models-notice .autopilot-head small {
+  color: var(--text-2);
+}
+.autopilot-owns-models .autopilot-models-notice p {
+  color: var(--text-2);
+}
+.autopilot-owns-models .home-pays {
+  margin: 0 0 var(--card-gap);
+}
+
+/* The Models card's rows (manual-models-menu.tsx), pass 3. The chosen row: a pale accent fill
+   with the accent border, readable in both themes (the old fill read as disabled in light). The
+   model Darkbloom serves: the status card's green chip (switch-readout.css .rd-chip), a green
+   dot and the word Serving, on the card's own surface so it reads on the chosen row's fill. */
+.manual-models .manual-picker-row.selected {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+.manual-models .manual-picker-row.selected .model-estimate {
+  color: var(--accent);
+}
+.manual-picker-row .manual-picker-badge.serving {
+  gap: 4px;
+  padding: 1px 8px;
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: var(--surface-1);
+  color: var(--text-1);
+  font-weight: 500;
+}
+.manual-picker-row .manual-picker-badge.serving::before {
+  content: '';
+  flex: 0 0 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* Run for's chips (mode-confirm-bar.tsx) are 36 px tall: 44 px targets on a phone (spec §2
+   rule 8, pass 3). */
+@media (max-width: 680px) {
+  .mode-chips .mode-chip {
+    min-height: var(--target);
+  }
+}
+
+/* Autopilot picked (Andrew, Oct 29): it runs in shadow mode, so say so above its lines. */
+.notice.autopilot-shadow-notice {
+  margin: 10px 0 8px;
+  padding: 10px 14px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/* Confirm's check before two or more models run together (optimizer-control pairAsk). */
+.pair-question {
+  display: grid;
+  gap: 10px;
+  margin: 8px 0;
+}
+.pair-question-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

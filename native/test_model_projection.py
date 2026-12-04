@@ -27,6 +27,20 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual(f['status'], 'ready')
         self.assertTrue(all(p['additional'] == 0 for p in f['points']))
 
+    def test_group_figure_fills_in_only_while_own_history_is_short(self):
+        shared = {'tier': 'class', 'usdPerHour': 0.08, 'basis': {'source': 'shared', 'macs': 6}}
+        f = projection(minutes(count=10), ['a'], NOW, NOW - 17, shared)
+        self.assertEqual((f['status'], f['source'], f['groupMacs']), ('ready', 'group', 6))
+        self.assertAlmostEqual(f['ratePerHour'], 0.08)
+        self.assertEqual(f['points'][-1]['at'], NOW + 86400)
+        self.assertAlmostEqual(f['points'][-1]['additional'], 0.08 * (24 + 17 / 3600))
+        own = projection(minutes(2), ['a'], NOW, NOW, shared)  # 30 own minutes: own wins
+        self.assertEqual(own['source'], 'own')
+        self.assertAlmostEqual(own['ratePerHour'], 2)
+        listed = {**shared, 'basis': {'source': 'class'}}  # list-priced class: not used
+        for group, models in ((listed, ['a']), ({**shared, 'tier': 'network'}, ['a']), (shared, ['a', 'b']), (None, ['a'])):
+            self.assertEqual(projection([], models, NOW, NOW, group)['status'], 'learning')
+
     def test_recent_history_and_momentum_change_rate(self):
         slow = minutes(0.1, NOW - 7 * 86400)
         steady = projection(slow + minutes(0.1, NOW - 3600), ['a'], NOW, NOW)

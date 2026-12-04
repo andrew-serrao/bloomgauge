@@ -27,5 +27,15 @@ export default defineConfig({
       },
     },
   },
-  build: { outDir: 'dist/local' },
+  build: {
+    outDir: 'dist/local',
+    // Two pages: the window (index.html) and the menu bar panel (menubar.html), which carries
+    // only the panel and the theme tokens, so it opens at once.
+    rolldownOptions: {
+      input: {
+        index: fileURLToPath(new URL('index.html', import.meta.url)),
+        menubar: fileURLToPath(new URL('menubar.html', import.meta.url)),
+      },
+    },
+  },
 });

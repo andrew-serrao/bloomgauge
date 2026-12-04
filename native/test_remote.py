@@ -11,7 +11,16 @@ from unittest.mock import Mock, patch
 
 from cache_permission import cache_permission
 from collector import Collector, Handler, ThreadingHTTPServer
-from remote import Remote, consent_url, identity, serve_slot
+from remote import (
+    PORT_CHOICE,
+    REFUSED_SECONDS,
+    Remote,
+    allowed_port,
+    consent_url,
+    identity,
+    known_logins,
+    serve_slot,
+)
 
 HOST = 'bloom.example.ts.net'
 OWNER = 'owner@example.com'
@@ -329,6 +338,415 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(second['operationRevision'], 0)
         self.assertFalse(second['operationPending'])
 
+    def test_a_blocked_phone_port_keeps_access_off_and_turn_off_still_works(self):
+        """Another app holds the phone listener's port: no trust, no Serve change, and Enable
+        says why."""
+        self.remote.action('enable')
+        restarted = Remote(self.path, runner=self.remote.runner, binary=self.remote.binary)
+        notice = 'Phone access is off: port 8766 is used by another app on this Mac.'
+        self.calls.clear()
+        state = restarted.block(notice)
+        self.assertEqual(
+            (state['status'], state['detail'], state['canEnable'], state['url'], state['enabled']),
+            ('blocked', notice, False, None, True),
+        )
+        self.assertEqual(restarted.refresh()['status'], 'blocked')
+        self.assertFalse(restarted.authorize(self.headers()))
+        self.assertEqual(self.calls, [])  # Tailscale is never asked while blocked
+        with self.assertRaises(ValueError) as raised:
+            restarted.action('enable')
+        self.assertEqual(str(raised.exception), notice)
+        self.assertFalse(any('--bg' in call for call in self.calls))
+        # Turning it off still removes BloomGauge's own Serve slot.
+        self.assertEqual(restarted.action('disable')['status'], 'blocked')
+        self.assertEqual(self.serve, {})
+        self.assertEqual(json.loads(self.path.read_text()), {'enabled': False})
+
+
+# A Mac tagged tag:homelab (1.36.73 report): Self.UserID is Tailscale's tagged-devices placeholder,
+# whose LoginName is no person's (the report saw the node's own name). OWNER's phone and FRIEND's
+# laptop are untagged peers; CREATOR only appears through a tagged server.
+PLACEHOLDER = 2147455555
+FRIEND = 'friend@example.com'
+TAGGED = {
+    'BackendState': 'Running',
+    'Self': {'DNSName': HOST + '.', 'UserID': PLACEHOLDER, 'Tags': ['tag:homelab']},
+    'Peer': {
+        'phone': {'DNSName': 'phone.example.ts.net.', 'UserID': 42},
+        'laptop': {'DNSName': 'laptop.example.ts.net.', 'UserID': 7},
+        'server': {'DNSName': 'server.example.ts.net.', 'UserID': 99, 'Tags': ['tag:server']},
+        'nas': {'DNSName': 'nas.example.ts.net.', 'UserID': PLACEHOLDER, 'Tags': ['tag:nas']},
+    },
+    'User': {
+        str(PLACEHOLDER): {'ID': PLACEHOLDER, 'LoginName': HOST},
+        '42': {'ID': 42, 'LoginName': OWNER},
+        '7': {'ID': 7, 'LoginName': FRIEND},
+        '99': {'ID': 99, 'LoginName': 'creator@example.com'},
+    },
+}
+
+
+class TaggedMacTests(unittest.TestCase):
+    """Phone access on a Tailscale-tagged Mac: no owner, an explicit login list, exact matches
+    only, and a tag change after setup refuses until it is set up again."""
+
+    tearDown = RemoteTests.tearDown
+    headers = RemoteTests.headers
+
+    def setUp(self):
+        RemoteTests.setUp(self)
+        self.status = TAGGED
+
+    def enabled(self, login=OWNER):
+        state = self.remote.action('enable', login=login)
+        self.assertEqual(state['status'], 'enabled')
+        return state
+
+    def test_a_tagged_mac_has_no_owner_and_the_1_36_73_setup_is_refused(self):
+        self.assertEqual(identity(TAGGED), {'host': HOST, 'owner': None, 'tagged': True})
+        # What 1.36.73 saved: the placeholder's LoginName as "owner", Serve pointed at us.
+        self.path.write_text(
+            json.dumps({'host': HOST, 'owner': HOST, 'enabled': True, 'secret': 'a' * 32})
+        )
+        remote = Remote(self.path, runner=self.remote.runner, binary=self.remote.binary)
+        self.serve = serve_for(remote.target)
+        state = remote.refresh()
+        self.assertEqual(state['status'], 'changed')
+        self.assertEqual(
+            state['detail'],
+            'Phone access needs your Tailscale login on this tagged Mac. Enter it below, then '
+            'enable phone access again.',
+        )
+        self.assertTrue(state['tagged'])
+        self.assertNotIn('owner', state)
+        self.assertTrue(state['canEnable'])
+        for login in (OWNER, HOST, 'tagged-devices', None):
+            self.assertFalse(remote.authorize(self.headers(login)))
+        # Fresh setup on a tagged Mac asks for the login first.
+        state = self.remote.refresh()
+        self.assertEqual(state['status'], 'off')
+        self.assertTrue(state['tagged'])  # the login field says why
+        self.assertEqual(state['detail'], 'Ready to connect your phone.')
+
+    def test_enable_needs_a_login_tailscale_knows_for_a_person(self):
+        for login, words in (
+            (None, 'enter the Tailscale login your phone uses'),
+            ('   ', 'enter the Tailscale login your phone uses'),
+            ('tagged-devices', 'isn’t a Tailscale login'),
+            (HOST, 'isn’t a Tailscale login'),
+            ('two words@example.com', 'isn’t a Tailscale login'),
+            ('stranger@example.com', 'doesn’t know that login in your tailnet'),
+            # Only seen through a tagged server: never a person's device here.
+            ('creator@example.com', 'doesn’t know that login in your tailnet'),
+        ):
+            with self.subTest(login=login):
+                with self.assertRaises(ValueError) as raised:
+                    self.remote.action('enable', login=login)
+                self.assertIn(words, str(raised.exception))
+        self.assertFalse(any('--bg' in call for call in self.calls))
+        self.assertFalse(self.path.exists())
+        self.assertEqual(known_logins(TAGGED), {OWNER, FRIEND})
+        # Untagged, the Mac's own owner counts as a person too.
+        self.assertEqual(known_logins(STATUS), {OWNER})
+
+    def test_only_the_exact_listed_login_passes(self):
+        state = self.enabled(' Owner@Example.COM ')  # saved as Tailscale spells it
+        self.assertEqual(state['logins'], [OWNER])
+        self.assertIn('signed in to Tailscale as ' + OWNER, state['detail'])
+        saved = json.loads(self.path.read_text())
+        self.assertEqual(
+            {k: saved[k] for k in ('host', 'owner', 'tagged', 'logins', 'enabled')},
+            {'host': HOST, 'owner': None, 'tagged': True, 'logins': [OWNER], 'enabled': True},
+        )
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        self.assertTrue(self.remote.authorize(self.headers()))
+        # Another person in the tailnet, other spellings, tagged identities, no login: refused.
+        for login in (FRIEND, 'OWNER@EXAMPLE.COM', OWNER + ' ', HOST, 'tagged-devices', '', None):
+            with self.subTest(login=login):
+                self.assertFalse(self.remote.authorize(self.headers(login)))
+        two = self.headers()
+        two['Tailscale-User-Login'] = OWNER
+        self.assertFalse(self.remote.authorize(two))
+        # The other checks still apply.
+        wrong = self.headers()
+        wrong.replace_header('Host', 'other.example.ts.net:8443')
+        self.assertFalse(self.remote.authorize(wrong))
+        plain = self.headers()
+        plain.replace_header('X-Forwarded-Proto', 'http')
+        self.assertFalse(self.remote.authorize(plain))
+        self.remote.checked -= 60
+        self.assertFalse(self.remote.authorize(self.headers()))
+        # A restart re-checks before trusting, and keeps the list.
+        restarted = Remote(self.path, runner=self.remote.runner, binary=self.remote.binary)
+        self.assertFalse(restarted.authorize(self.headers()))
+        self.assertEqual(restarted.refresh()['status'], 'enabled')
+        self.assertTrue(restarted.authorize(self.headers()))
+        self.assertFalse(restarted.authorize(self.headers(FRIEND)))
+
+    def test_a_tampered_or_empty_list_never_widens(self):
+        self.enabled()
+        saved = json.loads(self.path.read_text())
+        for logins in ([], None, 'owner@example.com', [''], ['tagged-devices'], [OWNER, 5]):
+            with self.subTest(logins=logins):
+                self.path.write_text(json.dumps(dict(saved, logins=logins)))
+                remote = Remote(self.path, runner=self.remote.runner, binary=self.remote.binary)
+                self.assertEqual(remote.refresh()['status'], 'changed')
+                for login in (OWNER, 'o', FRIEND, None):
+                    self.assertFalse(remote.authorize(self.headers(login)))
+
+    def test_tagging_after_setup_refuses_until_set_up_again(self):
+        self.status = STATUS
+        self.remote.action('enable')
+        self.assertTrue(self.remote.authorize(self.headers()))
+        self.status = TAGGED
+        state = self.remote.refresh()
+        self.assertEqual(state['status'], 'changed')
+        self.assertIn('your Tailscale login on this tagged Mac', state['detail'])
+        self.assertFalse(self.remote.authorize(self.headers()))
+        self.enabled()
+        self.assertTrue(self.remote.authorize(self.headers()))
+        self.assertFalse(self.remote.authorize(self.headers(FRIEND)))
+
+    def test_untagging_after_setup_refuses_until_set_up_again(self):
+        self.enabled(FRIEND)
+        self.assertTrue(self.remote.authorize(self.headers(FRIEND)))
+        self.status = STATUS  # untagged again, owned by OWNER
+        state = self.remote.refresh()
+        self.assertEqual(state['status'], 'changed')
+        self.assertIn('no longer tagged', state['detail'])
+        for login in (OWNER, FRIEND):
+            self.assertFalse(self.remote.authorize(self.headers(login)))
+        state = self.remote.action('enable', login=FRIEND)  # ignored: the owner rules again
+        self.assertEqual(state['status'], 'enabled')
+        self.assertNotIn('logins', json.loads(self.path.read_text()))
+        self.assertTrue(self.remote.authorize(self.headers()))
+        self.assertFalse(self.remote.authorize(self.headers(FRIEND)))
+
+    def test_a_failed_check_after_a_tag_change_keeps_no_trust(self):
+        self.status = STATUS
+        self.remote.action('enable')
+        self.status = TAGGED
+        runner = self.remote.runner
+        self.remote.runner = lambda args: (1, '', 'busy') if args[0] == 'serve' else runner(args)
+        self.remote.refresh()
+        self.assertIsNone(self.remote.trusted)
+        self.assertFalse(self.remote.authorize(self.headers()))
+
+    def test_a_refused_login_is_shown_on_the_mac_by_its_domain_only(self):
+        self.enabled()
+        with self.assertLogs('bloom.remote', 'WARNING') as logs:
+            self.assertFalse(self.remote.authorize(self.headers('pat@other.example'), '/api/x'))
+        self.assertIn('Refused a phone request to /api/x: not an allowed login.', logs.output[0])
+        self.assertNotIn('other.example', logs.output[0])
+        self.assertEqual(self.remote.snapshot()['refused'], {'domain': 'other.example'})
+        self.assertNotIn('refused', self.remote.snapshot(remote=True))
+        self.assertNotIn('pat', json.dumps(self.remote.snapshot()))
+        # No login (a tagged device or Funnel) isn't a person to name.
+        self.remote.refused_login = None
+        self.assertFalse(self.remote.authorize(self.headers(None)))
+        self.assertNotIn('refused', self.remote.snapshot())
+        self.assertFalse(self.remote.authorize(self.headers('no-domain@')))
+        self.assertEqual(self.remote.snapshot()['refused'], {'domain': None})
+        self.remote.refused_login = ('other.example', time.monotonic() - REFUSED_SECONDS - 1)
+        self.assertNotIn('refused', self.remote.snapshot())
+        self.assertFalse(self.remote.authorize(self.headers(FRIEND)))
+        self.remote.action('disable')
+        self.assertNotIn('refused', self.remote.snapshot())
+
+
+class UntaggedRefusedTests(unittest.TestCase):
+    setUp = RemoteTests.setUp
+    tearDown = RemoteTests.tearDown
+    headers = RemoteTests.headers
+
+    def test_an_untagged_mac_names_the_refused_domain_and_keeps_the_owner_rule(self):
+        state = self.remote.action('enable', login='friend@example.com')  # no list untagged
+        self.assertEqual(state['owner'], OWNER)
+        self.assertNotIn('logins', state)
+        self.assertNotIn('tagged', state)
+        saved = json.loads(self.path.read_text())
+        self.assertEqual(set(saved), {'host', 'owner', 'enabled', 'secret', 'port'})
+        self.assertFalse(self.remote.authorize(self.headers('friend@example.com')))
+        self.assertEqual(self.remote.snapshot()['refused'], {'domain': 'example.com'})
+        self.assertTrue(self.remote.authorize(self.headers()))
+
+
+class PortTests(unittest.TestCase):
+    """Phone access on another Tailscale Serve port (a user's own service holds 8443): 8443 by
+    default, 443, 10000 or a custom 1024-65535; another service's port is said, never taken."""
+
+    tearDown = RemoteTests.tearDown
+    headers = RemoteTests.headers
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = pathlib.Path(self.tmp.name) / 'remote-access.json'
+        self.calls, self.serve, self.status = [], {}, STATUS
+
+        def runner(args):
+            # Tailscale Serve, one HTTPS port per call.
+            self.calls.append(args)
+            if args == ['status', '--json']:
+                return 0, json.dumps(self.status), ''
+            if args == ['serve', 'status', '--json']:
+                return 0, json.dumps(self.serve), ''
+            port = next(a for a in args if a.startswith('--https=')).split('=')[1]
+            tcp, web = self.serve.setdefault('TCP', {}), self.serve.setdefault('Web', {})
+            if args[-1] == 'off':
+                tcp.pop(port, None)
+                web.pop(f'{HOST}:{port}', None)
+                return 0, '', ''
+            if args[-1].startswith(TARGET + '/'):
+                tcp[port] = {'HTTPS': True}
+                web[f'{HOST}:{port}'] = {'Handlers': {'/': {'Proxy': args[-1]}}}
+                return 0, '', ''
+            raise AssertionError(args)
+
+        self.runner = runner
+        self.remote = self.new()
+
+    def new(self):
+        return Remote(self.path, runner=self.runner, binary=lambda: '/fake/tailscale')
+
+    def at(self, host):
+        h = self.headers()
+        h.replace_header('Host', host)
+        return h
+
+    def test_8443_stays_the_default_and_setups_from_before_keep_it(self):
+        state = self.remote.action('enable')
+        self.assertEqual(state['url'], 'https://' + HOST + ':8443')
+        self.assertEqual(state['port'], 8443)
+        self.assertEqual(json.loads(self.path.read_text())['port'], 8443)
+        self.assertIn(['serve', '--bg', '--https=8443', '--yes', self.remote.target], self.calls)
+        # Saved before the port choice: no 'port', still 8443, no migration.
+        saved = json.loads(self.path.read_text())
+        del saved['port']
+        self.path.write_text(json.dumps(saved))
+        restarted = self.new()
+        state = restarted.refresh()
+        self.assertEqual((state['status'], state['url']), ('enabled', 'https://' + HOST + ':8443'))
+        self.assertNotIn('port', json.loads(self.path.read_text()))
+        self.assertTrue(restarted.authorize(self.headers()))
+        self.assertFalse(restarted.authorize(self.at(HOST)))
+
+    def test_each_offered_port_and_a_custom_one(self):
+        for port in (443, 10000, 12345, 1024, 65535):
+            with self.subTest(port=port):
+                self.serve = {'TCP': {'8443': {'HTTPS': True}}}  # someone else's 8443
+                state = self.remote.action('enable', port=port)
+                self.assertEqual(state['status'], 'enabled')
+                self.assertEqual(state['url'], f'https://{HOST}:{port}')
+                self.assertEqual(json.loads(self.path.read_text())['port'], port)
+                hosts = [HOST, HOST + ':443'] if port == 443 else [f'{HOST}:{port}']
+                for host in hosts:
+                    self.assertTrue(self.remote.authorize(self.at(host)), host)
+                for host in {HOST + ':8443', HOST, f'{HOST}:{port + 1}'} - set(hosts):
+                    self.assertFalse(self.remote.authorize(self.at(host)), host)
+                self.remote.action('disable')
+                # Only BloomGauge's own slot went; the other 8443 service stays.
+                self.assertEqual(self.serve['TCP'], {'8443': {'HTTPS': True}})
+                self.assertNotIn(f'{HOST}:{port}', self.serve['Web'])
+
+    def test_ports_outside_the_explicit_set_are_refused_before_tailscale(self):
+        self.assertEqual(
+            [p for p in (443, 8443, 10000, 1024, 5251, 5253, 65535) if allowed_port(p)],
+            [443, 8443, 10000, 1024, 5251, 5253, 65535],
+        )
+        for port in (0, -1, 22, 80, 444, 1023, 5252, 65536, 99999, '8443', 8443.0, True):
+            with self.subTest(port=port):
+                self.assertFalse(allowed_port(port))
+                with self.assertRaises(ValueError) as raised:
+                    self.remote.action('enable', port=port)
+                self.assertEqual(str(raised.exception), PORT_CHOICE)
+        self.assertFalse(any('--bg' in call for call in self.calls))
+        self.assertFalse(self.path.exists())
+
+    def test_a_port_another_serve_config_uses_is_said_and_left_alone(self):
+        theirs = {'Handlers': {'/': {'Proxy': 'http://127.0.0.1:3000'}}}
+        self.serve = {
+            'TCP': {'8443': {'HTTPS': True}, '12345': {'TCPForward': '127.0.0.1:22'}},
+            'Web': {HOST + ':8443': theirs},
+            'AllowFunnel': {HOST + ':443': True},
+        }
+        state = self.remote.refresh()
+        self.assertEqual((state['status'], state['canEnable']), ('off', True))
+        self.assertEqual(state['portsInUse'], [8443, 443])
+        self.assertIsNone(state['port'])
+        self.assertIn('port 8443 is already used by another service', state['detail'])
+        self.assertIn('Pick another port', state['detail'])
+        for port in (None, 8443, 443, 12345):
+            with self.subTest(port=port), self.assertRaises(ValueError) as raised:
+                self.remote.action('enable', port=port)
+            self.assertEqual(
+                str(raised.exception),
+                f'Tailscale port {port or 8443} on this Mac is already used by another service. '
+                'BloomGauge left it alone. Pick another port.',
+            )
+        self.assertFalse(any('--bg' in call for call in self.calls))
+        self.assertEqual(self.remote.action('enable', port=10000)['status'], 'enabled')
+        self.assertEqual(self.serve['Web'][HOST + ':8443'], theirs)
+        self.assertEqual(self.serve['TCP']['12345'], {'TCPForward': '127.0.0.1:22'})
+        # On 10000 and its slot gone (Serve reset): the words are about 10000's setup, not 8443.
+        del self.serve['TCP']['10000'], self.serve['Web'][HOST + ':10000']
+        state = self.remote.refresh()
+        self.assertEqual((state['status'], state['port']), ('off', 10000))
+        self.assertEqual(state['detail'], 'Ready to connect your phone.')
+        self.remote.action('enable', port=10000)
+        self.remote.action('disable')
+        self.assertEqual(self.serve['Web'], {HOST + ':8443': theirs})
+        self.assertEqual(self.serve['AllowFunnel'], {HOST + ':443': True})
+        # A foreground Serve session on a port counts too.
+        self.assertEqual(
+            serve_slot({'Foreground': {'s': serve_for(TARGET)}}, HOST, TARGET, port=8443),
+            'conflict',
+        )
+        self.assertEqual(
+            serve_slot({'Foreground': {'s': serve_for(TARGET)}}, HOST, TARGET, port=10000),
+            'empty',
+        )
+
+    def test_tailscales_own_peer_api_port_is_refused(self):
+        self.status = {
+            **STATUS,
+            'Self': {**STATUS['Self'], 'PeerAPIURL': ['http://100.64.0.1:45678']},
+        }
+        with self.assertRaises(ValueError) as raised:
+            self.remote.action('enable', port=45678)
+        self.assertIn('Tailscale uses port 45678 on this Mac for itself', str(raised.exception))
+        self.assertFalse(any('--bg' in call for call in self.calls))
+
+    def test_the_saved_port_taken_by_another_service_pauses_and_a_new_port_leaves_it(self):
+        self.remote.action('enable', port=10000)
+        theirs = {'Handlers': {'/': {'Proxy': 'http://127.0.0.1:3000'}}}
+        self.serve['Web'][HOST + ':10000'] = theirs
+        state = self.remote.refresh()
+        self.assertEqual(state['status'], 'conflict')
+        self.assertIn('Tailscale port 10000 is already configured', state['detail'])
+        self.assertTrue(state['canEnable'])
+        self.assertFalse(self.remote.authorize(self.at(HOST + ':10000')))
+        self.assertEqual(self.remote.action('enable', port=443)['status'], 'enabled')
+        self.assertEqual(self.serve['Web'][HOST + ':10000'], theirs)
+        self.assertTrue(self.remote.authorize(self.at(HOST)))
+
+    def test_moving_to_another_port_removes_only_bloomgauges_old_slot(self):
+        self.remote.action('enable')
+        self.status = {**STATUS, 'User': {'42': {'LoginName': 'new@example.com'}}}
+        self.assertEqual(self.remote.refresh()['status'], 'changed')
+        self.assertEqual(self.remote.action('enable', port=10000)['status'], 'enabled')
+        self.assertEqual(set(self.serve['Web']), {HOST + ':10000'})
+        self.assertIn(['serve', '--bg', '--https=8443', 'off'], self.calls)
+
+    def test_a_saved_port_outside_the_set_never_trusts(self):
+        self.remote.action('enable', port=10000)
+        saved = json.loads(self.path.read_text())
+        for port in (80, 5252, '10000', None):
+            with self.subTest(port=port):
+                self.path.write_text(json.dumps(dict(saved, port=port)))
+                remote = self.new()
+                self.assertEqual(remote.refresh()['status'], 'changed')
+                self.assertFalse(remote.authorize(self.at(HOST + ':10000')))
+                self.assertFalse(remote.authorize(self.at(f'{HOST}:{port}')))
 
 class RemoteHTTPBase(unittest.TestCase):
     """Servers and helpers only. Other modules subclass this, not RemoteHTTPTests,
@@ -493,6 +911,8 @@ class RemoteHTTPTests(RemoteHTTPBase):
                 self.assertEqual(result['switchingMode'], 'observe')
                 self.assertFalse(result['historyResetsOnTestStart'])
                 self.assertEqual(result['models'][0]['earlierHours'], 1 / 60)
+                # Display only: this Mac's starting curves (b52), no identity in them.
+                self.assertIsInstance(result['startingCurves'], dict)
                 self.assertNotIn('private-device', json.dumps(result))
                 self.assertNotIn('private-account', json.dumps(result))
             for query in ('from=nan', 'from=-1', 'from=20&to=10', 'to=inf', 'model=' + 'x' * 513):
@@ -544,6 +964,77 @@ class RemoteHTTPTests(RemoteHTTPBase):
         with self.read(self.local, '/api/remote', action, payload) as response:
             self.assertFalse(json.load(response)['enabled'])
 
+    def test_enable_carries_a_tagged_macs_login_and_nothing_else(self):
+        action = {'Content-Type': 'application/json', 'X-Bloom-Action': 'remote-access'}
+        with patch.object(self.remote, 'action', return_value={'enabled': True}) as change:
+            body = b'{"action":"enable","login":"owner@example.com"}'
+            with self.read(self.local, '/api/remote', action, body) as response:
+                self.assertTrue(json.load(response)['enabled'])
+            change.assert_called_once_with('enable', login='owner@example.com', port=None)
+            for body in (
+                b'{"action":"enable","login":5}',
+                b'{"action":"disable","login":"owner@example.com"}',
+                b'{"action":"enable","owner":"owner@example.com"}',
+                b'["enable"]',
+            ):
+                with self.assertRaises(urllib.error.HTTPError) as refused:
+                    self.read(self.local, '/api/remote', action, body)
+                self.assertEqual(refused.exception.code, 400)
+            self.denied(
+                self.phone,
+                '/api/remote',
+                {**self.headers, **action},
+                b'{"action":"enable","login":"owner@example.com"}',
+            )
+            self.assertEqual(change.call_count, 1)
+
+    def test_enable_carries_the_port_and_refuses_other_types(self):
+        action = {'Content-Type': 'application/json', 'X-Bloom-Action': 'remote-access'}
+        with patch.object(self.remote, 'action', return_value={'enabled': True}) as change:
+            with self.read(
+                self.local, '/api/remote', action, b'{"action":"enable","port":10000}'
+            ) as response:
+                self.assertTrue(json.load(response)['enabled'])
+            change.assert_called_once_with('enable', login=None, port=10000)
+            for body in (
+                b'{"action":"enable","port":"8443"}',
+                b'{"action":"enable","port":8443.0}',
+                b'{"action":"enable","port":true}',
+                b'{"action":"disable","port":8443}',
+            ):
+                with self.assertRaises(urllib.error.HTTPError) as refused:
+                    self.read(self.local, '/api/remote', action, body)
+                self.assertEqual(refused.exception.code, 400)
+            self.assertEqual(change.call_count, 1)
+        with self.assertRaises(urllib.error.HTTPError) as refused:
+            self.read(self.local, '/api/remote', action, b'{"action":"enable","port":80}')
+        self.assertEqual(refused.exception.code, 400)
+        self.assertEqual(json.load(refused.exception)['error'], PORT_CHOICE)
+
+    def test_a_phone_on_port_443_uses_the_bare_host_and_origin(self):
+        self.remote.trusted = {'host': HOST, 'owner': OWNER, 'port': 443}
+        bare = {**self.headers, 'Host': HOST}
+        with self.read(self.phone, '/api/snapshot', bare) as response:
+            self.assertIn('provider', json.load(response))
+        self.denied(self.phone, '/api/snapshot', self.headers)  # :8443
+        payload = b'{"action":"switch","model":"model-b"}'
+        manual = {'Content-Type': 'application/json', 'X-Bloom-Action': 'manual-model'}
+        optimizer = self.local.RequestHandlerClass.collector.optimizer
+        with patch.object(optimizer, 'manual_action', return_value={'queuedModel': 'b'}):
+            with self.read(
+                self.phone,
+                '/api/model-control',
+                {**bare, **manual, 'Origin': 'https://' + HOST},
+                payload,
+            ) as response:
+                self.assertEqual(json.load(response)['queuedModel'], 'b')
+            self.denied(
+                self.phone,
+                '/api/model-control',
+                {**bare, **manual, 'Origin': 'https://' + HOST + ':8443'},
+                payload,
+            )
+
     def test_optimizer_is_available_on_phone_and_rejects_csrf(self):
         optimizer = self.local.RequestHandlerClass.collector.optimizer
         payload = json.dumps(
@@ -577,8 +1068,8 @@ class RemoteHTTPTests(RemoteHTTPBase):
         optimizer = self.local.RequestHandlerClass.collector.optimizer
         from unittest.mock import Mock
 
-        optimizer.control_action = Mock(return_value={'mode': 'week'})
-        payload = b'{"action":"start","mode":"week","models":["a","b"],"blockHours":2,"expectedControl":"latest"}'
+        optimizer.control_action = Mock(return_value={'mode': 'demand'})
+        payload = b'{"action":"start","mode":"demand","models":["a","b"],"expectedControl":"latest"}'
         headers = {
             **self.headers,
             'Content-Type': 'application/json',
@@ -607,7 +1098,7 @@ class RemoteHTTPTests(RemoteHTTPBase):
             self.assertEqual(e.exception.code, 400)
         optimizer.control_action.assert_not_called()
         with self.read(self.phone, '/api/optimizer', headers, payload) as response:
-            self.assertEqual(json.load(response)['mode'], 'week')
+            self.assertEqual(json.load(response)['mode'], 'demand')
         optimizer.control_action.assert_called_once_with(json.loads(payload), 'phone')
 
     def test_optimizer_rejects_stale_views_and_unrelated_actions(self):
@@ -647,6 +1138,29 @@ class RemoteHTTPTests(RemoteHTTPBase):
         )
         with self.read(self.phone, '/api/model-control', self.headers) as response:
             self.assertIn('models', json.load(response))
+
+    def test_a_busy_refusal_is_409_with_its_code_and_other_refusals_stay_400(self):
+        # B26: the page shows a busy refusal and doesn't report it as a problem.
+        import manager
+
+        optimizer = self.local.RequestHandlerClass.collector.optimizer
+        busy = 'The Manager is switching to b. You can pick a model when it finishes.'
+        routes = (
+            ('/api/model-control', 'manual-model', optimizer, 'manual_action'),
+            ('/api/optimizer/control', 'optimizer', optimizer.automatic_control, 'action'),
+        )
+        for path, action, owner, name in routes:
+            headers = {'Content-Type': 'application/json', 'X-Bloom-Action': action}
+            for error, code, body in (
+                (manager.Busy(busy), 409, {'error': busy, 'code': 'busy'}),
+                (ValueError('Select a model.'), 400, {'error': 'Select a model.'}),
+            ):
+                with self.subTest(path=path, code=code):
+                    setattr(owner, name, Mock(side_effect=error))
+                    with self.assertRaises(urllib.error.HTTPError) as refused:
+                        self.read(self.local, path, headers, b'{"action":"select"}')
+                    self.assertEqual(refused.exception.code, code)
+                    self.assertEqual(json.load(refused.exception), body)
 
     def test_phone_manual_control_rejects_wrong_identity_cross_site_and_missing_origin(self):
         from unittest.mock import Mock
@@ -728,7 +1242,7 @@ class RemoteHTTPTests(RemoteHTTPBase):
         }
         for payload in (
             b'[]',
-            b'{"action":"start","mode":"week"}',
+            b'{"action":"start","mode":"demand"}',
             b'{"action":"disable"}',
             b'{"action":"switch","model":"a"}',
             b'not json',

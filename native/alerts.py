@@ -19,8 +19,14 @@ import re
 import secrets
 import time
 
+import bloom_events
+import expected_source
+import menubar_glance
+import network_volume
+import tiny_jobs
 from model_combinations import selection_label
 from notify_settings import CHANNELS, DEFAULTS, KINDS, LIMITS, SCREENS, URGENT, quiet_now
+from web_push import screen_for
 
 log = logging.getLogger('bloom.alerts')
 
@@ -35,14 +41,25 @@ REARM_SECONDS = 1800  # pace below the threshold this long before a new episode 
 DAILY_CAP = 3
 ARMING_FRESH = 3600  # only a first check made in the last hour is news
 ARMING_COOLDOWN = 3 * 3600  # per model: an arming that resets and restarts is not news again
+ARMING_NEAR = 2  # the one rule: news once its run is within 2 ten-minute checks of a move
 EXCURSION_FRESH = 900
 SPIKE_FRESH = 900
+TINY_BLOCK_SECONDS = 12 * 3600  # one tiny-request alert per block
+NETWORK_LOW_SECONDS = 600  # how often the low-demand check reads the saved series
+NETWORK_LOW_QUIET_SECONDS = 12 * 3600  # no second low-demand alert this soon after one
+TINY_RECENT_SECONDS = 900
+TINY_RECENT_MIN_JOBS = 5
 RECENT_SESSIONS = 8  # live-meter sessions searched for the pace window (restarts are rare)
 
 # send() results. SENT and OFF are final (callers stop); the others are tried again while
 # the alert is fresh: QUIET (quiet hours), RETRY (the phone push service queue was busy;
 # the Mac copy is idempotent), NOBODY (only the phone is wanted and none can receive).
 SENT, OFF, QUIET, RETRY, NOBODY = 'sent', 'off', 'quiet', 'retry', 'nobody'
+
+
+def event_kind(kind):
+    """An alert kind as an event code: earningsHigh -> earnings-high (bloom_events ALERT_KINDS)."""
+    return re.sub(r'(?<=[a-z])(?=[A-Z])', '-', kind).lower()
 
 
 def finite(value):
@@ -58,7 +75,31 @@ def clock_label(at):
 
 
 def money(value):
-    return '$%.2f' % value if value >= 0.1 else '$%.3f' % value
+    """The dashboard's one money format (menubar_glance.money, pinned to shared.tsx by
+    money_text_cases.json): $0.31, $0.052, $0.0034."""
+    return menubar_glance.money(value)
+
+
+def step_words(estimate):
+    """Which step of expected pay's fallback ladder priced `estimate` (expected_pay.estimate), in
+    the words of the app's tag (lib/estimate-source.ts tagText; Andrew, Oct 29: every earnings
+    estimate says where it comes from)."""
+    tier = estimate.get('tier')
+    basis = estimate.get('basis') if isinstance(estimate.get('basis'), dict) else {}
+    if tier == 'own':
+        weight = basis.get('ownWeight')
+        mixed = isinstance(weight, (int, float)) and not isinstance(weight, bool) and weight < 0.9
+        return 'Your pay + Macs like yours' if mixed else 'Your pay'
+    if tier == 'class':
+        return 'Macs like yours' if basis.get('source') == 'shared' else 'List price'
+    return 'Rough'
+
+
+def expected_text(estimate):
+    """"$0.049/h (Your pay)": an expected-pay figure with its source, or None without one."""
+    if not isinstance(estimate, dict) or not finite(estimate.get('usdPerHour')):
+        return None
+    return '%s/h (%s)' % (money(estimate['usdPerHour']), step_words(estimate))
 
 
 def without_amounts(body):
@@ -103,11 +144,12 @@ class Channel:
             settings=settings,
         ) in (SENT, OFF)
 
-    def enqueue_notice(self, account, event_id, title, body, screen='test'):
-        return self.alerts.send(account, self.kind, event_id, title, body, screen=screen) in (
-            SENT,
-            OFF,
-        )
+    def enqueue_notice(self, account, event_id, title, body, screen='now', urgent=None):
+        """urgent=False: quiet hours hold this one even for an urgent kind (good news, such as
+        a recovery that worked; stall_control.send_pending)."""
+        return self.alerts.send(
+            account, self.kind, event_id, title, body, screen=screen, urgent=urgent
+        ) in (SENT, OFF)
 
     def has_event(self, account, event_id):
         return self.alerts.push.has_event(account, event_id) or self.alerts.handled(
@@ -120,7 +162,11 @@ class Alerts:
         self.h, self.settings, self.push, self.clock = history, settings, push, clock
         self.relay = {'polledAt': None, 'permission': 'unknown', 'deliveredAt': None}
         self.earnings_at = None
+        self.network_low_at = 0
         self.test_at = 0
+        # Power readings and setup hints for the view, when the build has the optional
+        # power module; the collector sets it.
+        self.power = None
         with self.h.lock:
             self.h.db.executescript("""
                 CREATE TABLE IF NOT EXISTS native_notifications(
@@ -152,19 +198,22 @@ class Alerts:
         event_id,
         title,
         body,
-        screen='test',
+        screen='now',
         phone_body=None,
         phone=None,
         skip=(),
         settings=None,
         now=None,
+        urgent=None,
     ):
         """One of SENT, OFF, QUIET, RETRY, NOBODY (see above). Only SENT is recorded, so an
         alert held by quiet hours, a busy push queue or a missing phone goes once it can.
 
         phone_body: the phone text without amounts (used unless phoneAmounts is on); other
         notices lose their sentences with amounts on the phone, except network news (public
-        network estimates, as before); phone: a callable replacing the default phone notice."""
+        network estimates, as before); phone: a callable replacing the default phone notice;
+        skip: channels this alert leaves out; urgent: False holds an alert of an urgent kind
+        for quiet hours too (None: the kind decides)."""
         now = self.clock() if now is None else now
         if not account or kind not in KINDS or not isinstance(event_id, (str, int)):
             return NOBODY
@@ -175,7 +224,11 @@ class Alerts:
         wanted = [c for c in CHANNELS if settings['kinds'][kind][c] and c not in skip]
         if not wanted:
             return OFF
-        if kind not in URGENT and quiet_now(settings, now):
+        if not (kind in URGENT if urgent is None else urgent) and quiet_now(settings, now):
+            # held for quiet hours; asked again each tick, so written at most once an hour
+            bloom_events.emit_throttled(
+                'alert-held-' + kind, 3600, 'alert.sent', kind=event_kind(kind), result='held'
+            )
             return QUIET
         used, waiting = [], False
         if 'mac' in wanted and self.queue_mac(key, account, kind, title, body, screen, now):
@@ -205,6 +258,8 @@ class Alerts:
         if not used:
             return NOBODY
         self.mark(key, account, kind, title, used, now)
+        for channel in used:
+            bloom_events.emit('alert.sent', kind=event_kind(kind), where=channel, result='sent')
         return SENT
 
     def phone_ready(self, account):
@@ -237,7 +292,9 @@ class Alerts:
     # --- Mac relay ----------------------------------------------------------------
 
     def queue_mac(self, key, account, kind, title, body, screen, now):
-        screen = screen if screen in SCREENS else 'test'
+        # Control → Now by default; a caller still naming the old Models overview lands there.
+        screen = screen_for(screen)
+        screen = screen if screen in SCREENS else 'now'
         with self.h.lock:
             self.h.db.execute(
                 'INSERT OR IGNORE INTO native_notifications VALUES(?,?,?,?,?,?,?,NULL)',
@@ -290,7 +347,7 @@ class Alerts:
             'test',
             'BloomGauge · test',
             'Mac notifications work. Click to open BloomGauge.',
-            'test',
+            'now',
             now,
         )
 
@@ -317,7 +374,7 @@ class Alerts:
         except Exception:
             log.exception('Phone notification status failed')
             phone = None
-        return {
+        out = {
             'settings': settings,
             'defaults': copy.deepcopy(DEFAULTS),
             'limits': copy.deepcopy(LIMITS),
@@ -326,6 +383,12 @@ class Alerts:
             'earningsNow': self.earnings_pace(account, now, settings['earnings']['minutes']),
             'recent': self.recent(account),
         }
+        if self.power is not None:
+            try:
+                out['power'] = self.power.view(now)
+            except Exception:
+                log.exception('Power view failed')
+        return out
 
     # --- detectors ----------------------------------------------------------------
 
@@ -336,6 +399,8 @@ class Alerts:
             lambda: self.check_earnings(account, now, model),
             lambda: optimizer is not None and self.check_manager(account, now, optimizer),
             lambda: device and self.check_spikes(account, device, now),
+            lambda: optimizer is not None and device and self.check_tiny(account, device, now, optimizer),
+            lambda: self.check_network_low(account, now),
         ):
             try:
                 check()
@@ -437,7 +502,7 @@ class Alerts:
             view = (getattr(optimizer, 'last_demand_decision', None) or {}).get('manager') or {}
             view = copy.deepcopy({k: view.get(k) for k in ('arming', 'home')})
         home = (view.get('home') or m.get('home') or {}).get('model')
-        home_label = selection_label(home) if home else 'your home model'
+        home_label = selection_label(home) if home else 'the model it runs'
         arming = m.get('arming') or {}
         since = arming.get('since')
         told_key = 'alerts-arming:' + hashlib.sha256(account.encode()).hexdigest()
@@ -445,32 +510,41 @@ class Alerts:
             told = self.h.cache(told_key)
         told = told if isinstance(told, dict) else {}
         last_told = told.get(arming.get('model')) if isinstance(arming.get('model'), str) else None
+        shown = view.get('arming') or {}
+        same = isinstance(arming.get('model'), str) and shown.get('model') == arming['model']
+        # The Manager's one rule (Oct 6): every ten-minute check of the window ahead of home. News
+        # only within ARMING_NEAR checks of the move (one check alone is often noise), and a run
+        # that took that long to build still counts as fresh.
+        needed = shown.get('needed') if same and finite(shown.get('needed')) else None
+        enough = max(1, int(needed) - ARMING_NEAR) if needed else 1
         if (
             isinstance(arming.get('model'), str)
-            and (arming.get('checks') or 0) >= 1
+            and (arming.get('checks') or 0) >= enough
             and finite(since)
-            and 0 <= now - since <= ARMING_FRESH
+            and 0 <= now - since <= ARMING_FRESH + (enough - 1) * 600
             and not (
                 finite(last_told) and last_told != since and 0 <= since - last_told < ARMING_COOLDOWN
             )
         ):
-            shown = view.get('arming') or {}
-            ratio = shown.get('ratio') if shown.get('model') == arming['model'] else None
             last = arming.get('lastCheckAt') if finite(arming.get('lastCheckAt')) else since
-            pays = (
-                'paying %.1fx %s' % (ratio, home_label)
-                if finite(ratio)
-                else 'paying more than %s' % home_label
-            )
+            left = max(1, needed - (arming.get('checks') or 0)) if needed else 1
+            # No figure: the lane's ratio has no expected-pay source to name (Andrew, Oct 29).
+            pays = 'paying more than %s' % home_label
             if (
                 self.send(
                     account,
                     'switchConsidered',
                     'manager-arming-%s-%d' % (arming['model'], since),
                     'BloomGauge · considering a switch',
-                    'Public data shows %s %s on Macs like this one. If that holds at the next '
-                    'hourly check (about %s), BloomGauge switches to it for a while.'
-                    % (selection_label(arming['model']), pays, clock_label(last + 3600)),
+                    'Public data shows %s %s on Macs like this one. If it keeps paying more '
+                    'than %s at every check until about %s, BloomGauge switches to it for a '
+                    'while.'
+                    % (
+                        selection_label(arming['model']),
+                        pays,
+                        home_label,
+                        clock_label(last + left * 600),
+                    ),
                     now=now,
                 )
                 == SENT
@@ -493,22 +567,128 @@ class Alerts:
             target = selection_label(excursion['target'])
             was = (' (was %s)' % selection_label(excursion['from'])) if excursion.get('from') else ''
             back = 'BloomGauge returns to %s afterwards.' % home_label
-            predicted = excursion.get('predictedUsdPerHour')
+            # Figures are the Manager's expected pay with their source (expected_source), never a
+            # lane's own math (the rule's pay calibration, the evidence lane's prediction).
+            pay = self.expected_pay(optimizer, account, (excursion['target'], excursion.get('from')), now)
+            there = expected_text(pay.get(excursion['target']))
+            left = expected_text(pay.get(excursion.get('from')))
+            kind = excursion.get('kind')
+            title = 'BloomGauge · switched models'
+            if kind == 'rule' and excursion.get('test') == 'pay':
+                # Standard (an older Mac's saved trip): pay now was the decision.
+                why = (
+                    'expected pay is about %s there against %s on the model it left' % (there, left)
+                    if there and left
+                    else 'pay now is ahead of the model it left'
+                )
+                body = 'Now serving %s%s: %s. %s' % (target, was, why, back)
+                phone_body = 'Now serving %s%s: pay now is ahead of the model it left. %s' % (
+                    target,
+                    was,
+                    back,
+                )
+            elif kind == 'rule':
+                body = 'Now serving %s%s: your switch rule is met. %s' % (target, was, back)
+                phone_body = body
+            elif kind is None:
+                # The Manager's pay proof: Macs like this one earn clearly more on it.
+                body = 'Now serving %s%s: Macs like yours earn more on it%s. %s' % (
+                    target,
+                    was,
+                    '; expected about %s' % there if there else '',
+                    back,
+                )
+                phone_body = 'Now serving %s%s: Macs like yours earn more on it. %s' % (target, was, back)
+            else:
+                title = 'BloomGauge · switched to catch demand'
+                body = 'Now serving %s%s to catch high demand%s. %s' % (
+                    target,
+                    was,
+                    '; expected about %s' % there if there else '',
+                    back,
+                )
+                phone_body = 'Now serving %s%s to catch high demand. %s' % (target, was, back)
             self.send(
                 account,
                 'switchConsidered',
                 'manager-excursion-%s-%d' % (excursion['target'], started),
-                'BloomGauge · switched to catch demand',
-                'Now serving %s%s to catch high demand%s. %s'
-                % (
-                    target,
-                    was,
-                    '; expected about %s/h' % money(predicted) if finite(predicted) else '',
-                    back,
-                ),
-                phone_body='Now serving %s%s to catch high demand. %s' % (target, was, back),
+                title,
+                body,
+                phone_body=phone_body,
                 now=now,
             )
+
+    def expected_pay(self, optimizer, account, models, now):
+        """{model: estimate} from the Manager's expected pay (expected_source.gather) for this
+        Mac, {} without it: an alert then shows no figure rather than one without its source."""
+        with optimizer.lock:
+            device = (optimizer.state or {}).get('device') or ''
+        try:
+            got = expected_source.gather(optimizer, account, device, [m for m in models if m], now)
+        except Exception:
+            log.exception('Expected pay unavailable for the switch alert; it goes without figures')
+            return {}
+        return got if isinstance(got, dict) else {}
+
+    def check_tiny(self, account, device, now, optimizer):
+        """A wave of tiny jobs (tiny_jobs.py): at least 20 jobs and 30% tiny in the last hour, and
+        still going in the last 15 minutes (a wave that stopped is not news). One alert per
+        TINY_BLOCK_SECONDS block, so at most twice a day however the share moves."""
+        store = optimizer.store
+        hour = store.tiny_jobs(account, device, now)
+        if not hour or not hour['on']:
+            return
+        recent = store.tiny_jobs(account, device, now, TINY_RECENT_SECONDS)
+        if not recent or recent['jobs'] < TINY_RECENT_MIN_JOBS or recent['share'] < tiny_jobs.MIN_SHARE:
+            return
+        text = '%d%% of this Mac\'s jobs in the last hour paid almost nothing. Pay per job is lower while that lasts.' % round(
+            100 * hour['tiny'] / hour['jobs']
+        )
+        self.send(
+            account,
+            'tinyRequests',
+            'tiny-wave-%d' % (now // TINY_BLOCK_SECONDS),
+            'BloomGauge · near-zero pay jobs',
+            text,
+            screen='overview',
+            now=now,
+        )
+
+    def check_network_low(self, account, now):
+        """Paid work across Darkbloom unusually low (network_volume.low_demand: output tokens under
+        their 10th percentile for the hour of day, 6 whole hours running). Read every
+        NETWORK_LOW_SECONDS, only with the alert on; one alert per run of low hours, named by its
+        first hour, and none for NETWORK_LOW_QUIET_SECONDS after one was sent (a drop of days
+        breaks into several runs)."""
+        if not account or now - self.network_low_at < NETWORK_LOW_SECONDS:
+            return
+        self.network_low_at = now
+        if not any(self.settings.get()['kinds']['networkLow'].values()):
+            return
+        with self.h.lock:
+            recent = self.h.db.execute(
+                "SELECT 1 FROM alert_events WHERE account=? AND kind='networkLow' AND at>?",
+                (account, now - NETWORK_LOW_QUIET_SECONDS),
+            ).fetchone()
+        if recent:
+            return
+        low = network_volume.low_demand(self.h, now)
+        if not low:
+            return
+        text = (
+            'Paid work across Darkbloom has been unusually low for %d hours: output tokens at '
+            '%d%% of usual for this time of day. Pay is likely lower until it recovers.'
+            % (low['hours'], round(100 * low['share']))
+        )
+        self.send(
+            account,
+            'networkLow',
+            'network-low-%d' % low['start'],
+            'BloomGauge · network demand low',
+            text,
+            screen='demand',
+            now=now,
+        )
 
     def check_spikes(self, account, device, now):
         with self.h.lock:
@@ -527,10 +707,10 @@ class Alerts:
                 'demandSpike',
                 'demand-spike-%d' % row_id,
                 'BloomGauge · demand spike',
-                '%s: demand is %s its usual level on Darkbloom right now.'
+                '%s: load is %s usual on Darkbloom right now.'
                 % (
                     selection_label(model),
-                    '%.1fx' % ratio if finite(ratio) else 'well above',
+                    '%.1f×' % ratio if finite(ratio) else 'well above',
                 ),
                 screen='demand',
                 now=now,

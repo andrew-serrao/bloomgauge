@@ -1,0 +1,206 @@
+/* Expected pay by model as ranked ranges (pay-ranges.tsx). Theme tokens only: --foreground,
+   --muted-foreground, --card, --border. Each row's own colour comes in as --c. */
+
+.pay-ranges {
+  container: pay-ranges / inline-size;
+  max-width: 760px;
+}
+.pay-ranges-list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* Name, the bar on one shared axis, then the range. */
+.pay-range,
+.pay-ranges-axis {
+  display: grid;
+  grid-template-columns: minmax(9rem, 12rem) minmax(0, 1fr) 10rem;
+  column-gap: 12px;
+  padding: 0 12px;
+}
+.pay-range {
+  align-items: center;
+  width: 100%;
+  min-height: 44px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--foreground);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+}
+button.pay-range {
+  cursor: pointer;
+}
+button.pay-range:hover {
+  background: color-mix(in srgb, var(--foreground) 4%, transparent);
+}
+button.pay-range[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--foreground) 7%, transparent);
+}
+.pay-range-name {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  padding: 6px 0;
+}
+.pay-range-track {
+  position: relative;
+  align-self: stretch;
+  min-height: 44px;
+}
+.pay-range-grid {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--border);
+}
+.pay-range-grid:first-child {
+  background: color-mix(in srgb, var(--muted-foreground) 55%, transparent);
+}
+/* Where half of past hours landed; never narrower than a dot, so a tight band still shows. */
+.pay-range-bar {
+  position: absolute;
+  top: 50%;
+  box-sizing: border-box;
+  width: max(var(--w), 10px);
+  height: 10px;
+  border: 1.25px solid var(--c);
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--c) 22%, transparent);
+  transform: translateY(-50%);
+}
+/* Too few hours to say: dashed and faint, and no dot. */
+.pay-range-bar.rough {
+  border-style: dashed;
+  background: color-mix(in srgb, var(--c) 6%, transparent);
+}
+/* Where half of past stretches landed (Andrew, Oct 30): the bar's ends hold fewer hours. */
+.pay-range-middle {
+  position: absolute;
+  top: 50%;
+  box-sizing: border-box;
+  width: max(var(--w), 4px);
+  height: 10px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--c) 60%, transparent);
+  transform: translateY(-50%);
+}
+/* The typical hour. */
+.pay-range-dot {
+  position: absolute;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--c);
+  box-shadow: 0 0 0 2px var(--card);
+  transform: translate(-50%, -50%);
+}
+.pay-range-text {
+  text-align: right;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.pay-range-text small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted-foreground);
+}
+.pay-range-text.rough {
+  font-weight: 400;
+  color: var(--muted-foreground);
+}
+.pay-ranges-ticks {
+  position: relative;
+  grid-column: 2;
+  height: 18px;
+}
+.pay-ranges-ticks span {
+  position: absolute;
+  top: 2px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+  transform: translateX(-50%);
+}
+.pay-ranges-ticks span:first-child {
+  transform: none;
+}
+.pay-ranges-ticks span:last-child {
+  transform: translateX(-100%);
+}
+
+/* Narrow (a phone, or a card in a column): the name and its range on one line, the bar under. */
+@container pay-ranges (max-width: 519px) {
+  .pay-range,
+  .pay-ranges-axis {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .pay-range {
+    grid-template-areas: 'name text' 'track track';
+    padding-bottom: 8px;
+  }
+  .pay-range-name {
+    grid-area: name;
+  }
+  /* Level with the name's first line, also when "serving" wraps under it. */
+  .pay-range-text {
+    grid-area: text;
+    align-self: start;
+    padding-top: 6px;
+  }
+  .pay-range-track {
+    grid-area: track;
+    align-self: auto;
+    min-height: 22px;
+  }
+  .pay-ranges-ticks {
+    grid-column: 1 / -1;
+  }
+}
+
+/* From the typical Mac of this type, not this Mac (Andrew, Oct 28): a firmer fill, a ring for the
+   typical hour, and a tag under the name. */
+.pay-range-bar.group {
+  background: color-mix(in srgb, var(--c) 32%, transparent);
+}
+.pay-range-dot.ring {
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--c);
+  background: var(--card);
+  box-sizing: border-box;
+}
+.pay-range-group {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 8px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+/* A model the Manager can't choose (lib/paid-builds.ts): amber, as the notice. */
+.pay-range-note {
+  border: 1px solid var(--c-655031);
+  border-radius: 999px;
+  padding: 0 8px;
+  font-size: 11px;
+  color: var(--c-f3c57e);
+  white-space: nowrap;
+}
+.pay-range-text.group {
+  font-weight: 400;
+}
+/* The estimate source tag under the range (source-tag.tsx). */
+.pay-range-text .source-tag {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 2px;
+}

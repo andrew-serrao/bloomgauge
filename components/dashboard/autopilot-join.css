@@ -1,0 +1,214 @@
+/* Joining Darkbloom Autopilot (autopilot-join.tsx): a three-step bar, a short problem line and
+   the joined check. Colours come from the app's palette; motion stops under reduced-motion. */
+.join-progress,
+.join-problem {
+  display: block;
+  margin: 16px 0 0;
+  padding: 12px 16px 14px;
+  border: 1px solid var(--c-293643);
+  border-left: 3px solid var(--c-a995ff);
+  border-radius: 10px;
+  background: var(--c-111a20);
+  animation: join-in 240ms ease-out;
+}
+.join-problem {
+  border-left-color: var(--c-cda553);
+}
+.join-progress-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.join-progress-head strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+.join-progress-head small {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--c-9eb4ac);
+}
+.join-progress-head > svg:first-child {
+  flex: none;
+  color: var(--c-a995ff);
+}
+.join-problem .join-progress-head > svg:first-child {
+  color: var(--c-cda553);
+}
+.join-tag {
+  font-style: normal;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--c-173129);
+  color: var(--c-82efb5);
+}
+.join-problem[data-status='unconfirmed'] .join-tag {
+  background: transparent;
+  border: 1px solid var(--c-cda553);
+  color: var(--c-cda553);
+}
+.join-steps {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.join-steps li {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.join-bar {
+  position: relative;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--c-2d3d44);
+}
+.join-bar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--c-82efb5);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 500ms ease-out;
+}
+.join-steps li[data-state='done'] .join-bar::after {
+  transform: scaleX(1);
+}
+.join-steps li[data-state='active'] .join-bar::after {
+  width: 45%;
+  background: var(--c-a995ff);
+  transform: scaleX(1);
+  animation: join-sweep 1.6s ease-in-out infinite;
+}
+.join-step-label {
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--c-9eb4ac);
+}
+.join-steps li[data-state='active'] .join-step-label {
+  color: var(--c-eaf0f4);
+}
+.join-progress-head .info-tip {
+  margin-left: auto;
+}
+.join-progress-head small + .info-tip {
+  margin-left: 0;
+}
+.join-waiting {
+  display: block;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--c-cda553);
+}
+.join-problem-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+.join-problem-actions .join-tag {
+  margin-right: auto;
+}
+.join-done {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.join-done strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+.join-check {
+  flex: none;
+  color: var(--c-82efb5);
+  animation: join-pop 520ms cubic-bezier(0.2, 1.4, 0.4, 1);
+}
+.join-check path {
+  stroke-dasharray: 24;
+  stroke-dashoffset: 24;
+  animation: join-draw 520ms 160ms ease-out forwards;
+}
+/* The Autopilot chip while Darkbloom joins: a ring that breathes, no checkmark yet. */
+.optimizer-mode-picker button.mode-joining[aria-pressed] {
+  border-color: var(--c-a995ff);
+  animation: join-breathe 1.8s ease-in-out infinite;
+}
+.optimizer-mode-picker button.mode-joining > svg {
+  color: var(--c-a995ff);
+}
+.optimizer-mode-picker .mode-tag.joining {
+  background: transparent;
+  border: 1px solid var(--c-a995ff);
+  color: var(--c-a995ff);
+}
+@keyframes join-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+@keyframes join-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(240%);
+  }
+}
+@keyframes join-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes join-pop {
+  from {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+}
+@keyframes join-breathe {
+  50% {
+    box-shadow: 0 0 0 4px rgb(169 149 255 / 0.18);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .join-progress,
+  .join-problem,
+  .join-check,
+  .join-check path,
+  .optimizer-mode-picker button.mode-joining,
+  .join-steps li[data-state='active'] .join-bar::after {
+    animation: none;
+  }
+  .join-check path {
+    stroke-dashoffset: 0;
+  }
+  .join-steps li[data-state='active'] .join-bar::after {
+    width: 100%;
+    opacity: 0.55;
+  }
+}
+
+/* Waiting for a quiet moment: nothing was sent, the Mac keeps earning (amber, not purple). */
+.join-progress[data-waiting] {
+  border-left-color: var(--c-cda553);
+}
+.join-progress[data-waiting] .join-progress-head > svg:first-child {
+  color: var(--c-cda553);
+}
+.join-progress[data-waiting] .join-steps li[data-state='active'] .join-bar::after {
+  background: var(--c-cda553);
+}
+.join-cancel {
+  display: block;
+  margin: 8px 0 0 auto;
+}

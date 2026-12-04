@@ -102,7 +102,7 @@ class StorageMigrationTests(unittest.TestCase):
         ):
             self.assertEqual(
                 parse_args([]).data,
-                self.root / 'Library/Application Support/Bloom Dashboard/history.sqlite3',
+                self.root / 'Library/Application Support/Bloom Dashboard Beta/history.sqlite3',
             )
 
     def test_explicit_development_path_still_works(self):

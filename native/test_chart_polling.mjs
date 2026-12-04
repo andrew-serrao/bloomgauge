@@ -1,9 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  ResponseValidationError,
-  startChartPolling,
-} from '../lib/chart-polling.ts';
+import { registerHooks } from 'node:module';
+
+// Node's test runner needs the bundler's extensionless TS resolution.
+registerHooks({
+  resolve(specifier, context, next) {
+    return next(
+      specifier === './refresh-signal' ? `${specifier}.ts` : specifier,
+      context,
+    );
+  },
+});
+const { ResponseValidationError, startChartPolling } =
+  await import('../lib/chart-polling.ts');
 
 const settle = async () => {
   for (let index = 0; index < 6; index++) await Promise.resolve();
@@ -195,4 +204,35 @@ test('a different kind of failure starts its own streak before it is reported', 
   ]);
   // After an outage, one bad response is not filed as validation.
   assert.deepEqual(await run(['C', 'C', 'C', 'V']), ['connection']);
+});
+
+test('retryMs retries a failed read soon, doubling up to the interval', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const at = [];
+  let clock = 0;
+  let fail = 4;
+  const values = [];
+  const stop = startChartPolling({
+    load: async () => {
+      at.push(clock);
+      if (fail-- > 0) throw new TypeError('Load failed');
+      return 'zones';
+    },
+    onValue: (value) => values.push(value),
+    onError: () => {},
+    intervalMs: 60000,
+    retryMs: 10000,
+  });
+  const tick = async (ms) => {
+    clock += ms;
+    t.mock.timers.tick(ms);
+    await settle();
+  };
+  await settle();
+  for (let i = 0; i < 160; i++) await tick(1000);
+  // Failed at 0, retried at 10 s, 30 s (20 s later), 70 s (40 s), 130 s (capped at 60 s); then
+  // the success goes back to the interval.
+  assert.deepEqual(at, [0, 10000, 30000, 70000, 130000]);
+  assert.deepEqual(values, ['zones']);
+  stop();
 });

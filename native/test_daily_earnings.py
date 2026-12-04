@@ -46,6 +46,55 @@ class DailyTests(unittest.TestCase):
             **kw,
         )
 
+    def test_today_is_overviews_today_for_the_flower_the_panel_and_the_phone(self):
+        """The 1.63 consistency audit: with two Macs on one account the flower said $2.20 where
+        Overview said $1.00, because it added the account-wide hourly totals."""
+        import threading
+        from types import SimpleNamespace
+        import daily_earnings
+        import menubar_glance
+
+        self.s.identity('other', 'other-provider')
+        noon = self.at('2026-09-05T12:00')
+        now = self.at('2026-09-05T15:00')
+        self.credit(noon, 900000, model='a')  # this Mac
+        self.credit(noon + 5, 100000, model='base_reward')  # base reward: counted
+        self.credit(noon + 10, 1200000, model='a', provider='other-provider')  # the other Mac
+        self.credit(self.at('2026-09-04T12:00'), 5000000, model='a')  # yesterday
+        self.assertEqual(daily_earnings.today_usd(self.s, 'owner', 'mac', now, self.zone), 1.0)
+        # The same figure Overview's report reads for today.
+        overview = self.get(start=self.at('2026-09-05'), end=now, now=now)
+        self.assertEqual(overview['days'][-1]['usd'], 1.0)
+        # Credits not covered up to two minutes ago: unknown, never a guessed $0.
+        self.h.db.execute('DELETE FROM opt_coverage')
+        self.h.db.execute('INSERT INTO opt_coverage VALUES(?,?,?)', ('owner', self.start, noon))
+        self.h.db.commit()
+        self.assertIsNone(daily_earnings.today_usd(self.s, 'owner', 'mac', now, self.zone))
+        # Just after local midnight there is nothing to read yet.
+        self.assertIsNone(daily_earnings.today_usd(self.s, 'owner', 'mac', self.at('2026-09-05') + 0.5, self.zone))
+        # Through a collector: its account and Mac, cached for a few seconds.
+        self.h.db.execute('DELETE FROM opt_coverage')
+        self.h.db.execute('INSERT INTO opt_coverage VALUES(?,?,?)', ('owner', self.start, self.end))
+        self.h.db.commit()
+        collector = SimpleNamespace(
+            account='owner',
+            optimizer=SimpleNamespace(lock=threading.Lock(), live={'account': 'owner', 'device': 'mac'}, store=self.s),
+        )
+        with patch('daily_earnings.local_zone_name', return_value=self.zone):
+            self.assertEqual(daily_earnings.today_for_collector(collector, now), (True, 1.0))
+            snapshot = {'at': now - 1}
+            self.assertEqual(menubar_glance.today_for(collector, snapshot, now), 1.0)
+            # A snapshot that is not current has no Today, as before.
+            self.assertIsNone(menubar_glance.today_for(collector, {'at': now - 600}, now))
+        # Another account's collector, or no time zone name: not asked, the older sum stands.
+        collector.account = 'someone else'
+        with patch('daily_earnings.local_zone_name', return_value=self.zone):
+            self.assertEqual(daily_earnings.today_for_collector(collector, now), (False, None))
+        collector.account = 'owner'
+        with patch('daily_earnings.local_zone_name', return_value=None):
+            self.assertEqual(daily_earnings.today_for_collector(collector, now + 60), (False, None))
+            self.assertIs(menubar_glance.today_for(collector, {'at': now - 1}, now), menubar_glance.LEGACY)
+
     def test_exact_calendar_boundaries_and_signed_credits(self):
         boundary = self.at('2026-09-02')
         self.credit(boundary - 1, 3000000)
@@ -69,6 +118,32 @@ class DailyTests(unittest.TestCase):
         self.assertEqual(self.get(model='a')['baseUsd'], 0.05)
         self.assertEqual(self.get()['models'], ['a', 'b'])
         self.assertTrue(all(d['status'] == 'unknown' for d in self.get(account='absent')['days']))
+
+    def test_sandbox_and_other_pay_count_in_the_day_but_never_as_a_model(self):
+        self.credit(self.start + 1, 100000)
+        self.credit(self.start + 3, 50000, model='base_reward', provider='')
+        rows = [
+            (1, 'provider', self.start + 10, 'sandbox', 70000),
+            (2, '', self.start + 20, 'other', 5000),
+            (3, 'foreign', self.start + 30, 'sandbox', 9999999),
+            (4, 'provider', self.end + 10, 'sandbox', 9999999),
+        ]
+        self.h.db.executemany(
+            'INSERT INTO opt_other_credits VALUES(?,?,?,?,?,?)', [('owner', *r) for r in rows]
+        )
+        self.h.db.commit()
+        data = self.get()
+        self.assertAlmostEqual(data['usd'], 0.225)
+        self.assertAlmostEqual(data['otherUsd'], 0.075)
+        self.assertAlmostEqual(data['inferenceUsd'], 0.1)
+        self.assertEqual(data['models'], ['a'])
+        first = data['days'][0]
+        self.assertAlmostEqual(first['otherUsd'], 0.075)
+        self.assertAlmostEqual(first['usd'], 0.225)
+        self.assertTrue(all(d['otherUsd'] == 0 for d in data['days'][1:]))
+        # One model, or all inference: base rewards and other pay stay out, as before.
+        self.assertAlmostEqual(self.get(model='a')['usd'], 0.1)
+        self.assertAlmostEqual(self.get(model='@inference')['usd'], 0.1)
 
     def test_missing_coverage_is_unknown_today_not_compared_with_full_days(self):
         self.h.db.execute('DELETE FROM opt_coverage')

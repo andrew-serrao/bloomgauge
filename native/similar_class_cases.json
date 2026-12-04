@@ -1,0 +1,371 @@
+{
+  "note": "Shared by native/test_similar_class.py and lib/similar-class.test.mjs: similar_class.py and lib/similar-class.ts must agree. BK Strategy Lab's stand-in rule (Oct 2).",
+  "choose": [
+    {
+      "why": "M1/M2 line: an M3+ Max 64 exists, so never M1/M2 Max 64; nearest generation",
+      "cell": "M3 Max|64",
+      "candidates": [
+        "M1 Max|64",
+        "M2 Max|64",
+        "M4 Max|64",
+        "M5 Max|64",
+        "M3 Max|128"
+      ],
+      "expect": {
+        "cell": "M4 Max|64",
+        "step": 1
+      }
+    },
+    {
+      "why": "nothing on this side of the M1/M2 line: crossing it is allowed",
+      "cell": "M3 Max|64",
+      "candidates": ["M1 Max|64", "M2 Max|64"],
+      "expect": {
+        "cell": "M2 Max|64",
+        "step": 1
+      }
+    },
+    {
+      "why": "a same-side class exists (the same chip), so the M1 Max 64 is out",
+      "cell": "M3 Max|64",
+      "candidates": ["M1 Max|64", "M3 Max|128"],
+      "expect": {
+        "cell": "M3 Max|128",
+        "step": 2
+      }
+    },
+    {
+      "why": "M2 stays with M1 while an M1 class exists",
+      "cell": "M2 Max|64",
+      "candidates": ["M1 Max|64", "M3 Max|64", "M4 Max|64"],
+      "expect": {
+        "cell": "M1 Max|64",
+        "step": 1
+      }
+    },
+    {
+      "why": "same chip, nearest memory (BK Main's example)",
+      "cell": "M5 Max|128",
+      "candidates": ["M5 Max|64", "M5 Max|48", "M5 Pro|64"],
+      "expect": {
+        "cell": "M5 Max|64",
+        "step": 2
+      }
+    },
+    {
+      "why": "a tie in generation goes to the nearest memory bandwidth (546: M5 614 over M3 400)",
+      "cell": "M4 Max|128",
+      "candidates": ["M3 Max|128", "M5 Max|128"],
+      "expect": {
+        "cell": "M5 Max|128",
+        "step": 1
+      }
+    },
+    {
+      "why": "binned 36 GB chips: a tie goes to the nearer bandwidth (410: M5 460 over M3 300)",
+      "cell": "M4 Max|36",
+      "candidates": ["M3 Max|36", "M5 Max|36"],
+      "expect": {
+        "cell": "M5 Max|36",
+        "step": 1
+      }
+    },
+    {
+      "why": "never <= 36 GB from >= 48 GB, and chip|all rows are not classes",
+      "cell": "M5 Max|36",
+      "candidates": ["M5 Max|48", "M5 Max|all", "M4 Max|36", "M3 Max|36"],
+      "expect": {
+        "cell": "M4 Max|36",
+        "step": 1
+      }
+    },
+    {
+      "why": "never >= 48 GB from <= 36 GB",
+      "cell": "M5 Max|48",
+      "candidates": ["M5 Max|36", "M4 Max|36"],
+      "expect": null
+    },
+    {
+      "why": "Ultra only from Ultra",
+      "cell": "M5 Ultra|256",
+      "candidates": ["M5 Max|128", "M3 Ultra|256", "M3 Ultra|512"],
+      "expect": {
+        "cell": "M3 Ultra|256",
+        "step": 1
+      }
+    },
+    {
+      "why": "never non-Ultra from Ultra",
+      "cell": "M5 Max|128",
+      "candidates": ["M5 Ultra|256", "M3 Ultra|256"],
+      "expect": null
+    },
+    {
+      "why": "never Ultra from a neighbouring Max tier",
+      "cell": "M3 Ultra|96",
+      "candidates": ["M3 Max|96", "M3 Max|128"],
+      "expect": null
+    },
+    {
+      "why": "no stand-in for 24 GB Macs",
+      "cell": "M4 Pro|24",
+      "candidates": ["M5 Pro|24", "M4 Pro|48", "M4|24"],
+      "expect": null
+    },
+    {
+      "why": "nor a 24 GB class for a bigger Mac (they never run gemma on the network)",
+      "cell": "M5 Pro|36",
+      "candidates": ["M5 Pro|24", "M4 Pro|24"],
+      "expect": null
+    },
+    {
+      "why": "nor smaller",
+      "cell": "M5|16",
+      "candidates": ["M4|16", "M5|24"],
+      "expect": null
+    },
+    {
+      "why": "the neighbouring tier of the same generation (Pro to Max), within <= 36 GB",
+      "cell": "M3 Pro|36",
+      "candidates": ["M3 Max|36", "M4 Pro|48", "M4 Pro|24"],
+      "expect": {
+        "cell": "M3 Max|36",
+        "step": 3
+      }
+    },
+    {
+      "why": "nothing in any step",
+      "cell": "M3 Pro|36",
+      "candidates": ["M4 Pro|24", "M5 Pro|24"],
+      "expect": null
+    },
+    {
+      "why": "a new chip: same tier and memory, nearest generation",
+      "cell": "M6|32",
+      "candidates": ["M5|32", "M4|32", "M5|24"],
+      "expect": {
+        "cell": "M5|32",
+        "step": 1
+      }
+    },
+    {
+      "why": "same tier and memory before the same chip's other memory",
+      "cell": "M5 Pro|64",
+      "candidates": ["M5 Pro|48", "M5 Max|64", "M4 Pro|64"],
+      "expect": {
+        "cell": "M4 Pro|64",
+        "step": 1
+      }
+    },
+    {
+      "why": "Ultras across generations",
+      "cell": "M1 Ultra|128",
+      "candidates": ["M2 Ultra|128", "M1 Ultra|64"],
+      "expect": {
+        "cell": "M2 Ultra|128",
+        "step": 1
+      }
+    },
+    {
+      "why": "nearest memory by ratio",
+      "cell": "M2 Max|96",
+      "candidates": ["M2 Max|64", "M2 Max|192"],
+      "expect": {
+        "cell": "M2 Max|64",
+        "step": 2
+      }
+    },
+    {
+      "why": "nearest memory that fits the model",
+      "cell": "M2 Max|96",
+      "candidates": ["M2 Max|64", "M2 Max|192"],
+      "needGB": 70,
+      "expect": {
+        "cell": "M2 Max|192",
+        "step": 2
+      }
+    },
+    {
+      "why": "not a class",
+      "cell": "M5 Pro|all",
+      "candidates": ["M5 Pro|48"],
+      "expect": null
+    },
+    {
+      "why": "this Mac's own class is never its stand-in",
+      "cell": "M5 Pro|48",
+      "candidates": ["M5 Pro|48"],
+      "expect": null
+    }
+  ],
+  "ratio": [
+    {
+      "cell": "M5 Max|128",
+      "standIn": "M5 Max|64",
+      "ratio": 1
+    },
+    {
+      "cell": "M3 Max|64",
+      "standIn": "M4 Max|64",
+      "ratio": 0.7326
+    },
+    {
+      "cell": "M4 Max|36",
+      "standIn": "M3 Max|36",
+      "ratio": 1.3667
+    },
+    {
+      "cell": "M5 Ultra|256",
+      "standIn": "M3 Ultra|256",
+      "ratio": 1.4652
+    },
+    {
+      "cell": "M7|32",
+      "standIn": "M5|32",
+      "ratio": 1
+    }
+  ],
+  "hasData": [
+    {
+      "models": {
+        "gemma-4-26b-qat-4bit": {
+          "windows": 50,
+          "usdPerHour": 0.05
+        }
+      },
+      "expect": true,
+      "best": "gemma-4-26b-qat-4bit"
+    },
+    {
+      "models": {
+        "gemma-4-26b-qat-4bit": {
+          "windows": 49,
+          "usdPerHour": 0.05
+        }
+      },
+      "expect": false,
+      "best": null
+    },
+    {
+      "why": "live M3 Max 64 GB, Oct 2: a thin high-$ gemma never sinks qwen3.6, which has data",
+      "models": {
+        "gemma-4-26b-qat-4bit": {
+          "windows": 6,
+          "usdPerHour": 0.09
+        },
+        "qwen3.6-35b-a3b-vl-mtp-mxfp8": {
+          "windows": 66,
+          "usdPerHour": 0.02
+        }
+      },
+      "expect": true,
+      "best": "qwen3.6-35b-a3b-vl-mtp-mxfp8"
+    },
+    {
+      "models": {
+        "gemma-4-26b-qat-4bit": {
+          "windows": 10,
+          "usdPerHour": 0.01
+        },
+        "gpt-oss-20b": {
+          "windows": 60,
+          "usdPerHour": 0.02
+        }
+      },
+      "expect": true,
+      "best": "gpt-oss-20b"
+    },
+    {
+      "models": {
+        "gemma-4-26b-qat-4bit": {
+          "windows": 80,
+          "usdPerHour": 0.01
+        },
+        "gpt-oss-20b": {
+          "windows": 6,
+          "usdPerHour": 0.09
+        }
+      },
+      "expect": true,
+      "best": "gemma-4-26b-qat-4bit"
+    },
+    {
+      "models": {
+        "gemma-4-26b-qat-4bit": {
+          "windows": 80,
+          "usdPerHour": 0.05
+        },
+        "gpt-oss-20b": {
+          "windows": 70,
+          "usdPerHour": 0.02
+        }
+      },
+      "expect": true,
+      "best": "gemma-4-26b-qat-4bit"
+    },
+    {
+      "models": {
+        "gemma-4-26b-qat-4bit": {
+          "windows": 49,
+          "usdPerHour": 0.09
+        },
+        "gpt-oss-20b": {
+          "windows": 12,
+          "usdPerHour": 0.02
+        }
+      },
+      "expect": false,
+      "best": null
+    },
+    {
+      "models": {
+        "Qwen3.5-9B": {
+          "windows": 54,
+          "usdPerHour": null
+        }
+      },
+      "expect": true,
+      "best": "Qwen3.5-9B"
+    },
+    {
+      "models": {},
+      "expect": false,
+      "best": null
+    }
+  ],
+  "modelOk": [
+    {
+      "model": "EigenLabs/Qwen3.8-27B-4bit-mtp",
+      "cell": "M5 Max|128",
+      "standIn": "M5 Max|64",
+      "expect": true
+    },
+    {
+      "model": "EigenLabs/Qwen3.8-27B-4bit-mtp",
+      "cell": "M5 Max|36",
+      "standIn": "M4 Max|36",
+      "expect": false
+    },
+    {
+      "model": "EigenLabs/Qwen3.8-27B-4bit-mtp",
+      "cell": "M6|32",
+      "standIn": "M5|32",
+      "expect": false
+    },
+    {
+      "model": "gemma-4-26b-qat-4bit",
+      "cell": "M5 Max|36",
+      "standIn": "M4 Max|36",
+      "expect": true
+    }
+  ],
+  "label": [
+    {
+      "standIn": {
+        "cell": "M5 Max|64",
+        "for": "M5 Max|128"
+      },
+      "expect": "Estimated from M5 Max 64 GB Macs (no public data yet for M5 Max 128 GB)"
+    }
+  ]
+}

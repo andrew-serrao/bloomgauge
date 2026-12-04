@@ -24,6 +24,7 @@ export function ContributionChart({
   barGap = 0,
   label = 'Model contributions over time',
   sliderLabel = 'Inspect network timeline',
+  days = false,
 }: {
   rows: ContributionInterval[];
   series: ContributionSeries[];
@@ -37,6 +38,8 @@ export function ContributionChart({
   barGap?: number;
   label?: string;
   sliderLabel?: string;
+  /** Day-sized columns: the axis names days, never hours. */
+  days?: boolean;
 }) {
   const ref = useRef<SVGSVGElement>(null),
     [width, setWidth] = useState(600);
@@ -121,9 +124,11 @@ export function ContributionChart({
   const time = (at: number) =>
     new Date(at * 1000).toLocaleString(
       [],
-      to - from > 86400
-        ? { month: 'short', day: 'numeric', hour: 'numeric' }
-        : { hour: 'numeric', minute: '2-digit' },
+      days
+        ? { month: 'short', day: 'numeric' }
+        : to - from > 86400
+          ? { month: 'short', day: 'numeric', hour: 'numeric' }
+          : { hour: 'numeric', minute: '2-digit' },
     );
   const index =
     selected !== null && selected >= 0 && selected < rows.length
@@ -249,7 +254,7 @@ export function ContributionChart({
             fill="var(--c-a7b9c5)"
             fontSize="11"
           >
-            {time(from + (to - from) * f)}
+            {time(from + (to - from) * f - (days && f === 1 ? 1 : 0))}
           </text>
         ))}
       </svg>

@@ -1,0 +1,201 @@
+/* Analysis > Best model, the pay table and chart (1.62). Theme tokens only: --foreground,
+   --muted-foreground, --card, --border, and --c-a995ff for the focus ring. */
+
+.model-scores .panel-heading {
+  margin-bottom: 8px;
+}
+.model-scores .panel-heading h2 {
+  font-size: 17px;
+}
+.model-scores .analysis-compare-note a {
+  color: var(--foreground);
+  text-underline-offset: 3px;
+}
+.model-scores-credit {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.model-scores-credit a {
+  display: inline-block;
+  min-height: 32px;
+  line-height: 32px;
+  color: var(--foreground);
+  text-underline-offset: 3px;
+}
+
+/* The chart: one line per model shown, in the colours and dashes Demand & earnings uses. */
+.scores-chart {
+  max-width: 760px;
+  min-height: 24px;
+}
+.scores-chart figure svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.scores-chart .grid {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+.scores-chart .grid.base {
+  stroke: var(--muted-foreground);
+}
+.scores-chart .tick {
+  fill: var(--muted-foreground);
+  font-size: 11px;
+}
+.scores-chart .line {
+  fill: none;
+  stroke-width: 2.25;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+/* The ranking: one row per model, best now first. */
+.scores-rank-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  max-width: 760px;
+  margin: 12px 0 2px;
+  padding: 0 12px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+/* Pays now's window, under its name. */
+.scores-rank-head small {
+  display: block;
+  font-size: 11px;
+}
+.scores-rank {
+  display: grid;
+  gap: 2px;
+  max-width: 760px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.scores-rank .scores-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  color: var(--foreground);
+  font-size: 14px;
+}
+.scores-load {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.scores-trend {
+  margin-left: 2px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.scores-name {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.scores-serving {
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 15px;
+  color: var(--muted-foreground);
+}
+.scores-value {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+/* The estimate source tag on its own line under Pays now (source-tag.tsx). */
+.scores-value .source-tag {
+  display: flex;
+  justify-content: flex-end;
+  margin: 3px 0 0;
+}
+
+/* Load, Pays now and You, side by side at the row's end (1.63 Models). */
+.scores-cols {
+  display: inline-grid;
+  grid-template-columns: 50px 172px 56px;
+  gap: 8px;
+  text-align: right;
+  flex-shrink: 0;
+}
+/* Phone width: the 1.63 columns, the tag down to its bars (its words a tap away). After the
+   rule above, so it wins. */
+@media (max-width: 520px) {
+  .scores-cols {
+    grid-template-columns: 50px 60px 56px;
+  }
+  .scores-value .source-tag-words {
+    display: none;
+  }
+}
+.scores-you {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  font-size: 14px;
+}
+.scores-you small {
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.scores-you.rough {
+  color: var(--muted-foreground);
+}
+
+/* The window picker under the pay chart (PayOverTimeChart): the app's pill row
+   (.demand-glance-ranges), centred under the plot. */
+.pay-window {
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  margin: 8px auto 4px;
+}
+/* While a window loads the plot is not there: keep its room, so the page does not jump. */
+.pay-over-time-status {
+  display: grid;
+  place-items: center;
+  min-height: 232px;
+}
+.pay-over-time-since {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  text-align: center;
+}
+/* Overview: Expected pay by model over time, marked as estimates (Andrew, Oct 28). */
+.estimate-tag {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted-foreground);
+  vertical-align: 2px;
+}
+.expected-over-time {
+  margin-bottom: 12px;
+}
+/* Overview (Oct 29): Pays now leads the card, Expected pay over time sits under it. */
+.pay-now-glance h2 {
+  margin: 4px 0 0;
+}
+.expected-over-time h3 {
+  margin: 16px 0 0;
+  font-size: 16px;
+}

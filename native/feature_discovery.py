@@ -89,7 +89,7 @@ class FeatureDiscovery:
                 and 0 <= now - updated <= 60
                 and provider.get('online') is True
             )
-            used = optimizer.get('mode') in ('week', 'optimize', 'combo', 'demand') or (
+            used = optimizer.get('mode') == 'demand' or (
                 number(optimizer.get('startedAt')) and optimizer['startedAt'] > 0
             )
             return {'at': at, 'healthy': bool(healthy), 'complete': complete, 'optimizerUsed': used}

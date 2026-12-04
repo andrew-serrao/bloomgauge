@@ -11,14 +11,15 @@ import unittest
 @unittest.skipUnless(shutil.which('swiftc'), 'Swift compiler required')
 class PeerLinkTests(unittest.TestCase):
     def test_exact_private_dashboard_links_only(self):
+        # https, a Tailscale name, the overview page, and a port Phone access may use.
         source = Path(__file__).with_name('App.swift').read_text()
         policy = source.split('// BEGIN peer dashboard policy')[1].split(
             '// END peer dashboard policy.'
         )[0]
         policy = policy[policy.index('\n') :]
         harness = """
-let accepted = ["https://studio.test.ts.net:8443/?screen=overview"]
-let rejected = ["http://studio.test.ts.net:8443/?screen=overview", "https://studio.test.ts.net/?screen=overview", "https://studio.test.ts.net:443/?screen=overview", "https://studio.test.ts.net:8443/api/model-control", "https://studio.test.ts.net:8443/?screen=overview&action=switch", "https://user@studio.test.ts.net:8443/?screen=overview", "https://studio.test.ts.net.evil.com:8443/?screen=overview", "https://127.0.0.1:8443/?screen=overview", "https://studio.test.ts.net:8443/?screen=overview#x"]
+let accepted = ["https://studio.test.ts.net:8443/?screen=overview", "https://studio.test.ts.net:8443/?screen=why", "https://studio.test.ts.net/?screen=overview", "https://studio.test.ts.net:443/?screen=overview", "https://studio.test.ts.net/?screen=why", "https://studio.test.ts.net:10000/?screen=overview", "https://studio.test.ts.net:10000/?screen=why", "https://studio.test.ts.net:12345/?screen=overview", "https://studio.test.ts.net:1024/?screen=overview", "https://studio.test.ts.net:65535/?screen=overview"]
+let rejected = ["http://studio.test.ts.net:8443/?screen=overview", "http://studio.test.ts.net/?screen=overview", "https://studio.test.ts.net:80/?screen=overview", "https://studio.test.ts.net:22/?screen=overview", "https://studio.test.ts.net:1023/?screen=overview", "https://studio.test.ts.net:5252/?screen=overview", "https://studio.test.ts.net:5252/?screen=why", "https://studio.test.ts.net:0/?screen=overview", "https://studio.test.ts.net:8443/api/model-control", "https://studio.test.ts.net:8443/?screen=overview&action=switch", "https://user@studio.test.ts.net:8443/?screen=overview", "https://studio.test.ts.net.evil.com:8443/?screen=overview", "https://127.0.0.1:8443/?screen=overview", "https://studio.test.ts.net:8443/?screen=overview#x", "https://studio.test.ts.net:8443/?screen=now", "https://studio.test.ts.net:8443/?screen=why&x=1", "https://studio.test.ts.net:10000/?screen=now"]
 for text in accepted { precondition(isBloomPeerDashboard(URL(string:text)!)) }
 for text in rejected { precondition(!isBloomPeerDashboard(URL(string:text)!)) }
 print("Native peer URL policy passed")

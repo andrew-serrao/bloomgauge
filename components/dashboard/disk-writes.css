@@ -1,0 +1,26 @@
+/* More › This Mac › Disk writes: two bars on one scale; amber only when Darkbloom is heavy. */
+.disk-writes .panel-heading {
+  align-items: center;
+}
+.disk-writes-window,
+.disk-writes-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-2);
+}
+.disk-writes .meter {
+  margin: 16px 0 0;
+}
+.disk-writes-line {
+  margin: 16px 0 0;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--warn);
+}
+.disk-writes-line + .disk-writes-note {
+  margin-top: 8px;
+}
+.disk-writes .meter + .disk-writes-note {
+  margin-top: 12px;
+}

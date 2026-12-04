@@ -1,13 +1,25 @@
-// Shared by the in-app Guide and bloomgauge.io/guide. Plain data only, so the
-// website can copy this file unchanged. Keep labels matching the app's UI text.
+// Shared by the in-app Guide and bloomgauge.io/guide. Plain data (and one pure filter,
+// guideFor), so the website can copy this file unchanged. Keep labels matching the app's UI
+// text. Beta 56 (Andrew, Oct 6): the Guide is about 800 words in closed sections (BK
+// Onboarding's HELP-GUIDE-PRIVACY-B56.md), each label checked against the app.
 
-export type GuideStep = { title?: string; text: string };
+export type GuideStep = {
+  title?: string;
+  text: string;
+  /** Only in builds with the "Why not earning?" screen and the Reliability card (Guardian,
+   * private for now). The website shows every step. */
+  needsWhy?: boolean;
+};
 export type GuideSection = {
   id: string;
   title: string;
   summary: string;
   steps: GuideStep[];
   note?: string;
+  /** A link for details, after the note (opens in the browser). */
+  link?: { label: string; href: string };
+  /** Only in builds with the "Why not earning?" screen (Guardian, private for now). */
+  needsWhy?: boolean;
 };
 export type GuideProblem = {
   id: string;
@@ -20,197 +32,215 @@ export const guideSections: GuideSection[] = [
   {
     id: 'start',
     title: 'Get started',
-    summary: 'Install BloomGauge and connect it to Darkbloom on this Mac.',
+    summary: 'BloomGauge sets up Darkbloom for you and keeps an eye on it.',
     steps: [
       {
-        title: 'Check requirements',
-        text: 'You need an Apple Silicon Mac on macOS 14 or later, with the Darkbloom provider installed and signed in. BloomGauge works alongside Darkbloom; it does not replace it.',
+        text: 'On a new Mac, press Agree and set up. BloomGauge installs Darkbloom, signs it in, downloads a model that fits this Mac and starts it. No Terminal needed. If Darkbloom is already on this Mac, press Open dashboard: nothing in Darkbloom changes.',
       },
       {
-        title: 'Install',
-        text: 'Download BloomGauge from bloomgauge.io, drag it into Applications and open it.',
+        text: 'Darkbloom then checks the Mac before it sends paid work. That usually takes a few minutes, sometimes a few hours.',
       },
       {
-        title: 'Finish setup',
-        text: 'Setup has three short steps: Your Mac, Make it yours, Ready to observe. BloomGauge starts in observe mode, so it changes nothing until you choose to.',
+        text: 'Keep BloomGauge in Applications, keep the Mac awake and plugged in, and leave Open at Login on in the BloomGauge menu.',
       },
       {
-        title: 'Keep it running',
-        text: 'Closing the window keeps BloomGauge collecting. Reopen it from the leaf in the menu bar. Quit BloomGauge stops BloomGauge only; Darkbloom keeps serving.',
+        text: 'A new Mac starts on Simple view; More → Settings → View adds the pages marked Full view.',
       },
     ],
+    note: 'Every data switch is in More → Settings → Privacy.',
   },
-  {
-    id: 'manual',
-    title: 'Choose models yourself',
-    summary: 'Manual mode: you pick the model, BloomGauge handles the switch.',
-    steps: [
-      {
-        text: 'Open Optimizer and choose Off on the card at the top (Manual in the older demand-following mode).',
-      },
-      { text: 'Pick a model under Model to run, then choose Start or Switch.' },
-      {
-        text: 'BloomGauge restarts Darkbloom with that model and checks it is warm and serving before calling it ready. With cache cleanup permission (see Troubleshooting), it also clears the macOS file cache first so large models fit.',
-      },
-    ],
-    note: 'Off stops automatic switching. Manual (pin) keeps the model you pick running and restores it if it fails.',
-  },
-  {
-    id: 'what-optimizer-does',
-    title: 'What the optimizer does',
-    summary: 'Three jobs the manager does on its own.',
-    steps: [
-      {
-        title: 'Holds your best model',
-        text: 'BloomGauge keeps a home model running: your pick if you pinned one, otherwise the model that has paid best on this Mac over the last 30 days. Until this Mac has 3 days of its own, it starts from what pays best on Macs with the same chip and memory; before switching away from the model you serve, it tells you and offers Keep current. It runs no blind trials of other models.',
-      },
-      {
-        title: 'Recovers by itself',
-        text: 'If a switch fails or no model is ready for about ten minutes, BloomGauge restores the home model instead of turning itself off. A model that fails to load as an automatic move is skipped for 24 hours, then 48 and 96 hours if it fails again. If two restores fail, it tells you and keeps retrying, at least every two hours.',
-      },
-      {
-        title: 'Moves only on strong evidence',
-        text: 'With Switch to better models when network evidence is strong on (the default, at most 3 moves a day), it leaves home only when at least five Macs like this one have clearly earned more on another model for two hours. It comes back when that evidence fades, and turns these moves off if they haven’t clearly paid off.',
-      },
-      {
-        title: 'The older demand-following mode',
-        text: 'Macs set to the older mode follow demand instead: they spend Learning time measuring other models, can switch for demand spikes, fall back to a model with steady demand such as gpt-oss, and pause automation after a failed load.',
-      },
-    ],
-    note: 'The first time you choose Manager on, BloomGauge shows this summary. Open it again any time with What it does on the optimizer card.',
-  },
-  {
-    id: 'optimizer',
-    title: 'Let BloomGauge choose',
-    summary: 'Manager on: BloomGauge holds the best model for this Mac and recovers by itself.',
-    steps: [
-      {
-        title: 'Pick the models',
-        text: 'Under Models BloomGauge can use, tap models to include or leave out. Dimmed models are not available on this Mac; hover one to see why. Keep at least one (two for the older demand-following mode).',
-      },
-      {
-        title: 'Protect good earnings',
-        text: 'Older demand-following mode only. Protect earnings above is the pace BloomGauge guards (default $0.20/hour). While the current model pays at least that, BloomGauge won’t interrupt it to learn. A clearly better model can still take over.',
-      },
-      {
-        title: 'Three numbers, three jobs',
-        text: 'Older demand-following mode only. Protect earnings above (default $0.20/hour) is the only one that holds a model in place: above it, BloomGauge won’t interrupt to learn. The earnings goal (default $0.12/hour) is for the Target report only and never changes what runs. The switch gain under Fine-tune (Balanced: 20% better and at least $0.02 more over the next hour, after a confirmation wait) is how much better another model must look before BloomGauge moves to it.',
-      },
-      {
-        title: 'Give it time to learn',
-        text: 'Older demand-following mode only. Learning time is how long a day BloomGauge may spend measuring other models while pace is below your protect level (default 1 hour), so it knows where to go when the current model fades. It only measures models with real demand.',
-      },
-      {
-        title: 'Pick a style',
-        text: 'Older demand-following mode only. How actively BloomGauge switches runs from Very passive to Very aggressive and sets trial length, waits and daily limits together.',
-      },
-      {
-        title: 'Save',
-        text: 'Changes show a Save changes bar. Saving while on applies right away; the current model keeps serving.',
-      },
-      {
-        title: 'Turn it on',
-        text: 'Choose Manager on. The first time, BloomGauge shows what the manager does; choose Turn the manager on. It first confirms this Mac appears in Darkbloom’s provider list, which can take a few minutes. In the older demand-following mode the button is Optimizer on, with an optional 3-day Learning boost.',
-      },
-    ],
-    note: 'Every switch still has to pass memory, temperature, power and daily-limit checks. Fine-tune limits holds each value if you want to type your own, plus the earnings target used by Earnings → Target. What BloomGauge knows about each model shows what it has measured so far.',
-  },
-  {
-    id: 'gathering',
-    title: 'Learn a new Mac faster',
-    summary: 'Older demand-following mode only: Learning boost measures more models for a set time. The manager runs no learning trials.',
-    steps: [
-      {
-        text: 'With the optimizer on, choose 24 hours, 3 days or 7 days under Learning boost.',
-      },
-      {
-        text: 'BloomGauge learns for at least 3 hours a day and doesn’t wait for low earnings to start a learning run.',
-      },
-      {
-        text: 'It ends by itself. Choose Stop to end it early. Your saved limits are unchanged afterwards.',
-      },
-    ],
-    note: 'Use it when a Mac is new to BloomGauge. With Darkbloom 0.9.9 or later, a switch lets accepted requests finish first; older versions can interrupt them. A model earning above your protect level is never pulled away to learn.',
-  },
+  // Pass 2 (redesign spec §4 Help): one section per tab, in the tab bar's order (Earnings,
+  // Control, Analysis, More); the ids stay, so the website's links keep working.
   {
     id: 'earnings',
-    title: 'Read your earnings',
-    summary: 'What the numbers mean and which ones are confirmed.',
+    title: 'Earnings',
+    summary: 'Overview starts with what this Mac earns now.',
     steps: [
       {
-        text: 'Earnings → Overview shows your confirmed balance and the live Pulse meter for the current session.',
+        title: 'Now ¢/h',
+        // One definition of the pay zones for the Now card and Analysis (lib/pay-zones.ts
+        // cardYardstick's levels).
+        text: 'What this Mac earns per hour over the last 30 minutes, on the Fair, Good and Great you set under Model demand’s zones. On fire is above your Mac’s best hours; below Fair is Quiet. Until you set them, there are no words. Under it: “2.3× normal for 5 PM”.',
       },
       {
-        text: 'Confirmed credits come from your Darkbloom account. Estimates and forecasts are labeled as such and never counted as money earned.',
+        title: 'Totals',
+        text: 'Today, Last 7 days, Balance (what’s in your Darkbloom account) and Earned in total.',
       },
       {
-        text: 'Earnings → Target shows how many hours met your hourly target.',
+        title: 'What pays now',
+        text: 'Which model pays best on this Mac now, and what yours pays.',
+      },
+      {
+        text: 'Confirmed amounts come from your Darkbloom account. Estimates are marked “≈” and never count as earned. Earnings detail shows earnings over time; Days lists each day and Credits every credit.',
+      },
+      {
+        text: 'Reliability, last on Overview in Full view, shows how much of the time Darkbloom paid this Mac and what got in the way.',
+        needsWhy: true,
+      },
+      {
+        text: 'To see several Macs together (Full view), add each in All Macs › Connect a Mac with its Phone access address. A Mac without Darkbloom can just watch: choose Watch my other Macs during setup. Add another Mac sends the download link.',
+      },
+    ],
+  },
+  {
+    id: 'models',
+    title: 'Control',
+    summary:
+      'Control → Now shows what’s running and lets you change it. Pick a mode:',
+    steps: [
+      {
+        title: 'Manual',
+        text: 'You pick the models: tick as many as you like, then Confirm. BloomGauge warns when they won’t all fit in memory.',
+      },
+      {
+        title: 'Manager',
+        text: 'BloomGauge runs the model expected to pay most here and recovers by itself. It switches only when another clearly pays more for 15 minutes. Once a day at most, it may try an unproven model for an hour (Control → Now → Settings).',
+      },
+      {
+        title: 'Autopilot',
+        text: 'Darkbloom manages which of this Mac’s models are loaded. Join or leave it here.',
+      },
+      {
+        text: 'Tap a mode to see its options, then Confirm; nothing changes before that. Manager: Run is Recommended, or a model you choose that it keeps. Manual: tick models, then Run for and Then. End trial or End trip ends it early.',
+      },
+      {
+        text: 'Manager Switching Rules (Full view): Off (the default) or Custom rules. Off: the Manager runs Recommended alone.',
+      },
+      {
+        text: 'To add your own rules, open Control → Manager Switching Rules, set a model to Allowed and choose Switch at and Back below: the Load where it switches and comes back. A trip comes back to the Manager’s model. Manager history lists every move and why.',
+      },
+      {
+        text: 'After 12+ minutes on one request, the status says Working on a long request (Looks stuck if it hung), and Restart Darkbloom offers Restart now (unpaid).',
+      },
+    ],
+  },
+  {
+    id: 'demand',
+    title: 'Analysis',
+    summary:
+      'Analysis shows each model’s Load: requests per Mac serving it right now.',
+    steps: [
+      {
+        text: 'Models shows which model pays best now and at each Load. Network shows demand over the day and week. Activity (Full view) shows what reached this Mac. Load is often shown against usual for this hour (“2.1× usual”). High load isn’t always better pay: more Macs join, and the load per Mac drops.',
       },
     ],
   },
   {
     id: 'phone',
-    title: 'Check in from your phone',
-    summary: 'Private access through your own Tailscale account.',
+    title: 'More',
+    summary: 'Settings, This Mac and Help, and your phone.',
     steps: [
       {
-        text: 'Install Tailscale on the Mac and the phone, signed in to the same account.',
+        text: 'To check in from your phone, press Set up on your phone on Overview. Private link: view only, nothing to install. Tailscale: the full app with controls; install it on the Mac and phone with one account, then choose Enable phone access in More → Settings and scan the QR code.',
       },
       {
-        text: 'On the Mac, open More → Phone access and choose Enable phone access.',
-      },
-      {
-        text: 'Scan the QR code with your phone. Keep the Mac awake and online.',
+        text: 'More → Settings → Notifications chooses which alerts reach the Mac and your phone, with Demand watch and offline notices.',
       },
     ],
-    note: 'My Macs combines up to ten Macs: combined pace, each Mac’s model and how busy it is. Add each Mac using its phone access address (More → My Macs has step-by-step setup).',
+  },
+  {
+    id: 'states',
+    title: 'States you’ll see',
+    summary: 'Each Mac shows one status; hover or tap for why.',
+    steps: [
+      {
+        text: "Working on a request · Serving · Waiting for paid jobs · Loading · Switching · Stopped (by you, by BloomGauge or for an update) · Offline · Can't reach (All Macs can’t reach that Mac) · Not earning, with a short reason.",
+      },
+      {
+        text: 'For the story behind Not earning, open More → Why not earning? It names the first thing Darkbloom checks before it pays that isn’t OK, and whether it’s on your Mac or Darkbloom’s side.',
+        needsWhy: true,
+      },
+    ],
+  },
+  {
+    id: 'app-updates',
+    title: 'Updates',
+    summary:
+      'BloomGauge updates itself when you’re away or not using it, never during a model switch.',
+    steps: [
+      {
+        text: 'Check for updates and Update BloomGauge automatically are in More → Help. When an update brings something new, What’s new on Overview says what. Darkbloom updates itself separately.',
+      },
+      {
+        text: 'Reliability (Overview, Full view) shows how long its updates took.',
+        needsWhy: true,
+      },
+    ],
   },
   {
     id: 'reports',
-    title: 'Report a problem',
-    summary: 'One tap sends a short, private report.',
+    title: 'Something wrong?',
+    summary: 'Try Troubleshooting in More → Help first.',
     steps: [
       {
-        text: 'When something goes wrong, a card asks if you want to send a report. Choose Send report. Add a note if you like.',
+        text: 'Then use Report a problem. It sends the app version, Mac chip and memory size, and connection and Manager status codes, never earnings, account details, model names or logs. Add a note if you like, or Ask in Slack.',
       },
       {
-        text: 'To stop being asked, tick Send these automatically from now on. You can turn it off in More → Help & feedback.',
+        text: 'Export my data (More → Help) saves daily earnings by model as a CSV.',
       },
       {
-        text: 'Reports contain the app version, Mac chip and memory size, and status codes. Never earnings, account details, model names or logs.',
+        text: 'To send reports without being asked, turn on Send problem reports automatically in More → Settings → Privacy.',
       },
     ],
   },
 ];
 
+/** The "Something else" fix that points to the "Why not earning?" screen: only in builds with
+ * it (guideFor). */
+export const whyNotEarningFix =
+  'Open More → Why not earning? It names the first thing Darkbloom checks that isn’t OK.';
+
 export const guideProblems: GuideProblem[] = [
+  {
+    id: 'setup',
+    symptom: 'Darkbloom needs setup, or Provider offline on a new Mac',
+    cause:
+      'Darkbloom isn’t installed, signed in or started on this Mac yet, so there is nothing to earn with.',
+    fixes: [
+      'Open Overview and press Agree and set up. BloomGauge installs Darkbloom, signs it in, downloads a model that fits this Mac and starts it. Each step ticks by itself.',
+      'If BloomGauge can’t set it up (for example a developer build of Darkbloom), install Darkbloom from darkbloom.dev, then reopen BloomGauge.',
+      'Darkbloom then approves the Mac before it sends paid work: usually a few minutes, sometimes a few hours. The card goes away once the Mac is serving.',
+    ],
+  },
   {
     id: 'login',
     symptom: 'No Darkbloom login found, or Login expired',
     cause:
       'BloomGauge reads earnings with the login Darkbloom saves on this Mac, and it is missing or expired.',
     fixes: [
-      'Sign in to Darkbloom on this Mac (the Darkbloom app, or darkbloom login in Terminal).',
-      'Wait about a minute; BloomGauge retries on its own.',
+      'On the Mac, press Sign in to Darkbloom in the Earnings notice on Overview. Your browser opens: sign in, check that it shows the code BloomGauge shows, and approve this Mac. No Terminal needed.',
+      'BloomGauge then restarts Darkbloom so it uses the new login (or starts it, unless you stopped it), and notices the sign-in by itself, usually within seconds and always within a minute.',
+      'On the phone, the notice says to do this on the Mac.',
+    ],
+  },
+  {
+    id: 'sleep',
+    symptom: 'Earning stopped after unplugging, closing the lid or a restart',
+    cause:
+      'A sleeping Mac can’t earn. On battery, the Mac runs only until the battery is nearly empty, then sleeps. Closing the lid puts it to sleep, even when plugged in, unless an external display is connected. After a restart, it waits for your login when FileVault is on or automatic login is off.',
+    fixes: [
+      'Keep the Mac plugged in while it serves, with the lid open or an external display connected.',
+      'After a restart, such as a macOS update, log in so Darkbloom can start again.',
+      'Power alerts (More → Settings → Notifications) tell you when this Mac has earned on battery for 2 minutes, and at 30% and 15%.',
     ],
   },
   {
     id: 'roster',
     symptom:
-      'Getting ready: waiting for a fresh match between this Mac and the provider roster',
+      'Getting ready: waiting for a fresh match between this Mac and Darkbloom’s provider list',
     cause:
       'Before switching models, BloomGauge confirms this Mac appears in Darkbloom’s public provider list. Right after a restart, or while Darkbloom reconnects, the Mac can be missing for a few minutes.',
     fixes: [
-      'Make sure Darkbloom is running and online: run darkbloom status in Terminal.',
+      'Make sure Darkbloom is running and online: Overview shows Serving or Waiting for paid jobs, not Stopped.',
       'Wait a few minutes, then choose Try turning on again.',
-      'If it keeps timing out, choose Off, restart the current model, wait until it shows Warm and ready, then choose Manager on again.',
+      'If it keeps timing out, choose Manual, restart the current model, wait until it shows Serving, then choose Manager again.',
     ],
   },
   {
     id: 'battery',
     symptom: 'Model switching waits while the Mac is on battery power',
     cause:
-      'On battery, BloomGauge holds off optional moves (excursions and automatic tests), because loading a model is heavy work. Returning to the home model, restores and switching a running model still happen.',
+      'On battery, BloomGauge holds off optional moves (trips, trials and automatic tests), because loading a model is heavy work. Restores, your own picks and switching a running model still happen.',
     fixes: ['Plug in the Mac. Waiting moves continue on their own.'],
   },
   {
@@ -219,8 +249,8 @@ export const guideProblems: GuideProblem[] = [
     cause:
       'macOS keeps the last model’s files in its file cache, and Darkbloom counts that memory as in use.',
     fixes: [
-      'Give BloomGauge permission to clear the file cache: in Manual, pick the large model; when Cache cleanup before loading appears, choose Enable cache cleanup and approve with your Mac password. It allows only the purge command, with no options.',
-      'With permission, BloomGauge clears the cache before every switch, and the optimizer counts that memory when it checks whether a larger model fits.',
+      'Give BloomGauge permission to clear the file cache: open Model & service details on Control → Now, choose Enable cache cleanup and approve with your Mac password. It allows only the purge command, with no options.',
+      'With permission, BloomGauge clears the cache before every switch, and the Manager counts that memory when it checks whether a larger model fits.',
       'Close memory-heavy apps if it still says more memory is needed.',
     ],
   },
@@ -247,11 +277,20 @@ export const guideProblems: GuideProblem[] = [
     id: 'phone',
     symptom: 'The phone page won’t load',
     cause:
-      'The phone reaches your Mac only through Tailscale, and only while the Mac is awake.',
+      'The phone reaches your Mac through its private link or Tailscale, and only while the Mac is awake.',
     fixes: [
-      'Check Tailscale is connected on both devices with the same account.',
-      'Open More → Phone access on the Mac and confirm it is enabled.',
+      'With Tailscale, check it is connected on both devices with the same account.',
+      'Open More → Settings on the Mac and confirm the private link or phone access is on.',
       'Keep the Mac awake and online.',
+    ],
+  },
+  {
+    id: 'automatic',
+    symptom: 'Is it fully automatic?',
+    cause:
+      'The Manager keeps your model loaded and restarts Darkbloom if it stalls.',
+    fixes: [
+      'Yes. It runs the recommended model and now and then tries a new one for an hour; Custom rules in Control → Manager Switching Rules add switches on load.',
     ],
   },
   {
@@ -259,7 +298,32 @@ export const guideProblems: GuideProblem[] = [
     symptom: 'Something else',
     cause: 'Anything not listed here.',
     fixes: [
-      'Send a report from More → Help & feedback, or email support@bloomgauge.io.',
+      whyNotEarningFix,
+      'Send a report from More → Help, or email support@bloomgauge.io.',
     ],
   },
 ];
+
+/** The Guide for this build. `why`: it has the "Why not earning?" screen and the Reliability
+ * card (Guardian, private for now). Without them, the sections and steps about them and the fix
+ * that points to the screen are left out, so a public-tree build never names a screen it
+ * doesn't have. The website, which describes the released app, uses the whole Guide
+ * (guideSections, guideProblems). */
+export function guideFor(why: boolean): {
+  sections: GuideSection[];
+  problems: GuideProblem[];
+} {
+  if (why) return { sections: guideSections, problems: guideProblems };
+  return {
+    sections: guideSections
+      .filter((section) => !section.needsWhy)
+      .map((section) => ({
+        ...section,
+        steps: section.steps.filter((step) => !step.needsWhy),
+      })),
+    problems: guideProblems.map((problem) => ({
+      ...problem,
+      fixes: problem.fixes.filter((fix) => fix !== whyNotEarningFix),
+    })),
+  };
+}

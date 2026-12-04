@@ -1,0 +1,433 @@
+/* Redesign pass 2 (lane A): Analysis › Models, Network and Activity, and More › Diagnostics,
+   Processes and Sources. Semantic tokens only (app/instrument.css). This file loads before
+   globals.css, so a rule that must beat an older one there repeats its class. */
+
+/* One stack per screen: 12 px between cards on a phone, 16 px on a Mac (spec §3 Card). */
+.analysis-stack {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+@media (min-width: 681px) {
+  .analysis-stack {
+    gap: var(--space-4);
+  }
+}
+:is(.analysis-stack.analysis-stack.analysis-stack) > * {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+.analysis-stack > .footnote {
+  margin: 0;
+  padding: 0 var(--space-1);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* A fold's content never widens its card: a wide table scrolls or wraps inside it. */
+.analysis-stack .std-rows {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* A card's one answer line, under its title (spec §2.1). */
+.card-answer {
+  margin: 0 0 var(--space-3);
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--text-1);
+}
+.card-answer strong {
+  font-weight: 600;
+}
+/* A card's note: two short sentences at most (spec §2.5). */
+.card-note {
+  margin: var(--space-3) 0 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-2);
+}
+
+/* Stats sharing one card in a row, divided by hairlines; 2×2 on a phone (spec §3 Stat). */
+.stat-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 0;
+}
+.stat-row > div {
+  display: grid;
+  align-content: start;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: 0 var(--space-4);
+  border-left: 1px solid var(--line);
+}
+.stat-row > div:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+.stat-row dt {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+.stat-row dd {
+  margin: 0;
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-1);
+  overflow-wrap: anywhere;
+}
+.stat-row dd + dd {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+  color: var(--text-2);
+}
+@media (max-width: 680px) {
+  .stat-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .stat-row > div:nth-child(odd) {
+    padding-left: 0;
+    border-left: 0;
+  }
+  .stat-row > div:nth-child(even) {
+    padding-right: 0;
+  }
+  .stat-row > div:nth-child(n + 3) {
+    margin-top: var(--space-3);
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--line);
+  }
+}
+
+/* Folds (lazy-fold.tsx). A card of folds draws no title; a fold's content sits in it as plain
+   content: a panel inside loses its own box, and reads at body size, not the row's small text. */
+.fold-card.panel {
+  padding-top: var(--space-1);
+  padding-bottom: var(--space-1);
+}
+.lazy-fold > .std-row-more {
+  padding-bottom: var(--space-4);
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--text-1);
+}
+.lazy-fold > .std-row-more > * + * {
+  margin-top: var(--space-4);
+}
+:is(.lazy-fold.lazy-fold) > .std-row-more > .panel,
+:is(.lazy-fold.lazy-fold) > .std-row-more > .screen-section > .panel {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+.lazy-fold > .std-row-more .footnote {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-2);
+}
+
+/* Busiest hours of the week: how busy, not how well it pays, so a blue scale on a neutral
+   ground, never green (spec §2.7; green means pays well or serving only). */
+.weekly-traffic .heat-0 {
+  background: color-mix(in srgb, var(--info) 10%, var(--surface-2));
+}
+.weekly-traffic .heat-1 {
+  background: color-mix(in srgb, var(--info) 24%, var(--surface-2));
+}
+.weekly-traffic .heat-2 {
+  background: color-mix(in srgb, var(--info) 40%, var(--surface-2));
+}
+.weekly-traffic .heat-3 {
+  background: color-mix(in srgb, var(--info) 58%, var(--surface-2));
+  color: var(--text-1);
+}
+.weekly-traffic .heat-4 {
+  background: color-mix(in srgb, var(--info) 76%, var(--surface-2));
+  color: var(--surface-0);
+}
+.weekly-traffic .heat-5 {
+  background: var(--info);
+  color: var(--surface-0);
+}
+.weekly-traffic .heat-missing,
+.weekly-traffic .weekly-missing-key {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--surface-2) 0px,
+    var(--surface-2) 4px,
+    var(--line) 4px,
+    var(--line) 5px
+  );
+}
+.weekly-traffic .weekly-cell {
+  color: var(--text-1);
+}
+.weekly-traffic .weekly-cell[aria-current='time'] {
+  border: 2px solid var(--text-1);
+  box-shadow: inset 0 0 0 1px var(--surface-1);
+}
+.weekly-traffic .weekly-lead small,
+.weekly-traffic .weekly-selection > div > span {
+  color: var(--text-2);
+}
+
+/* Demand over time: picking models and the table are the kit's folds (model-demand.tsx). */
+.demand-pick-fold > .std-row-more > .demand-legend {
+  margin: 0;
+}
+.demand-table-fold > .std-row-more {
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--text-1);
+}
+.demand-table-fold .demand-table-toolbar.demand-table-toolbar {
+  border-top: 0;
+  padding-top: 0;
+}
+
+/* The segmented control in a card (lazy-fold.tsx Segmented): as wide as its words. */
+.analysis-segmented.app-result-toggle {
+  display: inline-flex;
+  gap: 0;
+  max-width: 100%;
+  margin: 0 0 var(--space-3);
+}
+.analysis-segmented.app-result-toggle button {
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 0 var(--space-3);
+  border: 0;
+}
+.weekly-traffic .weekly-parts button {
+  background: var(--surface-1);
+  border: 1px solid var(--line);
+  color: var(--text-2);
+}
+.weekly-traffic .weekly-selection {
+  border-top: 1px solid var(--line);
+}
+.weekly-traffic .weekly-selection > div > strong {
+  color: var(--text-1);
+}
+.weekly-traffic .weekly-selection p {
+  margin-bottom: 0;
+  color: var(--text-2);
+}
+.weekly-dates ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.weekly-dates li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--line);
+}
+.weekly-dates li strong {
+  font-weight: 500;
+  color: var(--text-1);
+}
+.weekly-method-fold > .std-row-more > p {
+  margin: 0;
+}
+
+/* More › Diagnostics (optimizer-tab.tsx): the Manager's history as a list in its card. */
+.manager-history .optimizer-events {
+  margin: 0;
+}
+.manager-history .optimizer-events li:last-child {
+  border-bottom: 0;
+}
+.manager-history .optimizer-events time,
+.manager-history .optimizer-events small {
+  color: var(--text-2);
+}
+.manager-history .card-answer {
+  margin: 0;
+}
+/* A failed cleanup needs attention: the amber notice, inside its card. */
+.cache-cleanup .cleanup-failed.notice {
+  margin: 0 0 var(--space-2);
+}
+
+/* Wide tables stack on a phone (Demand over time's All models, Activity's Recent sessions):
+   one block per row, each value under its column's name, so nothing scrolls sideways
+   (spec §3 Phone). The header stays for screen readers only. */
+@media (max-width: 680px) {
+  .analysis-stack :is(.model-demand-table, .session-history-table) {
+    min-width: 0;
+  }
+  .analysis-stack
+    :is(.model-demand-table, .session-history-table)
+    [data-slot='table-header'] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .analysis-stack :is(.model-demand-table, .session-history-table),
+  .analysis-stack
+    :is(.model-demand-table, .session-history-table)
+    [data-slot='table-body'] {
+    display: block;
+  }
+  .analysis-stack
+    :is(.model-demand-table, .session-history-table)
+    [data-slot='table-row'] {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-3) var(--space-4);
+    padding: var(--space-3) 0;
+  }
+  .analysis-stack
+    :is(.model-demand-table, .session-history-table)
+    [data-slot='table-cell'] {
+    display: block;
+    min-width: 0;
+    width: auto;
+    padding: 0;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .analysis-stack
+    :is(.model-demand-table, .session-history-table)
+    [data-slot='table-cell'][data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--text-2);
+  }
+  /* All models: the compare box beside the model, the six values two by two under it. */
+  .analysis-stack .model-demand-table [data-slot='table-row'] {
+    grid-template-columns: auto repeat(2, minmax(0, 1fr));
+  }
+  .analysis-stack .model-demand-table .demand-model-cell {
+    grid-column: 2 / -1;
+    min-width: 0;
+  }
+  .analysis-stack
+    .model-demand-table
+    [data-slot='table-cell']:nth-child(n + 3):nth-child(odd) {
+    grid-column: 2;
+  }
+  .analysis-stack
+    .model-demand-table
+    [data-slot='table-cell']:nth-child(n + 3):nth-child(even) {
+    grid-column: 3;
+  }
+  .analysis-stack .model-demand-table .demand-share-track {
+    min-width: 0;
+  }
+  /* Recent sessions: the session and its models across the top. */
+  .analysis-stack .session-history-table [data-slot='table-cell']:first-child {
+    grid-column: 1 / -1;
+  }
+}
+
+/* Network › The fleet, in its fold: its blocks lose their own boxes, and its tables fit a
+   phone without sideways scroll. */
+:is(.lazy-fold.lazy-fold) .network-fleet .panel {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+@media (max-width: 680px) {
+  .network-fleet :is([data-slot='table-head'], [data-slot='table-cell']) {
+    padding-left: var(--space-1);
+    padding-right: var(--space-1);
+  }
+  .network-fleet
+    :is([data-slot='table-head'], [data-slot='table-cell']):first-child {
+    padding-left: 0;
+    white-space: normal;
+  }
+  .network-fleet
+    :is([data-slot='table-head'], [data-slot='table-cell']):last-child {
+    padding-right: 0;
+  }
+}
+
+/* Activity › Requests running together: counts are neutral stats, and its fold row reads as
+   the kit's (no underline from the older summary style). */
+.concurrency-panel .concurrency-grid strong {
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.concurrency-panel .std-fold-row > summary {
+  display: flex;
+  text-decoration: none;
+}
+.network-fleet > * + *,
+.network-fleet > .performance-panel {
+  margin-top: var(--space-6);
+}
+.network-fleet .bottom-grid {
+  gap: var(--space-6);
+}
+.network-fleet .panel-heading h2 {
+  font-size: 14px;
+}
+/* Demand over time: a trend is how demand moved, not pay, so it reads neutral (spec §2.7). */
+.model-demand-panel
+  :is(.demand-trend-up, .demand-trend-new, .demand-trend-down) {
+  color: var(--text-1);
+}
+
+/* Where the work is: the note sits right under the title, as a card's note does. */
+.models-now .panel-heading {
+  margin-bottom: var(--space-1);
+}
+.models-now .models-now-note {
+  margin: 0 0 var(--space-2);
+}
+.demand-legend-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-2);
+}
+.demand-legend-line > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.demand-pick-fold .demand-chip[aria-pressed='true'] {
+  border-color: var(--line-strong);
+  background: var(--surface-2);
+  color: var(--text-1);
+}
+/* What each model pays: the column names line up with the list under them on a Mac. */
+.model-prices .model-prices-head {
+  max-width: 760px;
+}
+/* Busiest hours: weekdays with no reading yet fold into this one line under the grid. */
+.weekly-empty-days {
+  margin: var(--space-2) 0 0;
+  font-size: 12px;
+  color: var(--text-2);
+}

@@ -25,17 +25,140 @@ class WhatsChangedTests(unittest.TestCase):
         self.history.close()
         self.tmp.cleanup()
 
-    def make(self, **kwargs):
-        return WhatsChanged(self.c, now=lambda: 1_800_000_000.0, **kwargs)
+    def make(self, version='1.36.72', **kwargs):
+        return WhatsChanged(
+            self.c, now=lambda: 1_800_000_000.0, version=lambda: version, **kwargs
+        )
+
+    def set_up_on(self, version):
+        # What setup.Setup.complete saves on a new install since 1.36.64.
+        self.history.cache(
+            'setup-v1',
+            {
+                'completed': True,
+                'existingInstall': False,
+                'completedAt': 1_799_000_000.0,
+                'completedVersion': version,
+            },
+        )
 
     def test_brand_new_install_is_not_returning_and_stays_that_way(self):
         notes = self.make()
         self.assertEqual(
-            notes.status(), {'schema': 1, 'available': True, 'returning': False, 'seen': []}
+            notes.status(),
+            {'schema': 1, 'available': True, 'returning': False, 'seen': [], 'setupVersion': None},
         )
         # Finishing setup later does not turn a new install into an upgrade.
-        self.history.cache('setup-v1', {'completed': True})
-        self.assertFalse(self.make().status()['returning'])
+        self.set_up_on('1.36.72')
+        self.assertEqual(
+            self.make().status(),
+            {
+                'schema': 1,
+                'available': True,
+                'returning': False,
+                'seen': [],
+                'setupVersion': '1.36.72',
+            },
+        )
+
+    def test_a_new_install_gets_the_card_after_its_first_update(self):
+        self.make('1.36.72')
+        self.set_up_on('1.36.72')
+        self.make('1.36.72').action({'action': 'seen', 'id': 'note-a'})
+        # Day one, and every restart on the same version: no card.
+        self.assertFalse(self.make('1.36.72').status()['returning'])
+        updated = self.make('1.36.73').status()
+        self.assertTrue(updated['returning'])
+        self.assertEqual(updated['setupVersion'], '1.36.72')
+        self.assertEqual(updated['seen'], ['note-a'])
+        # Saved, so it stays an updated Mac (and Guardian's notice reads the same answer).
+        saved = self.history.cache(KEY)
+        self.assertTrue(saved['returning'])
+        self.assertEqual(saved['firstSeenAt'], 1_800_000_000.0)
+        self.assertTrue(self.make('1.36.73').status()['returning'])
+        self.assertTrue(self.make('1.36.72').status()['returning'])
+
+    def test_beta_55_card_reaches_macs_set_up_on_beta_53_or_earlier(self):
+        # Beta 55's card (lib/whats-changed.ts lighter-dashboard-2026-10) is news to any Mac
+        # that finished setup on 1.36.72 or earlier and then updated, including one that
+        # skipped beta 53 (1.36.71 straight to 1.36.73). The page keeps beta 53's section
+        # for a Mac set up on 1.36.71 or earlier, from `setupVersion`.
+        for since in ('1.36.72', '1.36.71', '1.36.66'):
+            with self.history.lock:
+                self.history.db.execute('DELETE FROM cache WHERE key=?', (KEY,))
+            self.history.cache('setup-v1', {'completed': False})
+            self.make(since)
+            self.set_up_on(since)
+            self.assertFalse(self.make(since).status()['returning'], since)
+            status = self.make('1.36.73').status()
+            self.assertTrue(status['returning'], since)
+            self.assertEqual(status['setupVersion'], since)
+        # A fresh install on beta 55 stays day one until its own first update.
+        with self.history.lock:
+            self.history.db.execute('DELETE FROM cache WHERE key=?', (KEY,))
+        self.history.cache('setup-v1', {'completed': False})
+        self.make('1.36.73')
+        self.set_up_on('1.36.73')
+        self.assertFalse(self.make('1.36.73').status()['returning'])
+        self.assertTrue(self.make('1.36.74').status()['returning'])
+
+    def test_a_mac_that_skipped_versions_counts_by_number(self):
+        self.make('1.36.9')
+        self.set_up_on('1.36.9')
+        self.assertFalse(self.make('1.36.9').status()['returning'])
+        # 1.36.10 is newer than 1.36.9 although it sorts first as text.
+        self.assertTrue(self.make('1.36.10').status()['returning'])
+        with self.history.lock:
+            self.history.db.execute('DELETE FROM cache WHERE key=?', (KEY,))
+        self.history.cache('setup-v1', {'completed': False})
+        self.make('1.36.70')
+        self.set_up_on('1.36.70')
+        self.assertTrue(self.make('1.37.0').status()['returning'])
+
+    def test_no_update_means_no_card(self):
+        self.make('1.36.72')
+        self.set_up_on('1.36.72')
+        # An older build, a source run and an unreadable version are not updates.
+        for version in ('1.36.71', 'development', 'unknown', None, '1.36', '1.36.72-beta'):
+            self.assertFalse(self.make(version).status()['returning'], version)
+        self.assertFalse(self.history.cache(KEY)['returning'])
+
+    def test_an_update_before_setup_is_finished_is_still_day_one(self):
+        # Installed, left at the setup screen, updated silently: setup is the first look.
+        self.make('1.36.70')
+        self.assertFalse(self.make('1.36.72').status()['returning'])
+        self.set_up_on('1.36.72')
+        self.assertFalse(self.make('1.36.72').status()['returning'])
+        self.assertTrue(self.make('1.36.73').status()['returning'])
+
+    def test_setup_finished_before_versions_were_saved_counts_as_updated(self):
+        # Setup on 1.36.59-1.36.63 (Sep 27-30) saved no completedVersion.
+        self.make('1.36.60')
+        self.history.cache(
+            'setup-v1', {'completed': True, 'existingInstall': False, 'completedAt': 1.0}
+        )
+        self.assertFalse(self.make('development').status()['returning'])
+        self.assertFalse(self.make('1.36.63').status()['returning'])
+        status = self.make('1.36.72').status()
+        self.assertTrue(status['returning'])
+        self.assertIsNone(status['setupVersion'])
+
+    def test_old_installs_are_unchanged(self):
+        self.history.cache('setup-v1', {'completed': True, 'existingInstall': True})
+        self.make('1.36.60').action({'action': 'seen', 'id': 'optimizer-manager-2026-09'})
+        before = self.history.cache(KEY)
+        for version in ('1.36.60', '1.36.72', 'development'):
+            self.assertEqual(
+                self.make(version).status(),
+                {
+                    'schema': 1,
+                    'available': True,
+                    'returning': True,
+                    'seen': ['optimizer-manager-2026-09'],
+                    'setupVersion': None,
+                },
+            )
+        self.assertEqual(self.history.cache(KEY), before)
 
     def test_finished_setup_or_earlier_optimizer_use_means_an_earlier_version(self):
         self.history.cache('setup-v1', {'completed': True})
@@ -73,11 +196,13 @@ class WhatsChangedTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             notes.action({'action': 'seen', 'id': 'a'}, preview=True)
         self.assertFalse(notes.status(preview=True)['available'])
+        self.assertIsNone(notes.status(preview=True)['setupVersion'])
         self.assertFalse(self.make(enabled=False).status()['available'])
 
     def test_bad_saved_state_is_kept_and_reported_unavailable(self):
         self.history.cache(KEY, {'schema': 99})
-        notes = self.make()
+        self.set_up_on('1.36.70')
+        notes = self.make('1.36.72')
         self.assertFalse(notes.status()['available'])
         with self.assertRaises(RuntimeError):
             notes.action({'action': 'seen', 'id': 'a'})

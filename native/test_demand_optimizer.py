@@ -1,88 +1,83 @@
-"""Decision economics, evidence scope and durable attempt accounting."""
+"""What BloomGauge shows about each model (view), paid-rate estimates, the saved policy and the
+run ledger. The Manager's decisions are tested in test_manager*.py."""
 
 import unittest
-from datetime import datetime
+import network_supply_demand
 from history import History
 from optimizer_store import OptimizerStore
-from demand_optimizer import DemandOptimizer, POLICY, policy, decide, estimate, switch_seconds
-
-NOW = datetime(2026, 9, 14, 12, 0).timestamp()
-
-
-def minutes(rate, start, count=360):
-    return [{'at': start + i * 60, 'seconds': 60, 'usd': rate / 60} for i in range(count)]
-
-
-def summary(rate):
-    return {
-        'rate': rate,
-        'lower': max(0, rate * 0.85),
-        'upper': max(0, rate * 1.15),
-        'hours': 30,
-        'days': 4,
-        'blocks': 30,
-        'scope': 'weekday_time',
-        'forecastUsable': True,
-    }
+from demand_optimizer import (
+    DemandOptimizer,
+    POLICY,
+    RETIRED,
+    policy,
+    repaired_policy,
+    view,
+    estimate,
+    switch_seconds,
+)
+from demand_optimizer import FIRST_JOB_DEFAULT_SECONDS, FIRST_JOB_SECONDS
+from test_fixtures_demand import NOW, minutes, summary, candidate, decision
 
 
-def candidate(model):
-    return {
-        'id': model,
-        'selected': True,
-        'available': True,
-        'evidence': {'eligible': True},
-        'loadBudget': {'afterUnloadGB': 40, 'requiredGB': 30},
-        'signal': {
-            'status': 'spike',
-            'load': 10,
-            'pressure': 2,
-            'coverage': 1,
-            'observedAt': NOW - 30,
-            'loadRatio': 3,
-            'pressureRatio': 3,
-        },
-    }
+def row(d, model):
+    return next(r for r in d['opportunities'] if r['model'] == model)
 
 
-def decision(old=0.15, new=0.5, changes=None, events=None, runs=None):
-    rows = [candidate('a'), {**candidate('b'), **(changes or {})}]
-    return decide(
-        rows, 'a', {'a': summary(old), 'b': summary(new)}, events or [], runs or [], policy(), NOW
-    )
+class DemandViewTests(unittest.TestCase):
+    def test_view_picks_nothing(self):
+        d = decision(0.15, 0.5)
+        self.assertIsNone(d['target'])
+        self.assertIsNone(d['kind'])
+        self.assertEqual(d['currentModel'], 'a')
+        self.assertEqual(d['policy'], policy())
 
-
-class DemandPolicyTests(unittest.TestCase):
     def test_gain_charges_only_the_next_load(self):
-        d = decision()
-        self.assertEqual(d['target'], 'b')
-        r = next(r for r in d['opportunities'] if r['model'] == 'b')
+        r = row(decision(), 'b')
         self.assertEqual(r['outboundSeconds'], 120)
         self.assertEqual(r['returnSeconds'], 120)
-        cost = 0.5 * 0.85 * 120 / 3600
+        # G4: the load (120 s) and then the wait for the first job. R6 (Oct 2): the wait in the
+        # model's demand band (first_request); without one, the quiet default (8 min, was the
+        # pooled ~683 s).
+        self.assertEqual(FIRST_JOB_DEFAULT_SECONDS, 480)
+        self.assertLess(FIRST_JOB_DEFAULT_SECONDS, FIRST_JOB_SECONDS)
+        cost = 0.5 * 0.85 * (120 + FIRST_JOB_DEFAULT_SECONDS) / 3600
         self.assertAlmostEqual(r['switchCostUsd'], cost)
         self.assertAlmostEqual(r['netGainUsd'], 0.5 * 0.85 - 0.15 * 1.15 - cost)
         self.assertGreater(r['paybackMinutes'], 0)
+        self.assertIsNone(row(decision(), 'a')['netGainUsd'])  # the current model
 
-    def test_popular_poorly_paid_model_never_wins(self):
-        signal = {**candidate('b')['signal'], 'load': 1e6, 'pressure': 1e6}
-        self.assertIsNone(decision(0.2, 0.1, {'signal': signal})['target'])
+    def test_the_first_job_wait_is_the_targets_own(self):
+        """R6 (Oct 2): each model is charged the wait it is given (first_request.waits)."""
+        rows = [candidate('a'), candidate('b')]
+        estimates = {'a': summary(0.15), 'b': summary(0.5)}
+        for wait in (330, 480, 1200):
+            with self.subTest(wait=wait):
+                d = view(rows, 'a', estimates, [], [], policy(), NOW, first_job={'b': wait})
+                self.assertAlmostEqual(row(d, 'b')['switchCostUsd'], 0.5 * 0.85 * (120 + wait) / 3600)
+        for waits in (None, {}, {'b': None}, {'b': -5}, {'b': float('nan')}):
+            with self.subTest(waits=waits):
+                d = view(rows, 'a', estimates, [], [], policy(), NOW, first_job=waits)
+                self.assertAlmostEqual(
+                    row(d, 'b')['switchCostUsd'],
+                    0.5 * 0.85 * (120 + FIRST_JOB_DEFAULT_SECONDS) / 3600,
+                )
 
-    def test_realistic_load_time_allows_a_modest_improvement(self):
-        self.assertEqual(decision(0.15, 0.25)['target'], 'b')
-
-    def test_missing_evidence_memory_negative_and_unselected_models_do_not_win(self):
-        for change in (
-            {'loadBudget': None},
-            {'available': False},
-            {'selected': False},
-            {'loadBudget': {'afterUnloadGB': 30.5, 'requiredGB': 30}},
-        ):
+    def test_why_a_model_is_held(self):
+        cases = (
+            ({'selected': False}, 'Not selected'),
+            ({'available': False}, 'not locally available'),
+            ({'loadBudget': None}, 'Memory admission is not known'),
+            ({'loadBudget': {'afterUnloadGB': 30.5, 'requiredGB': 30}}, 'more memory'),
+        )
+        for change, words in cases:
             with self.subTest(change=change):
-                self.assertIsNone(decision(changes=change)['target'])
-        self.assertIsNone(decision(0.15, -0.1)['target'])
+                r = row(decision(changes=change), 'b')
+                self.assertFalse(r['eligible'])
+                self.assertIn(words, r['reason'])
+        self.assertTrue(row(decision(), 'b')['eligible'])
+        self.assertEqual(row(decision(), 'a')['reason'], 'Currently serving.')
 
-    def test_fresh_sustained_nonzero_warm_demand_required(self):
+    def test_fresh_sustained_nonzero_warm_demand_is_shown(self):
         for change in (
             {'status': 'watching'},
             {'status': 'stale'},
@@ -93,29 +88,33 @@ class DemandPolicyTests(unittest.TestCase):
             {'pressure': None},
         ):
             with self.subTest(change=change):
-                self.assertIsNone(
-                    decision(changes={'signal': {**candidate('b')['signal'], **change}})['target']
-                )
+                r = row(decision(changes={'signal': {**candidate('b')['signal'], **change}}), 'b')
+                self.assertFalse(r['eligible'])
 
-    def test_confirmed_zero_paid_pace_can_be_replaced(self):
-        self.assertEqual(decision(0, 0.3)['target'], 'b')
-
-    def test_attempt_and_downtime_budgets(self):
-        self.assertIsNone(
-            decision(
-                runs=[{'at': NOW - i, 'downtime': 10} for i in range(POLICY['maxSwitchesPerDay'])]
-            )['target']
-        )
-        self.assertIsNone(decision(runs=[{'at': NOW - 100, 'downtime': 1700}])['target'])
-        self.assertEqual(decision(runs=[{'at': NOW - 86401, 'downtime': 3600}])['target'], 'b')
-        self.assertIsNone(decision(runs=[{'at': NOW - 100, 'reservedSeconds': 1700}])['target'])
-
-    def test_failure_cooldown_is_cleared_by_later_success(self):
+    def test_failure_retry_guard_is_cleared_by_later_success(self):
         bad = {'at': NOW - 120, 'model': 'b', 'kind': 'recovered', 'downtime': 200}
-        self.assertIsNone(decision(events=[bad])['target'])
+        r = row(decision(events=[bad]), 'b')
+        self.assertIn('15 minutes', r['reason'])
+        self.assertEqual(r['failureCooldownUntil'], NOW - 120 + 900)
         good = {'at': NOW - 60, 'model': 'b', 'kind': 'switched', 'downtime': 90}
-        self.assertEqual(decision(events=[bad, good])['target'], 'b')
-        self.assertEqual(decision(events=[{**bad, 'at': NOW - 21601}])['target'], 'b')
+        self.assertTrue(row(decision(events=[bad, good]), 'b')['eligible'])
+        self.assertTrue(row(decision(events=[{**bad, 'at': NOW - 21601}]), 'b')['eligible'])
+
+    def test_limits_count_the_last_24_hours(self):
+        d = decision(runs=[{'at': NOW - 100, 'downtime': 600}, {'at': NOW - 86401, 'downtime': 60}])
+        self.assertEqual(d['limits']['switchesUsed'], 1)
+        self.assertEqual(d['limits']['downtimeMinutesUsed'], 10)
+        self.assertEqual(d['limits']['switchLimit'], POLICY['maxSwitchesPerDay'])
+        self.assertEqual(row(d, 'a')['daysSinceMeasured'], None)
+
+    def test_live_paid_pace_guards_the_current_rate(self):
+        rows = [candidate('a'), candidate('b')]
+        estimates = {'a': summary(0.15), 'b': summary(0.5)}
+        d = view(rows, 'a', estimates, [], [], policy(), NOW,
+                 live_paid={'fresh': True, 'rate': 0.9, 'asOf': NOW - 5})  # fmt: skip
+        self.assertEqual(d['baseline']['upper'], 0.9)
+        self.assertEqual(d['baseline']['liveGuardRate'], 0.9)
+        self.assertLess(row(d, 'b')['netGainUsd'], 0)
 
     def test_measured_cost_never_uses_future_events(self):
         events = [
@@ -135,19 +134,38 @@ class DemandPolicyTests(unittest.TestCase):
         )
         self.assertEqual(switch_seconds(events[:1], 'b', NOW), (50, 'limited_history'))
 
+
+class DemandPolicyTests(unittest.TestCase):
     def test_control_bounds(self):
         self.assertEqual(policy(), POLICY)
         for rules in (
             {'minRunMinutes': 1},
             {'maxSwitchesPerDay': True},
             {'memoryHeadroomGB': 0},
-            {'minimumNetUsd': float('nan')},
+            {'maxDowntimeMinutes': float('nan')},
             {'ignoreIdle': True},
+            {'managerStrategy': 0},
             [],
         ):
             with self.subTest(rules=rules), self.assertRaises(ValueError):
                 policy(rules)
         self.assertEqual(policy({'minRunMinutes': 30})['minRunMinutes'], 30)
+
+    def test_retired_keys_are_dropped_not_refused(self):
+        """Beta 58: an older page's request or saved policy with demand-following keys loads."""
+        old = {k: 1 for k in RETIRED}
+        self.assertEqual(policy({**old, 'minRunMinutes': 45}), {**POLICY, 'minRunMinutes': 45})
+        self.assertEqual(repaired_policy({**old, 'minRunMinutes': 45}, 3), (policy({'minRunMinutes': 45}), []))
+
+    def test_the_removed_strategy_loads_as_the_manager(self):
+        saved = {**POLICY, 'managerStrategy': 0, 'trialMinutes': 20, 'confirmationMinutes': 10}
+        rules, repaired = repaired_policy(saved, 3)
+        self.assertEqual(rules['managerStrategy'], 1)
+        self.assertEqual(rules['confirmationMinutes'], 10)  # the user's own values stay
+        self.assertEqual(repaired, [])
+        # A revision-5 save never has it; if one does, it is an ordinary repair.
+        self.assertEqual(repaired_policy(saved, 4)[1], [])  # a beta 57 save (revision 4) may
+        self.assertEqual(repaired_policy(saved, 5), ({**rules}, ['managerStrategy']))
 
 
 class DemandEstimateTests(unittest.TestCase):
@@ -163,25 +181,8 @@ class DemandEstimateTests(unittest.TestCase):
         self.assertGreaterEqual(r['upper'], 0.8 * 1.15 - 0.000001)
         self.assertAlmostEqual(r['recentGuardRate'], 0.8)
         rows = [candidate('a'), candidate('b')]
-        self.assertIsNone(
-            decide(rows, 'a', {'a': r, 'b': summary(0.5)}, [], [], policy(), NOW)['target']
-        )
-
-    def test_old_candidate_data_is_not_treated_as_current_evidence(self):
-        rows = [candidate('a'), candidate('b')]
-        result = decide(
-            rows,
-            'a',
-            {'a': summary(0.1), 'b': {**summary(1), 'asOf': NOW - 8 * 86400}},
-            [],
-            [],
-            policy(),
-            NOW,
-        )
-        self.assertIsNone(result['target'])
-        self.assertIn(
-            'seven days', next(r for r in result['opportunities'] if r['model'] == 'b')['reason']
-        )
+        b = row(view(rows, 'a', {'a': r, 'b': summary(0.5)}, [], [], policy(), NOW), 'b')
+        self.assertLess(b['netGainUsd'], 0)  # the burst protects the current model
 
     def test_pressure_never_multiplies_or_extrapolates_earnings(self):
         e = {'hours': 6, 'jobs': 20, 'minutes': minutes(0.1, NOW - 86400)}
@@ -245,22 +246,70 @@ class DemandStorageTests(unittest.TestCase):
     def tearDown(self):
         self.h.close()
 
+    def home(self, at=NOW):
+        return {**decision(), 'at': at, 'target': 'b', 'kind': 'home', 'reason': 'Home.'}
+
     def test_durable_scoped_attempt_and_single_completion(self):
-        d = decision()
-        run = self.auto.begin('account', 'device', d, NOW)
+        run = self.auto.begin_manager('account', 'device', self.home(), NOW)
         self.assertEqual(len(self.auto.runs('account', 'device', NOW)), 1)
         self.assertEqual(self.auto.runs('other', 'device', NOW), [])
         self.assertEqual(self.auto.runs('account', 'other', NOW), [])
         self.auto.finish(run, 'other', 'device', NOW + 70, 'switched', 70)
         self.assertEqual(self.auto.runs('account', 'device', NOW + 100)[0]['result'], 'starting')
-        self.auto.finish(run, 'account', 'device', NOW + 80, 'switched', 80)
+        self.auto.finish(run, 'account', 'device', NOW + 80, 'switched', 80, 'session-1')
         self.auto.finish(run, 'account', 'device', NOW + 90, 'failed', 90)
         r = DemandOptimizer(self.h, self.store).runs('account', 'device', NOW + 100)[0]
         self.assertEqual(r['result'], 'switched')
         self.assertEqual(r['downtime'], 80)
-        self.assertEqual(r['decision']['candidate']['model'], 'b')
+        self.assertEqual(r['decision']['kind'], 'home')
+        self.assertEqual(r['decision']['providerSession'], 'session-1')
         with self.assertRaises(ValueError):
-            self.auto.begin('account', 'device', d, NOW + 31)
+            self.auto.begin_manager('account', 'device', self.home(), NOW + 31)
+
+    def test_each_model_carries_darkbloom_s_last_day_and_nothing_else_changes(self):
+        rows = [candidate('a'), candidate('gemma-4-26b-qat-4bit')]
+        before = self.auto.evaluate('account', 'device', rows, 'a', {}, policy(), NOW)
+        self.assertEqual([r['darkbloom'] for r in before['opportunities']], [None, None])
+        self.h.cache(
+            network_supply_demand.LATEST,
+            {
+                'models': [{'model': 'gemma-4-26b', 'status': 'needs_machines'}],
+                'fetchedAt': NOW - 600,
+            },
+        )
+        after = self.auto.evaluate('account', 'device', rows, 'a', {}, policy(), NOW)
+        self.assertEqual(row(after, 'gemma-4-26b-qat-4bit')['darkbloom']['label'], 'needs_machines')
+        self.assertIsNone(row(after, 'a')['darkbloom'])
+        for r in after['opportunities']:
+            r['darkbloom'] = None
+        self.assertEqual(after, before)
+
+    def test_the_evidence_the_estimates_and_the_manager_read_is_on_the_pay_since_the_epoch(self):
+        import demand_curves
+
+        self.addCleanup(demand_curves.set_pay_epoch_source, None)
+        self.store.identity('device', 'provider')
+        start = NOW - 2 * 86400
+        with self.h.lock:
+            self.h.db.execute('INSERT INTO opt_coverage VALUES(?,?,?)', ('account', start, NOW))
+            self.h.db.executemany(
+                'INSERT INTO opt_ready_minutes VALUES(?,?,?,?,?,?,?,?)',
+                [('account', 'device', start + i * 60, 'a', 60, 1, 10, 1) for i in range(360)],
+            )
+            self.h.db.execute(
+                'INSERT INTO opt_credits VALUES(?,?,?,?,?,?,?)',
+                ('account', 1, 'provider', start + 1, 'a', 100000, 10),
+            )
+            self.h.db.commit()
+
+        def paid():
+            e, _ = self.auto.evidence('account', 'device', ['a'], NOW)
+            return sum(m['usd'] for m in e['a']['minutes'])
+
+        self.assertAlmostEqual(paid(), 0.1)
+        demand_curves.set_pay_epoch_source(lambda: {'at': NOW - 86400, 'models': {'a': 0.5}, 'default': None})
+        self.auto.cached = None  # the 60-second cache holds the read above
+        self.assertAlmostEqual(paid(), 0.05)
 
     def test_actual_qualified_evidence_ignores_other_devices_and_cold_minutes(self):
         self.store.identity('device', 'provider')
@@ -293,18 +342,6 @@ class DemandStorageTests(unittest.TestCase):
         self.assertNotIn('b', e)
         self.assertNotIn('c', e)
         self.assertEqual(self.auto.evidence('foreign-account', 'device', ['a'], NOW)[0], {})
-
-    def test_precommit_budget_cannot_be_reused_from_an_older_preview(self):
-        d = decision()
-        first = self.auto.begin('account', 'device', d, NOW)
-        with self.assertRaisesRegex(ValueError, 'budget changed'):
-            self.auto.begin('account', 'device', d, NOW)
-        self.auto.finish(first, 'account', 'device', NOW, 'switched', 30)
-        for _ in range(POLICY['maxSwitchesPerDay'] - 1):
-            row = self.auto.begin('account', 'device', d, NOW)
-            self.auto.finish(row, 'account', 'device', NOW, 'switched', 30)
-        with self.assertRaisesRegex(ValueError, 'budget changed'):
-            self.auto.begin('account', 'device', d, NOW)
 
 
 if __name__ == '__main__':

@@ -19,17 +19,22 @@ T0 = 1_800_000_000
 STEP = 300
 
 
-def window(end, requests=0, peers=(300,) * 6, model=GEMMA, trusted=True, seconds=STEP):
+def window(
+    end, requests=0, peers=(300,) * 6, model=GEMMA, trusted=True, seconds=STEP, chip=None,
+    wide=None, cell='M5 Pro|48',
+):  # fmt: skip
     return {
         'at': end,
         'start': end - seconds,
         'model': model,
-        'cell': 'M5 Pro|48',
+        'cell': cell,
         'dedicated': True,
         'requests': requests,
         'trusted': trusted,
         'peers': len(peers),
         'peer_rates': tuple(sorted(peers)),
+        'chip_rates': tuple(sorted(peers if chip is None else chip)),
+        'all_rates': tuple(sorted((peers if chip is None else chip) if wide is None else wide)),
     }
 
 
@@ -117,10 +122,15 @@ class PeerTriggerTests(unittest.TestCase):
         self.assertFalse(r['peers']['busy'])
 
     def test_peers_idle_too_is_ordinary_quiet(self):
-        for rates in ((0,) * 6, (0, 0, 0, 36, 48, 60), (30,) * 8):
+        for rates in ((0, 0, 0, 36, 48, 60), (30,) * 8):
             r = check(T0 + 1800, windows(T0, T0 + 3600, peers=rates))
             self.assertEqual(r['status'], 'quiet', rates)
             self.assertIsNone(r['step'])
+        # b53: all of them idle for 30 minutes while demand is high is a class drought: no test
+        # request or restart, the escape (test_guardian_drought).
+        r = check(T0 + 1800, windows(T0, T0 + 3600, peers=(0,) * 6))
+        self.assertEqual((r['trigger'], r['step']), ('drought', 'escape'))
+        self.assertIsNone(check(T0 + 1500, windows(T0, T0 + 3600, peers=(0,) * 6))['step'])
         # Busy earlier but nothing for anyone in the latest window: demand stopped, not this Mac.
         peers = windows(T0, T0 + 900) + [window(T0 + 1200, peers=(0,) * 6)]
         self.assertEqual(check(T0 + 1260, peers)['status'], 'quiet')
@@ -153,15 +163,89 @@ class PeerTriggerTests(unittest.TestCase):
         self.assertEqual((r['trigger'], r['step'], r['demandHeld']), ('own', 'probe', False))
         self.assertTrue(r['reason'].startswith(sr.PEER_NOTE))
 
-    def test_budgets_and_pressure_gate_still_apply(self):
+    def test_budgets_apply_but_not_the_pressure_gate(self):
+        # B22 (Sep 30): busy peers are demand for this hardware; the model's low pressure
+        # reading no longer skips their restart. The restart budget still does.
         peers = windows(T0, T0 + 3600)
         probe = [{'at': T0 + 660, 'step': 'probe'}]
         low = check(T0 + 1260, peers, attempts=probe, net=busy_network(pressure=0.2))
-        self.assertEqual(low['step'], 'escape')
-        self.assertIn('Not restarting', low['reason'])
+        self.assertEqual(low['step'], 'restart')
+        self.assertNotIn('Not restarting', low['reason'])
         self.assertTrue(low['reason'].startswith(sr.PEER_NOTE))
         spent = [{'at': T0 - 7200 - i * 4000, 'step': 'restart'} for i in range(3)]
         self.assertEqual(check(T0 + 1260, peers, attempts=spent + probe)['step'], 'escape')
+        self.assertEqual(
+            check(T0 + 1260, peers, attempts=spent + probe, net=busy_network(pressure=0.2))['step'],
+            'escape',
+        )
+
+
+# Oct 1, an M1 Ultra 128 GB (BK Strategy Lab): 2 Macs in its cell served gemma alone, one at
+# 365-755 requests an hour while this Mac got none from 04:57 to 09:27; ~3-4 M1 Ultra Macs at any
+# memory; gemma busy network-wide. Beta 45 never armed (5 same-cell Macs needed).
+ULTRA = 'M1 Ultra|128'
+ULTRA_CELL = (0, 500)  # its one same-cell peer is busy (the other is this Mac)
+ULTRA_CHIP = (0, 500, 420, 0)  # the same chip at 64 GB too: still under 5
+NETWORK_BUSY = (0, 0, 60, 90, 120, 180, 240, 300, 360, 420, 480, 600)
+
+
+def ultra(first_zero, until, **kw):
+    return windows(
+        first_zero, until, cell=ULTRA, peers=ULTRA_CELL, chip=ULTRA_CHIP, wide=NETWORK_BUSY, **kw
+    )
+
+
+class PeerLevelTests(unittest.TestCase):
+    """The peer trigger's wider levels when this cell has few Macs on the model (Oct 1)."""
+
+    def test_a_cell_with_five_macs_is_used_as_before(self):
+        peers = windows(T0, T0 + 3600, chip=(0,) * 40, wide=(0,) * 400)
+        r = check(T0 + 660, peers, usual={GEMMA: 1.0})
+        self.assertEqual((r['trigger'], r['step'], r['peers']['level']), ('peers', 'probe', 'cell'))
+        self.assertIn('6 similar Macs got a median of 300 requests an hour', r['reason'])
+        # Five idle Macs in the cell: their level, so busy Macs elsewhere don't arm it.
+        idle = windows(T0, T0 + 3600, peers=(0,) * 5, chip=(600,) * 9, wide=(600,) * 90)
+        r = check(T0 + 660, idle, usual={GEMMA: 1.0})
+        self.assertEqual((r['status'], r['peers']['level'], r['peers']['busy']), ('quiet', 'cell', False))
+
+    def test_the_same_chip_at_any_memory_without_the_guard(self):
+        chip = (0, 500, 420, 360, 300, 0)
+        peers = windows(T0, T0 + 3600, cell=ULTRA, peers=ULTRA_CELL, chip=chip, wide=(0,) * 50)
+        r = check(T0 + 660, peers)  # no paid-hours history needed at this level
+        self.assertEqual((r['trigger'], r['step']), ('peers', 'probe'))
+        self.assertEqual((r['peers']['level'], r['peers']['peers'], r['peers']['guarded']), ('chip', 6, False))
+        self.assertIn('6 M1 Ultra Macs (any memory) got a median of', r['reason'])
+        probe = [{'at': T0 + 660, 'step': 'probe'}]
+        self.assertEqual(check(T0 + 1260, peers, attempts=probe)['step'], 'restart')
+
+    def test_the_network_level_only_for_a_mac_that_usually_gets_work_on_it(self):
+        peers = ultra(T0, T0 + 3600)
+        r = check(T0 + 660, peers, usual={GEMMA: 0.8})
+        self.assertEqual((r['trigger'], r['step']), ('peers', 'probe'))
+        self.assertEqual((r['peers']['level'], r['peers']['peers'], r['peers']['usual']), ('network', 12, 0.8))
+        self.assertIn('12 Macs on this model across the network (this Mac was paid on it in 80% '
+                      'of its ready hours over 7 days)', r['reason'])
+        # Below the bar, unknown, or another model's history: not this level, and nothing arms.
+        for usual in ({GEMMA: 0.4}, None, {GPT: 1.0}, {}):
+            r = check(T0 + 1800, peers, usual=usual)
+            self.assertEqual(r['status'], 'quiet', usual)
+            self.assertEqual((r['peers']['level'], r['peers']['guarded'], r['peers']['busy']), ('cell', True, False))
+        # Exactly at the bar passes.
+        self.assertEqual(check(T0 + 660, peers, usual={GEMMA: sr.PEER_USUAL_SHARE})['step'], 'probe')
+
+    def test_m3_pro_36_where_gemma_is_starved_never_arms(self):
+        # A class where gemma gets nothing (3 same-cell Macs, 4 on the chip, all idle), gemma busy
+        # network-wide, no gemma pay on this Mac: no test request, restart or hold from peers.
+        # b53: its 3 idle same-cell Macs make it a class drought: one escape (a notice where
+        # BloomGauge may not pick the model), never a test request or restart.
+        peers = windows(T0, T0 + 3 * 3600, cell='M3 Pro|36', peers=(0,) * 3, chip=(0,) * 4, wide=NETWORK_BUSY)
+        steps = []
+        for now in range(T0 + 300, T0 + 3 * 3600, 300):
+            r = check(now, peers, minutes=trickle() + silent(minutes=200), usual={})
+            self.assertNotIn(r['step'], ('probe', 'restart'), now)
+            self.assertNotEqual(r['trigger'], 'peers')
+            steps.append(r['step'])
+        self.assertEqual([s for s in steps if s], ['escape'] * steps.count('escape'))
 
 
 class FakeStore:
@@ -256,7 +340,7 @@ class ControlTests(unittest.TestCase):
         hold = [e for e in self.store.events if e[0] == 'stall-hold']
         self.assertEqual(len(hold), 1)
         self.assertTrue(hold[0][2].startswith(sr.PEER_NOTE))
-        self.assertIn('Holding the home model', hold[0][2])
+        self.assertIn('Holding the Manager’s model', hold[0][2])
 
 
 def spread(count, start):
@@ -517,6 +601,108 @@ class ReplayTests(unittest.TestCase):
         # counted even with no work at all: the peers' median was under the 60 req/h bar.
         quiet = window(T0, peers=tuple(x * 6 for x in (3, 3, 4, 5, 5, 8, 11)), seconds=600)
         self.assertFalse(sr.peer_stall([quiet], GEMMA, T0)['busy'])
+
+
+class UltraReplayTests(unittest.TestCase):
+    """Oct 1 (BK Strategy Lab): an M1 Ultra 128 GB whose gemma work stopped for 4.5 h while its one
+    same-cell peer and gemma network-wide stayed busy. Beta 45's peer trigger needed 5 Macs in the
+    cell and never armed; the wider levels give the usual test request, then one restart."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.h = History(pathlib.Path(self.tmp.name) / 'h.sqlite3')
+        self.addCleanup(self.h.close)
+        OptimizerStore(self.h)
+        self.evidence = NetworkEvidence(self.h, lambda: {'me'}, lambda: None)
+        self.evidence.set_pricing(PRICING)
+        self.store = FakeStore(self.h)
+        self.o = SimpleNamespace(
+            store=self.store, home='/tmp', lock=threading.RLock(), detail='',
+            last_demand_decision=None, network_evidence=self.evidence,
+        )  # fmt: skip
+        self.control = StallControl(
+            self.o, keychain=lambda: None, route=lambda *a: None, local=lambda *a, **k: None
+        )
+
+    def feed(self, start, rounds, stop):
+        """5-minute /v1/stats snapshots: this Mac (work until `stop`), its busy same-cell peer,
+        two M1 Ultra 64 GB Macs, twelve M5 Pro 48 GB Macs on gemma (all dedicated)."""
+        macs = {'me': ('M1', 'Ultra', 128), 'u1': ('M1', 'Ultra', 128)}
+        macs.update({'u64-%d' % i: ('M1', 'Ultra', 64) for i in range(2)})
+        macs.update({'n%d' % i: ('M5', 'Pro', 48) for i in range(12)})
+        per = {'me': 20, 'u1': 40, 'u64-0': 35, 'u64-1': 0}
+        per.update({'n%d' % i: 5 * i for i in range(12)})
+        totals = dict.fromkeys(macs, 0)
+        for r in range(rounds):
+            at = start + r * STEP
+            for k in macs:
+                if r and not (k == 'me' and at > stop):
+                    totals[k] += per[k]
+            providers = [
+                dict(prov(k, req=totals[k], tok=totals[k] * 200, chip=chip), trust_level='hardware')
+                for k, chip in macs.items()
+            ]
+            self.evidence.observe(stats(at, providers), at)
+
+    def ready(self, account, device, start, stop, end, paid_hours):
+        with self.h.lock:
+            # The week before: gemma ready all day, paid in `paid_hours` of every 10 hours.
+            for i in range(1, 7 * 24):
+                at = start - 86400 - i * 3600
+                jobs = 5 if i % 10 < paid_hours else 0
+                self.h.db.execute(
+                    'INSERT INTO opt_ready_minutes VALUES(?,?,?,?,?,?,?,?)',
+                    (account, device, at, GEMMA, 3600, jobs, 0, 0),
+                )
+            for at in range(start, end, 60):
+                self.h.db.execute(
+                    'INSERT INTO opt_ready_minutes VALUES(?,?,?,?,?,?,?,?)',
+                    (account, device, at, GEMMA, 60, 4 if at < stop else 0, 0, 0),
+                )
+            self.h.db.commit()
+
+    def run_until(self, start, stop, end, paid_hours):
+        self.feed(start, (end - start) // STEP + 1, stop)
+        self.ready('acct', 'mac', start, stop, end, paid_hours)
+        raw = {'started_at': start - 3600, 'advertised_models': [GEMMA]}
+        steps = []
+        for now in range(stop + 60, end, 60):
+            r = self.control.evaluate('acct', 'mac', raw, now)
+            if r['step']:
+                steps.append((now - stop, r['step'], r))
+                self.store.event('acct', 'mac', now, 'stall-' + r['step'], GEMMA, r['reason'])
+        return steps
+
+    def test_m1_ultra_128_gets_a_test_request_then_one_restart(self):
+        start = HOUR + 600
+        stop = start + 1800
+        steps = self.run_until(start, stop, stop + 4 * 3600, paid_hours=8)
+        self.assertEqual([s[1] for s in steps][:2], ['probe', 'restart'])
+        self.assertEqual([s[1] for s in steps].count('restart'), 1)
+        probe, restart = steps[0][2], steps[1][2]
+        self.assertEqual((probe['trigger'], probe['peers']['level']), ('peers', 'network'))
+        self.assertLessEqual(steps[0][0], 15 * 60)
+        self.assertLessEqual(steps[1][0], 30 * 60)
+        self.assertGreaterEqual(probe['peers']['usual'], 0.8)
+        self.assertRegex(
+            restart['reason'],
+            r'^Macs like yours .* \d+ Macs on this model across the network \(this Mac was paid on it '
+            r'in 8\d% of its ready hours over 7 days\) got a median of \d+ requests an hour',
+        )
+        self.assertEqual(self.store.events[0][0], 'stall-probe')
+        # The windows carry each level's rates, numbers only: 1 in the cell, 3 on the chip, 15.
+        w = self.evidence.own_windows(stop + 4 * 3600)[-1]
+        self.assertEqual((w['cell'], w['peers'], len(w['chip_rates']), len(w['all_rates'])), (ULTRA, 1, 3, 15))
+        self.assertTrue(all(isinstance(r, float) for r in w['chip_rates'] + w['all_rates']))
+
+    def test_without_its_own_gemma_pay_nothing_arms(self):
+        start = HOUR + 600
+        stop = start + 1800
+        steps = self.run_until(start, stop, stop + 2 * 3600, paid_hours=2)
+        self.assertEqual(steps, [])
+        r = self.control.evaluate('acct', 'mac', {'started_at': start - 3600}, stop + 1800)
+        self.assertEqual((r['peers']['level'], r['peers']['guarded']), ('cell', True))
 
 
 class BenchmarkTests(unittest.TestCase):

@@ -1,31 +1,39 @@
 'use client';
 import { useEffect, useId, useRef, useState } from 'react';
-import { Check, Laptop } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import { Check } from 'lucide-react';
 import { startChartPolling } from '@/lib/chart-polling';
 import { usePageVisible } from '@/lib/use-page-visibility';
 import {
   CHANNELS,
-  KINDS,
   KIND_LABELS,
   LIMITS,
   applyChanges,
+  channelsOf,
   channelsText,
-  checkAmount,
+  checkCents,
   checkClock,
   checkMinutes,
   earningsHint,
   kindDetail,
   macStatus,
+  noPhoneLine,
+  powerAbout,
+  powerHint,
+  quietHoursDetail,
   readNotifications,
   settingsSummary,
+  shownKinds,
+  type AnyKind,
   type Channel,
-  type Kind,
   type NotificationsView,
   type SettingsChange,
 } from '@/lib/notification-settings';
-import { useScreenActive } from './app-navigation';
-import { PhoneNotifications } from './demand-alerts';
+import { useRequestedSection, useScreenActive } from './app-navigation';
+import { DemandWatch, PhoneNotifications } from './demand-alerts';
+import { NetworkNewsMute } from './network-news';
+import { OutsideAlarm } from './optional-parts';
+import { InfoTip } from './info-tip';
+import { ActionRow, FoldRow, StdRows, SwitchRow } from './std-rows';
 
 type Field = 'usdPerHour' | 'minutes' | 'start' | 'end';
 // Where a refused save's message shows: next to what was changed.
@@ -42,6 +50,8 @@ class OldBackend extends Error {}
 const wide = { gridColumn: '1 / -1' } as const;
 const top = { alignSelf: 'start' } as const;
 const fit = { width: 'auto' } as const;
+/** Dollars as the cents the field shows (0.3 → 30). */
+const cents = (usd: number) => Number((usd * 100).toFixed(4));
 
 async function fetchNotifications(
   signal: AbortSignal,
@@ -52,7 +62,7 @@ async function fetchNotifications(
   });
   if (response.status === 404)
     throw new OldBackend('Update BloomGauge for notification settings.');
-  if (!response.ok) throw new Error('Waiting for the dashboard connection.');
+  if (!response.ok) throw new Error('Waiting for the connection…');
   const value = readNotifications(await response.json());
   if (!value)
     throw new Error(
@@ -113,8 +123,10 @@ const when = (at: number) => {
   );
 };
 
-/** Optimizer → Overview: which alerts reach the Mac and the phone, the earnings
- * threshold, quiet hours, a Mac test and this device's phone subscription. Every
+/** More › Settings › Notifications (redesign pass 2: moved from Control › Now, as they're
+ * app-wide), a fold row of the General card: which alerts reach the Mac and the phone, the
+ * earnings threshold in ¢/h, quiet hours, this device's phone subscription, the tests, offline
+ * notices, Demand watch and the recent alerts. Every
  * change saves at once (number and time fields after a pause) and shows before the
  * Mac confirms it; a refused save reverts and says why. */
 export function NotificationSettings({
@@ -146,6 +158,17 @@ export function NotificationSettings({
   const timers = useRef<Partial<Record<Field, Timer>>>({});
   // One 404 can be a passing hiccup (a restart during an update): the old card needs two.
   const missing = useRef(0);
+  // settings#notifications (and the old now#notifications, lib/legacy-screens.ts) opens this
+  // fold; Privacy's Offline notices row asks for the offline-notices fold inside it.
+  const disclosure = useRef<HTMLDetailsElement>(null);
+  const asked = useRequestedSection('notifications');
+  const askedOffline = useRequestedSection('offline-notices');
+  useEffect(() => {
+    if ((asked || askedOffline) && disclosure.current)
+      disclosure.current.open = true;
+  }, [asked, askedOffline]);
+  // Demand watch reads every 15 s: only while its fold is open.
+  const [watchOpen, setWatchOpen] = useState(false);
 
   useEffect(() => {
     if (!active || !visible || legacy) return;
@@ -239,7 +262,7 @@ export function NotificationSettings({
     run(async () => {
       try {
         setData(await send({ action: 'test', channel: 'mac' }));
-        setMacNote('Test sent. It shows on this Mac within about 15 seconds.');
+        setMacNote('Test sent · shows within about 15 s');
       } catch (e) {
         setMacError(failure(e, 'The test could not be confirmed. Try again.'));
       } finally {
@@ -261,8 +284,9 @@ export function NotificationSettings({
     };
   }
   function check(field: Field, text: string) {
+    // The threshold is typed in cents (every rate is ¢/h); the Mac stores dollars.
     return field === 'usdPerHour'
-      ? checkAmount(text, limits.usdPerHour)
+      ? checkCents(text, limits.usdPerHour)
       : field === 'minutes'
         ? checkMinutes(text, limits.minutes)
         : checkClock(text);
@@ -315,10 +339,10 @@ export function NotificationSettings({
     }
     return '';
   }
-  function toggle(kind: Kind, channel: Channel) {
+  function toggle(kind: AnyKind, channel: Channel) {
     if (settings)
       save({
-        kinds: { [kind]: { [channel]: !settings.kinds[kind][channel] } },
+        kinds: { [kind]: { [channel]: !channelsOf(settings, kind)[channel] } },
       });
   }
 
@@ -335,39 +359,40 @@ export function NotificationSettings({
       ? 'Pick different start and end times.'
       : '');
   const hint = earningsHint(data?.earningsNow ?? null);
+  const power = powerHint(data?.power ?? null);
   const mac = data ? macStatus(data.mac, remote) : null;
+  const noPhone = data && settings ? noPhoneLine(settings, data.phones) : null;
   return (
-    <details className="quiet-disclosure manager-evidence notification-settings">
-      <summary>
-        <span>Notifications</span>
-        <small>
-          {legacy
-            ? 'Model switches'
-            : pending.length
-              ? 'Saving…'
-              : settings
-                ? settingsSummary(settings)
-                : ''}
-        </small>
-      </summary>
+    <FoldRow
+      id="notifications"
+      detailsRef={disclosure}
+      className="notification-settings"
+      label="Notifications"
+      line={
+        legacy
+          ? 'Model switches'
+          : pending.length
+            ? 'Saving…'
+            : settings
+              ? settingsSummary(settings)
+              : ''
+      }
+    >
       {!legacy && readError && (
         <p className="notice" role="status">
-          {data ? 'Notification settings are not live. ' : ''}
+          {data ? 'Not live · ' : ''}
           {readError}
         </p>
       )}
       {!legacy && !data && !readError && (
         <p className="small muted" role="status">
-          Reading notification settings…
+          Loading…
         </p>
       )}
       {!legacy && data && settings && mac && (
         <>
-          <p className="small muted">
-            Choose which alerts reach your Mac and your phone.
-          </p>
           <ol className="manager-evidence-rows" aria-label="Alerts">
-            {KINDS.map((kind) => (
+            {shownKinds(settings).map((kind) => (
               <li key={kind}>
                 <div className="manager-evidence-model">
                   <strong id={`${id}-${kind}`}>{KIND_LABELS[kind]}</strong>
@@ -379,7 +404,7 @@ export function NotificationSettings({
                   style={top}
                 >
                   {CHANNELS.map((channel) => {
-                    const on = settings.kinds[kind][channel];
+                    const on = channelsOf(settings, kind)[channel];
                     return (
                       <button
                         key={channel}
@@ -394,9 +419,13 @@ export function NotificationSettings({
                     );
                   })}
                 </div>
-                <small className="manager-evidence-why">
-                  {kindDetail(kind, settings)}
-                </small>
+                {kind !== 'power' && (
+                  <small className="manager-evidence-why">
+                    {kindDetail(kind, settings)}
+                  </small>
+                )}
+                {/* The phone notice's Mute for a week (its on/off is this row's Phone). */}
+                {kind === 'networkNews' && <NetworkNewsMute />}
                 {kind === 'earningsHigh' && (
                   <>
                     <div className="optimizer-quick-actions" style={wide}>
@@ -404,14 +433,14 @@ export function NotificationSettings({
                         <input
                           type="number"
                           inputMode="decimal"
-                          min={limits.usdPerHour.min}
-                          max={limits.usdPerHour.max}
-                          step={limits.usdPerHour.step}
-                          aria-label="Alert at this many dollars an hour"
+                          min={cents(limits.usdPerHour.min)}
+                          max={cents(limits.usdPerHour.max)}
+                          step={cents(limits.usdPerHour.step)}
+                          aria-label="Alert at this many cents an hour"
                           aria-invalid={!!fieldError('usdPerHour')}
                           value={
                             drafts.usdPerHour ??
-                            settings.earnings.usdPerHour.toFixed(2)
+                            String(cents(settings.earnings.usdPerHour))
                           }
                           onChange={(e) => edit('usdPerHour', e.target.value)}
                           onBlur={() => done('usdPerHour')}
@@ -419,7 +448,7 @@ export function NotificationSettings({
                             if (e.key === 'Enter') done('usdPerHour');
                           }}
                         />
-                        <span>$/h</span>
+                        <span>¢/h</span>
                       </label>
                       <label className="tune-input">
                         <input
@@ -452,158 +481,175 @@ export function NotificationSettings({
                     )}
                   </>
                 )}
+                {kind === 'power' && (
+                  // The live state, with when it alerts and the Mac's setup hints behind ⓘ
+                  // (Andrew, Oct 8: the row's 4 lines → 1).
+                  <small className="manager-evidence-why">
+                    {power ?? kindDetail(kind, settings)}
+                    <InfoTip label="About power and sleep alerts">
+                      {[
+                        powerAbout(settings),
+                        ...(data.power?.hints.map((h) => h.text) ?? []),
+                      ].join(' ')}
+                    </InfoTip>
+                  </small>
+                )}
               </li>
             ))}
           </ol>
-          {data.phones === 0 &&
-            KINDS.some((kind) => settings.kinds[kind].phone) && (
-              <p className="small muted">
-                No phone is set up yet. To get Phone alerts, enable
-                notifications on your phone under This phone or browser.
-              </p>
-            )}
+          {noPhone && <p className="small muted">{noPhone}</p>}
           {failed('kinds') && (
             <p className="notice" role="alert">
               {failed('kinds')}
             </p>
           )}
-          <label className="manager-excursions">
-            <input
-              type="checkbox"
-              role="switch"
-              aria-checked={settings.quietHours.enabled}
-              checked={settings.quietHours.enabled}
-              onChange={(e) =>
-                save({ quietHours: { enabled: e.target.checked } })
-              }
-            />
-            <span>
-              <strong>Quiet hours</strong>
-              <small>Alerts wait until quiet hours end, except problems.</small>
-            </span>
-          </label>
-          {settings.quietHours.enabled && (
-            <div className="optimizer-quick-actions">
-              <div className="tune-input">
-                <input
-                  type="time"
-                  aria-label="Quiet hours start"
-                  aria-invalid={!!fieldError('start')}
-                  style={fit}
-                  value={drafts.start ?? settings.quietHours.start}
-                  onChange={(e) => edit('start', e.target.value)}
-                  onBlur={() => done('start')}
-                />
-                <span>to</span>
-                <input
-                  type="time"
-                  aria-label="Quiet hours end"
-                  aria-invalid={!!fieldError('end')}
-                  style={fit}
-                  value={drafts.end ?? settings.quietHours.end}
-                  onChange={(e) => edit('end', e.target.value)}
-                  onBlur={() => done('end')}
-                />
-              </div>
-              {quietError && (
-                <span className="range-error" role="alert">
-                  {quietError}
-                </span>
-              )}
-            </div>
+          {mac.problem && (
+            <p className="notice" role="alert">
+              {mac.text}
+            </p>
           )}
-          <label className="manager-excursions">
-            <input
-              type="checkbox"
-              role="switch"
-              aria-checked={settings.phoneAmounts}
+        </>
+      )}
+      <StdRows>
+        {!legacy && data && settings && (
+          <>
+            <SwitchRow
+              label="Quiet hours"
+              line={quietHoursDetail(settings)}
+              checked={settings.quietHours.enabled}
+              onChange={(on) => save({ quietHours: { enabled: on } })}
+            >
+              {settings.quietHours.enabled && (
+                <div className="optimizer-quick-actions">
+                  <div className="tune-input">
+                    <input
+                      type="time"
+                      aria-label="Quiet hours start"
+                      aria-invalid={!!fieldError('start')}
+                      style={fit}
+                      value={drafts.start ?? settings.quietHours.start}
+                      onChange={(e) => edit('start', e.target.value)}
+                      onBlur={() => done('start')}
+                    />
+                    <span>to</span>
+                    <input
+                      type="time"
+                      aria-label="Quiet hours end"
+                      aria-invalid={!!fieldError('end')}
+                      style={fit}
+                      value={drafts.end ?? settings.quietHours.end}
+                      onChange={(e) => edit('end', e.target.value)}
+                      onBlur={() => done('end')}
+                    />
+                  </div>
+                  {quietError && (
+                    <span className="range-error" role="alert">
+                      {quietError}
+                    </span>
+                  )}
+                </div>
+              )}
+            </SwitchRow>
+            <SwitchRow
+              label="Show amounts in phone notifications"
+              // The rest of the privacy note is behind This phone or browser's ⓘ.
+              line={`Off keeps your earnings off the lock screen.${
+                remote && !settings.phoneAmounts ? ' Turn on from the Mac.' : ''
+              }`}
               checked={settings.phoneAmounts}
               // The Mac refuses turning this on from the phone; off works anywhere.
               disabled={remote && !settings.phoneAmounts}
-              onChange={(e) => save({ phoneAmounts: e.target.checked })}
-            />
-            <span>
-              <strong>Show amounts in phone notifications</strong>
-              <small>
-                Phone notifications are encrypted on their way through Apple’s
-                or Google’s push service. Turn this off to keep your earnings
-                off the phone’s lock screen; alerts then say “well above usual”
-                instead. New-model alerts can still show public network
-                estimates.
-                {remote && !settings.phoneAmounts && ' Turn on from the Mac.'}
-              </small>
-            </span>
-          </label>
-          {failed('other') && (
-            <p className="notice" role="alert">
-              {failed('other')}
-            </p>
-          )}
-          <div className="demand-notifications">
-            <div>
-              <strong>
-                <Laptop size={15} /> {remote ? 'Your Mac' : 'This Mac'}
-              </strong>
-              <p className={mac.problem ? 'notice' : 'small muted'}>
-                {mac.text}
-              </p>
-              {data.mac.available && data.mac.lastDeliveredAt != null && (
-                <p className="small muted">
-                  Last shown: {when(data.mac.lastDeliveredAt)}.
-                </p>
-              )}
-              {remote && (
-                <p className="small muted">
-                  Send the Mac test from BloomGauge on the Mac.
-                </p>
-              )}
-              {macNote && (
-                <p className="small muted" role="status">
-                  {macNote}
-                </p>
-              )}
-              {macError && (
-                <p className="notice" role="alert">
-                  {macError}
-                </p>
-              )}
-            </div>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={remote || testing || !data.mac.available}
-              onClick={testMac}
+              onChange={(on) => save({ phoneAmounts: on })}
             >
-              {testing
-                ? 'Sending…'
-                : remote
-                  ? 'Send a test from the Mac'
-                  : 'Send a test to this Mac'}
-            </Button>
-          </div>
-        </>
-      )}
-      <PhoneNotifications legacy={legacy} />
-      {!legacy && data && (
-        <details className="demand-alert-history">
-          <summary>
-            Recent alerts{data.recent.length ? ` · ${data.recent.length}` : ''}
-          </summary>
-          {data.recent.length ? (
-            data.recent.map((alert, i) => {
-              const channels = channelsText(alert.channels);
-              return (
-                <p className="small muted" key={`${alert.at}-${i}`}>
-                  <strong>{alert.title}</strong> · {when(alert.at)}
-                  {channels ? ` · ${channels}` : ''}
+              {failed('other') && (
+                <p className="notice" role="alert">
+                  {failed('other')}
                 </p>
-              );
-            })
-          ) : (
-            <p className="small muted">None yet.</p>
-          )}
-        </details>
-      )}
-    </details>
+              )}
+            </SwitchRow>
+          </>
+        )}
+        <PhoneNotifications
+          legacy={legacy}
+          macTest={
+            mac && (
+              <ActionRow
+                label={remote ? 'Your Mac' : 'This Mac'}
+                line={
+                  remote
+                    ? 'Send it from BloomGauge on the Mac'
+                    : !mac.problem
+                      ? `${mac.text}${
+                          data?.mac.available &&
+                          data.mac.lastDeliveredAt != null
+                            ? ` Last shown ${when(data.mac.lastDeliveredAt)}.`
+                            : ''
+                        }`
+                      : 'Allow notifications first'
+                }
+                action={testing ? 'Sending…' : 'Send a test'}
+                actionLabel="Send a test to this Mac"
+                disabled={remote || !data?.mac.available}
+                busy={testing}
+                onAction={testMac}
+              >
+                {macNote && (
+                  <p className="small muted" role="status">
+                    {macNote}
+                  </p>
+                )}
+                {macError && (
+                  <p className="notice" role="alert">
+                    {macError}
+                  </p>
+                )}
+              </ActionRow>
+            )
+          }
+        />
+        {!legacy && OutsideAlarm && <OutsideAlarm remote={remote} />}
+        {!legacy && (
+          <FoldRow
+            id="demand-watch"
+            label="Demand watch"
+            line="What the Demand spikes alert watches"
+            open={watchOpen}
+            onToggle={setWatchOpen}
+          >
+            {watchOpen && <DemandWatch />}
+          </FoldRow>
+        )}
+        {!legacy && data && (
+          <FoldRow
+            label="Recent alerts"
+            line={
+              data.recent.length
+                ? `Last ${when(data.recent[0].at)}`
+                : 'None yet'
+            }
+          >
+            {data.recent.length ? (
+              data.recent.map((alert, i) => {
+                const channels = channelsText(alert.channels);
+                return (
+                  <p className="small muted" key={`${alert.at}-${i}`}>
+                    {/* Every title starts "BloomGauge · " (the sender): not repeated per row. */}
+                    <strong>
+                      {alert.title
+                        .replace(/^BloomGauge · /, '')
+                        .replace(/^./, (c) => c.toUpperCase())}
+                    </strong>{' '}
+                    · {when(alert.at)}
+                    {channels ? ` · ${channels}` : ''}
+                  </p>
+                );
+              })
+            ) : (
+              <p className="small muted">None yet.</p>
+            )}
+          </FoldRow>
+        )}
+      </StdRows>
+    </FoldRow>
   );
 }

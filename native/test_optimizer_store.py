@@ -86,5 +86,104 @@ class EvidenceQueryTests(unittest.TestCase):
         self.assertEqual(self.h.db.execute(stat, ('opt_identity',)).fetchone()[0], '250 1 1')
 
 
+class EventNameTests(unittest.TestCase):
+    """Beta 57 (BK Main): every stored event names models by display name, whichever lane wrote
+    it; a leading "Loading <id>" stays raw; a second pass changes nothing; a name never fails
+    the write."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.h = History(pathlib.Path(self.tmp.name) / 'history.sqlite3')
+        self.addCleanup(self.h.close)
+        self.store = OptimizerStore(self.h)
+
+    def details(self):
+        return [r[0] for r in self.h.db.execute('SELECT detail FROM opt_events ORDER BY id')]
+
+    def test_the_events_own_model_and_the_named_ones(self):
+        self.store.names = lambda: ({'Qwen3.5-9B'}, [{'id': 'Qwen3.5-9B', 'display_name': 'Qwen3.5 9B'}])
+        self.store.event('a', 'd', 1, 'guardian', 'gpt-oss-20b',
+                         'your model gpt-oss-20b (Manual): Darkbloom unloaded gpt-oss-20b')  # fmt: skip
+        self.store.event('a', 'd', 2, 'stall-hold', None, 'Restoring Qwen3.5-9B.')
+        self.assertEqual(self.details(), [
+            'your model GPT-OSS 20B (Manual): Darkbloom unloaded GPT-OSS 20B',
+            'Restoring Qwen 3.5 9B.',
+        ])  # fmt: skip
+
+    def test_loading_prefix_stays_raw_and_a_second_pass_changes_nothing(self):
+        once = self.store.shown('Loading gpt-oss-20b again is waiting: gpt-oss-20b is busy.', 'gpt-oss-20b')
+        self.assertEqual(once, 'Loading gpt-oss-20b again is waiting: GPT-OSS 20B is busy.')
+        self.assertEqual(self.store.shown(once, 'gpt-oss-20b'), once)
+        named = 'Watchdog restored Gemma 4 26B after 11 min.'
+        self.assertEqual(self.store.shown(named, 'gemma-4-26b-qat-4bit'), named)
+
+    def test_a_name_never_fails_the_write(self):
+        self.store.names = mock.Mock(side_effect=RuntimeError('boom'))
+        self.store.event('a', 'd', 1, 'manager', 'gpt-oss-20b', 'Holding gpt-oss-20b.')
+        with mock.patch('model_names.display_names', side_effect=RuntimeError('boom')):
+            self.store.names = None
+            self.store.event('a', 'd', 2, 'manager', 'gpt-oss-20b', 'Holding gpt-oss-20b.')
+        self.store.event('a', 'd', 3, 'manager', None, None)
+        self.assertEqual(self.details(), ['Holding gpt-oss-20b.', 'Holding gpt-oss-20b.', None])
+
+
+class CreditPollTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.h = History(pathlib.Path(self.tmp.name) / 'history.sqlite3')
+        self.addCleanup(self.h.close)
+        self.store = OptimizerStore(self.h)
+        self.entries = [
+            {
+                'id': i,
+                'created_at': '2026-09-06T04:05:58.03306Z',
+                'provider_id': 'p',
+                'model': 'gemma',
+                'amount_micro_usd': 100 + i,
+                'completion_tokens': i,
+                'prompt_tokens': 1000 + i,
+            }
+            for i in range(200)
+        ]
+        self.now = 1_790_000_040
+
+    def tokens(self):
+        return self.h.db.execute(
+            'SELECT id,prompt_tokens,output_tokens FROM workload_tokens ORDER BY id'
+        ).fetchall()
+
+    def test_a_repeated_poll_writes_nothing_and_a_changed_credit_is_written(self):
+        self.store.credits('a', self.entries, self.now)
+        tokens = [tuple(r) for r in self.tokens()]
+        self.assertEqual(len(tokens), 200)
+        self.h.db.commit()
+        before = self.h.db.total_changes
+        self.store.credits('a', self.entries, self.now)
+        # Only the coverage row (one interval, replaced in place) may change.
+        self.assertLessEqual(self.h.db.total_changes - before, 2)
+        self.assertEqual([tuple(r) for r in self.tokens()], tokens)
+        changed = [dict(self.entries[3], amount_micro_usd=-5)]
+        self.store.credits('a', changed, self.now)
+        row = self.h.db.execute('SELECT micro_usd FROM opt_credits WHERE id=3').fetchone()
+        self.assertEqual(row[0], -5)
+
+    def test_missing_token_counts_keep_the_held_ones_and_present_ones_replace_them(self):
+        first = dict(self.entries[0], completion_tokens=None)
+        self.store.credits('a', [first], self.now)
+        self.assertEqual([tuple(r) for r in self.tokens()], [(0, 1000, None)])
+        later = dict(self.entries[0], prompt_tokens=None, completion_tokens=7)
+        self.store.credits('a', [later], self.now)
+        self.assertEqual([tuple(r) for r in self.tokens()], [(0, 1000, 7)])
+        blank = dict(self.entries[0], prompt_tokens=None, completion_tokens=None)
+        self.store.credits('a', [blank], self.now)
+        self.assertEqual([tuple(r) for r in self.tokens()], [(0, 1000, 7)])
+        self.store.credits(
+            'a', [dict(self.entries[0], prompt_tokens=5, completion_tokens=6)], self.now
+        )
+        self.assertEqual([tuple(r) for r in self.tokens()], [(0, 5, 6)])
+
+
 if __name__ == '__main__':
     unittest.main()

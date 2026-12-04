@@ -1,26 +1,17 @@
-import { bloomWebsiteLinks } from '@/lib/website-links';
+import { bloomWebsiteLinks, supportEmail } from '@/lib/website-links';
+import { LinkRow, StdRows } from './std-rows';
 
+/** BloomGauge online (More › Help › About): each page a row that opens outside the app, and
+ * the support email (1.62 polish). */
 export function WebsiteLinks() {
   return (
     <nav className="website-links" aria-label="BloomGauge website links">
-      <h3>BloomGauge online</h3>
-      <div className="support-actions">
+      <StdRows foot>
         {bloomWebsiteLinks.map((link) => (
-          <a
-            key={link.href}
-            className="action"
-            href={link.href}
-            target="_blank"
-            rel="noopener noreferrer"
-            referrerPolicy="no-referrer"
-          >
-            {link.label} <span aria-hidden="true">↗</span>
-          </a>
+          <LinkRow key={link.href} label={link.label} href={link.href} />
         ))}
-      </div>
-      <p className="footnote">
-        Opens in your browser. Your dashboard stays open.
-      </p>
+        <LinkRow label="Email support" href={supportEmail} />
+      </StdRows>
     </nav>
   );
 }

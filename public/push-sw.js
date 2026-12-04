@@ -1,7 +1,9 @@
 /* Push-only worker: dashboard responses and account data are never cached. */
 // Screens a notification may open. Never a URL or path from the payload.
-const SCREENS = ['overview', 'test', 'demand'];
-const screenFor = (value) => (SCREENS.includes(value) ? value : 'test');
+const SCREENS = ['overview', 'now', 'demand'];
+// 'test' was Models → Now before beta 56 (a push queued before the update).
+const screenFor = (value) =>
+  value === 'test' ? 'now' : SCREENS.includes(value) ? value : 'now';
 self.addEventListener('install', () => {
   self.skipWaiting();
 });
@@ -34,7 +36,8 @@ self.addEventListener('push', (event) => {
       body,
       tag,
       icon: '/bloom-icon-192.png',
-      badge: '/bloom-icon-192.png',
+      // Android draws the badge from its alpha: the mark's silhouette.
+      badge: '/bloom-badge-96.png',
       data: { screen, path: '/?screen=' + screen },
     }),
   );

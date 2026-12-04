@@ -73,7 +73,7 @@ test('every push produces a visible notification, even malformed payloads', asyn
   });
   assert.equal(w.shown.length, 1);
   assert.equal(w.shown[0][0], 'BloomGauge · model update');
-  assert.equal(w.shown[0][1].data.path, '/?screen=test');
+  assert.equal(w.shown[0][1].data.path, '/?screen=now');
   assert.deepEqual(Object.keys(w.handlers).sort(), [
     'activate',
     'install',
@@ -82,12 +82,12 @@ test('every push produces a visible notification, even malformed payloads', asyn
   ]);
 });
 
-test('click ignores arbitrary notification URLs and opens the same-origin model test screen', async () => {
+test('click ignores arbitrary notification URLs and opens the same-origin Control → Now screen', async () => {
   const w = worker();
   await w.dispatch('notificationclick', {
     notification: { close() {}, data: { url: 'https://evil.example/' } },
   });
-  assert.equal(w.opened[0], 'https://bloom.example.ts.net:8443/?screen=test');
+  assert.equal(w.opened[0], 'https://bloom.example.ts.net:8443/?screen=now');
 });
 
 test('click navigates and focuses an existing same-origin window', async () => {
@@ -101,7 +101,7 @@ test('click navigates and focuses an existing same-origin window', async () => {
   ]);
   await w.dispatch('notificationclick', { notification: { close() {} } });
   assert.deepEqual(calls, [
-    'https://bloom.example.ts.net:8443/?screen=test',
+    'https://bloom.example.ts.net:8443/?screen=now',
     'focus',
   ]);
   assert.equal(w.opened.length, 0);
@@ -129,10 +129,13 @@ test('notification payload text is bounded and cannot select resources or destin
 test('a notification opens only an allow-listed screen', async () => {
   for (const [screen, expected] of [
     ['overview', 'overview'],
+    ['now', 'now'],
     ['demand', 'demand'],
-    ['https://evil.example/', 'test'],
-    ['../settings', 'test'],
-    [undefined, 'test'],
+    // Queued before beta 56: the old Models overview opens Now.
+    ['test', 'now'],
+    ['https://evil.example/', 'now'],
+    ['../settings', 'now'],
+    [undefined, 'now'],
   ]) {
     const w = worker();
     await w.dispatch('push', {

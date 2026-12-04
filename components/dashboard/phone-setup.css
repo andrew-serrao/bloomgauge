@@ -1,0 +1,168 @@
+/* "Set up on your phone" (phone-setup.tsx): the setup step, the Overview button and its sheet.
+   Same tokens as the tour's setup step (tour.css) and the Phone access panel; no literal colours. */
+.phone-setup-options {
+  display: grid;
+  gap: 12px;
+  margin: 20px 0 20px;
+  padding: 0;
+  list-style: none;
+}
+.phone-setup-options li {
+  display: grid;
+  gap: 4px;
+  padding: 16px 16px;
+  border: 1px solid var(--c-314038);
+  border-radius: 10px;
+  background: var(--c-ffffff04);
+}
+.phone-setup-options strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--c-e8efeb);
+}
+.phone-setup-options .phone-setup-tag {
+  margin-left: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--mint, var(--c-89efbe));
+}
+.phone-setup-options span {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--c-a2b3ac);
+}
+.phone-setup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.phone-setup-actions .setup-primary {
+  justify-content: center;
+}
+@media (max-width: 600px) {
+  /* The main button first and full width; the two quieter ones under it. */
+  .phone-setup-actions {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+  .phone-setup-actions button {
+    width: 100%;
+    justify-content: center;
+  }
+}
+.phone-setup-secondary {
+  padding: 12px 20px;
+  border: 1px solid var(--c-314038);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--c-e8efeb);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.phone-setup-secondary:hover:not(:disabled) {
+  border-color: var(--c-496456);
+  background: var(--c-1a2e25);
+}
+.phone-setup-secondary:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.phone-setup-note {
+  margin: 16px 0 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--c-a2b3ac);
+}
+.phone-setup-warn {
+  margin: 16px 0;
+  padding: 12px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--c-314038);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--c-d1ba83);
+}
+.phone-setup-error {
+  margin: 12px 0 0;
+  font-size: 14px;
+  color: var(--c-d1ba83);
+}
+.phone-setup-link {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin: 16px 0 12px;
+}
+.phone-setup-link p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.phone-setup-qr {
+  flex: none;
+  width: 112px;
+  height: 112px;
+  border-radius: 10px;
+}
+.phone-setup-field {
+  display: flex;
+  gap: 8px;
+}
+.phone-setup-field input {
+  min-width: 0;
+  flex: 1;
+  font-size: 14px;
+}
+.phone-setup-field button {
+  min-height: 40px;
+}
+/* The small button in the header beside the status bubble (app/page.tsx). */
+.phone-setup-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 4px 12px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  border: 1px solid var(--c-496456);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--mint, var(--c-89efbe));
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.phone-setup-button:hover {
+  background: var(--c-1a2e25);
+}
+.phone-setup-sheet .phone-setup-options {
+  margin-top: 4px;
+}
+.phone-setup-hide .text-link {
+  display: inline;
+  padding: 0;
+  text-decoration: underline;
+  white-space: normal;
+}
+.phone-setup-hide {
+  margin: 4px 0 0;
+  font-size: 14px;
+  color: var(--c-a2b3ac);
+}
+
+/* Phone width: the icon alone, so the header keeps its room. */
+@media (max-width: 640px) {
+  .phone-setup-button {
+    width: 44px;
+    padding: 0;
+    justify-content: center;
+  }
+  .phone-setup-button-label {
+    display: none;
+  }
+}

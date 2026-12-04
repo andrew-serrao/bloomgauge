@@ -185,7 +185,8 @@ class ProviderSessions:
             },
         )
         previous = record.get('_readyLast')
-        ready = bool(tracking and tracking.get('counting'))
+        # 'serving': a pair with one model loaded (model_readiness, 59) keeps its readings.
+        ready = bool(tracking and (tracking.get('counting') or tracking.get('serving')))
         current = (
             {'at': written, 'counts': counts, 'proof': (tracking or {}).get('verifiedAt')}
             if ready
@@ -224,7 +225,11 @@ class ProviderSessions:
             if p['since'] is None:
                 p['since'] = written
         p.update(
-            status='counting' if ready else 'paused',
+            status='counting'
+            if tracking and tracking.get('counting')
+            else 'partial'
+            if ready
+            else 'paused',
             detail=(tracking or {}).get(
                 'detail', 'Statistics paused · model readiness is unverified.'
             ),

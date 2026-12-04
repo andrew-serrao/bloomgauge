@@ -1,0 +1,108 @@
+# Who reviews what. GitHub asks the owner on a line to review every pull request
+# that changes a matching path. When several lines match, the LAST one wins.
+#
+# Today every line names the maintainer. The sections below still matter: they say
+# which areas are sensitive, and they keep those areas with the maintainer if someone
+# else is ever made the owner of ordinary paths (for example "/docs/ @someone" above them).
+#
+# GitHub only blocks a merge until the owner approves ("Require review from Code Owners"
+# in branch protection) on a private repository with a paid plan (GitHub Pro or an
+# organization). On the Free plan this file still names the reviewer but cannot stop a merge.
+
+# Everything by default
+*                                       @andrew-serrao
+
+# Repository rules, license and the contribution process
+/.github/                               @andrew-serrao
+/LICENSE                                @andrew-serrao
+/CLA.md                                 @andrew-serrao
+/CONTRIBUTING.md                        @andrew-serrao
+/SECURITY.md                            @andrew-serrao
+/AGENTS.md                              @andrew-serrao
+/THIRD_PARTY_NOTICES.md                 @andrew-serrao
+
+# Dependencies and build setup (new packages are a supply-chain risk)
+/package.json                           @andrew-serrao
+/pnpm-lock.yaml                         @andrew-serrao
+/pnpm-workspace.yaml                    @andrew-serrao
+/native/push-requirements.txt           @andrew-serrao
+/native/setup-dev.sh                    @andrew-serrao
+
+# Releases, updates and code signing (only the maintainer publishes)
+/DOWNLOAD_SETUP.md                      @andrew-serrao
+/native/Updates.swift                   @andrew-serrao
+/native/update_guard.py                 @andrew-serrao
+/native/update_remote.py                @andrew-serrao
+/native/update-appcast.py               @andrew-serrao
+/native/update-public.json              @andrew-serrao
+/native/prepare-sparkle.py              @andrew-serrao
+/native/prepare-runtime.py              @andrew-serrao
+/native/runtime-entry.py                @andrew-serrao
+/native/release-*                       @andrew-serrao
+/native/release_*                       @andrew-serrao
+/native/credit-release-browser.mjs      @andrew-serrao
+/native/build-app.sh                    @andrew-serrao
+/native/package-beta.sh                 @andrew-serrao
+/native/bundle-resources.txt            @andrew-serrao
+/native/beta/                           @andrew-serrao
+
+# Cache recovery and its optional sudoers rule (runs with extra privileges)
+/native/CachePermission*.swift          @andrew-serrao
+/native/cache_permission.py             @andrew-serrao
+/native/cache_recovery.py               @andrew-serrao
+/native/*cache-recovery.sh              @andrew-serrao
+/native/*.command                       @andrew-serrao
+/lib/cache-permission.ts                @andrew-serrao
+
+# Provider control, the Manager and the optimizer (these decide what the provider does)
+/native/manager.py                      @andrew-serrao
+/native/setup_manager.py                @andrew-serrao
+/native/optimizer*                      @andrew-serrao
+/native/autopilot*                      @andrew-serrao
+/native/demand_optimizer.py             @andrew-serrao
+/native/darkbloom_*                     @andrew-serrao
+/native/provider_*                      @andrew-serrao
+/native/stall_*                         @andrew-serrao
+/native/collector.py                    @andrew-serrao
+/native/guardian_*                      @andrew-serrao
+/native/mode_confirm.py                 @andrew-serrao
+/native/manual_selection.py             @andrew-serrao
+/native/switch_rules.py                 @andrew-serrao
+/native/app_restart.py                  @andrew-serrao
+/lib/optimizer-control.ts               @andrew-serrao
+/lib/autopilot*                         @andrew-serrao
+/lib/darkbloom-*                        @andrew-serrao
+/lib/guardian-*                         @andrew-serrao
+/lib/manual-control.ts                  @andrew-serrao
+/lib/switch-rules.ts                    @andrew-serrao
+/components/dashboard/guardian-*        @andrew-serrao
+
+# The local API, phone access, and anything that sends data off this Mac
+/docs/LOCAL_API_AUTH.md                 @andrew-serrao
+/native/remote.py                       @andrew-serrao
+/native/web_push.py                     @andrew-serrao
+/native/site_post.py                    @andrew-serrao
+/native/support_reports.py              @andrew-serrao
+/native/usage_reporting.py              @andrew-serrao
+/native/user_contact.py                 @andrew-serrao
+/native/public_leaderboard.py           @andrew-serrao
+/native/telemetry.m                     @andrew-serrao
+/native/NotificationRelay.swift         @andrew-serrao
+/lib/phone-*                            @andrew-serrao
+/lib/add-another-mac.ts                 @andrew-serrao
+/lib/support-report.ts                  @andrew-serrao
+/lib/support-issues.ts                  @andrew-serrao
+
+# How money is calculated and shown (confirmed, estimated and forecast stay separate)
+/native/pay_*                           @andrew-serrao
+/native/*earnings*                      @andrew-serrao
+/lib/pay-*                              @andrew-serrao
+/lib/*earnings*                         @andrew-serrao
+
+# Internal notes and owner-only tools
+/docs/HANDOFF.md                        @andrew-serrao
+/docs/IMPLEMENTATION_NOTES.md           @andrew-serrao
+/docs/OPEN_SOURCE_PLAN.md               @andrew-serrao
+/docs/REVIEW_*.md                       @andrew-serrao
+/tools/sync_reports.py                  @andrew-serrao
+/tools/network_report.py                @andrew-serrao

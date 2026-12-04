@@ -1,16 +1,37 @@
 """One explicit, target-bound manual selection; never a background restart rule."""
 
 import copy
+import logging
 import re
 import threading
 import time
 import uuid
-from model_combinations import configured_reserve_gb, members, same_selection, selection_key
+import autopilot
+import bloom_events
+import manager as manager_mod
+import model_fit
+from manager import Busy
+from model_combinations import (
+    configured_reserve_gb,
+    members,
+    same_selection,
+    selection_key,
+    selection_label,
+)
 from model_readiness import session_key
 from optimizer_store import device_id
 from provider_control import endpoint_issue, fenced_drain, multi_model_notice
 from cache_permission import cache_permission
-from cache_recovery import clear_file_cache, CacheRecoveryError
+from cache_recovery import (
+    ENABLE_HINT,
+    CacheRecoveryError,
+    cleanup_ran,
+    unsent_cleanup,
+    clear_file_cache,
+    failure_fields,
+)
+
+log = logging.getLogger('bloom.manual_selection')
 
 
 def serving_list(v, raw):
@@ -27,11 +48,111 @@ def serving_list(v, raw):
     )
 
 
+def manual_trial_view(state):
+    """Your trial with the Manager off (optimizer.state['manualTrial']) as the page reads it:
+    the model, where it goes back to, its hours, when it started (None: its switch is still
+    under way) and when it goes back (None: until you end it). None without one."""
+    trial = (state or {}).get('manualTrial')
+    if not isinstance(trial, dict) or not trial.get('model'):
+        return None
+    return {
+        'requestId': trial.get('id'),
+        'model': trial['model'],
+        'from': trial.get('from'),
+        'hours': trial.get('hours'),
+        'startedAt': trial.get('startedAt'),
+        'until': trial.get('until'),
+        'ended': bool(trial.get('ended') or trial.get('returnId')),
+        # Beta 59's timed Manual (mode_confirm.py): where it goes when its time is up
+        # ('previous', 'manager' or 'autopilot'); absent for an older "Try X for N h".
+        **({'then': trial['then']} if trial.get('then') else {}),
+    }
+
+
+def trial_from(state):
+    """Where a queued trial goes back to (manager.manual_queued's resume.trial.from)."""
+    resume = ((state or {}).get('manager') or {}).get('resume') or {}
+    return (resume.get('trial') or {}).get('from')
+
+
+def model_is_current(v, model, replace):
+    """The pick is the model serving now (a switch to it restarts nothing)."""
+    return not replace and model == v.get('model')
+
+
+# Beta 59 Manual (Andrew, Oct 8): run as many models as you like. A set of 2 or more is one
+# `darkbloom start` with a --model for each (admit_set, run_set); Darkbloom keeps up to its own
+# slot count warm and loads the rest on demand. 3 or more is then "not mine to touch" for every
+# automatic path (MULTIMODEL-KEEP-EARNING.md): BloomGauge never changes a Manual set.
+MAX_SET = 8
+SET_VERIFY_SECONDS = 600
+SET_KEYS = {'action', 'requestId', 'models', 'expectedProvider', 'expectedSession', 'verifyRuntime'}
+
+
+def manual_set_view(state):
+    """Your last Manual set (optimizer.state['manualSet']) as the page reads it: its models and
+    when it started, or None."""
+    value = (state or {}).get('manualSet')
+    models = value.get('models') if isinstance(value, dict) else None
+    if not isinstance(models, list) or not models:
+        return None
+    return {'models': list(models), 'at': value.get('at')}
+
+
+def set_verified(raw, models, previous_session, now):
+    """A Manual set is up: a new Darkbloom session written in the last 15 s that advertises
+    exactly these models, with one of them warm and no load error (BK Guardian, Oct 8: verify
+    passes when ANY chosen model serves)."""
+    from provider_reporting import observed_models
+
+    raw = raw if isinstance(raw, dict) else {}
+    warm = [m for m in raw.get('warm_models') or [] if isinstance(m, str)]
+    return bool(
+        raw.get('started_at') != previous_session
+        and -5 < now - (raw.get('written_at') or 0) < 15
+        and set(observed_models(raw.get('advertised_models'))) == set(models)
+        and any(m in models for m in warm)
+        and not raw.get('last_model_load_error')
+    )
+
+
+def held_text(o, model):
+    """What a held pick (ManualSelection.admit, held_tick) says while Darkbloom finishes its
+    request: after a failed move to another model, manager.drain_timed_out_text's reopen line."""
+    failure = o.state.get('lastSwitchFailure') or {}
+    name = manager_mod.model_name(o, model)
+    if (
+        failure.get('stage') == 'start'
+        and failure.get('model') not in (None, model)
+        and isinstance(failure.get('at'), (int, float))
+        and 0 <= time.time() - failure['at'] < manager_mod.FAILED_START_OWN_SECONDS
+    ):
+        return manager_mod.drain_timed_out_text(
+            manager_mod.model_name(o, failure['model']), reopens=name
+        )
+    return (
+        'Darkbloom is finishing a request and takes no new work until it ends. It reopens on %s '
+        'then. Automatic switching is paused.' % name
+    )
+
+
 def restart_pick(v, raw):
     """A pick on this running provider is sent like a Start: it serves a list (serving_list), or
     it was left drained with launchd recovery disabled (fenced_drain), which the switch path
     refuses and a `darkbloom start` ends."""
     return serving_list(v, raw) or fenced_drain(v.get('status'), v.get('disabled'), raw)
+
+
+def note_readiness_timeout(o, began):
+    """Event log only: verify_started gave up at its deadline (its failure carries the code)."""
+    try:
+        failure = getattr(o, 'verification_failure', None)
+        if getattr(failure, 'code', None) == 'readiness-timeout':
+            bloom_events.emit(
+                'op.timeout', step='readiness', waited=time.time() - began, code='readiness-timeout'
+            )
+    except Exception:
+        pass
 
 
 class ManualSelection:
@@ -79,14 +200,20 @@ class ManualSelection:
             return result
         last = state.get('cacheRecovery') or {}
         last_at = last.get('at')
-        if finite(last_at) and now - last_at < 600:
+        # A cleanup that failed only for want of the permission never ran the purge: no cooldown
+        # (the permission check below is what holds it back until it is on).
+        # A `not-needed` record ran no purge either (P-5).
+        if finite(last_at) and now - last_at < 600 and cleanup_ran(last):
             result.update(
                 retryAt=last_at + 600,
                 detail='Cache cleanup is cooling down. Close other workloads, or retry after the displayed time.',
             )
             return result
         if authorization['status'] != 'ready':
-            result['detail'] = authorization['detail']
+            detail = authorization['detail'] or ''
+            if 'Model & service details' not in detail:
+                detail = detail.rstrip() + ENABLE_HINT  # P-6: say where, not only what is missing
+            result['detail'] = detail
             return result
         result.update(
             canAttempt=True,
@@ -100,7 +227,8 @@ class ManualSelection:
             request = o.state.get('selectionRequest') or {}
             return bool(
                 request.get('kind') == 'switch'
-                and request.get('source') == 'mac'
+                # The owner's phone too (1.60, Andrew Oct 14: Prepare is one of JMe's phone items).
+                and request.get('source') in ('mac', 'phone')
                 and request.get('setupEndpoint') is True
                 and request.get('id') == o.state.get('requestId')
                 and request.get('model') == o.state.get('requestedModel')
@@ -134,8 +262,8 @@ class ManualSelection:
         issue = endpoint_issue(options)
         if issue and endpoint_issue(options + ['--local-endpoint']) is not None:
             return issue
-        if '--local-endpoint' not in options and source != 'mac':
-            return 'Open Optimizer → Overview on the Mac. Use Prepare, Start or Switch in the manual model controls to set up pre-warming before controlling models from your phone.'
+        if '--local-endpoint' not in options and source not in ('mac', 'phone'):
+            return 'Open Control → Now on the Mac, choose a model and Confirm to set up pre-warming before controlling models from your phone.'
         drained = fenced_drain(v['status'], v['disabled'], raw)
         if drained and (
             not live.get('provider', {}).get('online')
@@ -158,13 +286,20 @@ class ManualSelection:
                 or not live.get('provider', {}).get('online')
                 or not finite(raw.get('written_at'))
                 or not -5 < now - raw['written_at'] < 10
-                or not (many or same_selection(raw, v['model']))
             ):
                 return 'Waiting for fresh readings for the current provider session.'
+            if not (many or same_selection(raw, v['model'])):
+                # Fresh readings, and what Darkbloom serves is neither the launch agent's model
+                # nor provider.toml's list (inspect() takes the list when the daemon agrees).
+                return (
+                    'Darkbloom is serving a different model than its settings name. '
+                    'Restart Darkbloom on the Mac, then try again.'
+                )
             if many and not graceful_drain(raw):
                 # Without a graceful drain, `start` would cut off accepted requests.
-                return 'Darkbloom serves %d models. Run `darkbloom start` in Terminal and pick one model.' % len(
-                    raw.get('advertised_models')
+                return (
+                    'Darkbloom serves %d models. Update Darkbloom to switch models without '
+                    'interrupting work.' % len(raw.get('advertised_models'))
                 )
             # The roster's serving eligibility covers one model or a pair; a list only needs
             # this Mac's fresh match.
@@ -185,14 +320,62 @@ class ManualSelection:
         move = 'manual' if v['status'] == 'running' else None
         return o.environment_reason(check, now, manual=True, move=move)
 
+    def pause_refusal(self):
+        """Why no model can be picked on the running Darkbloom while a pause on battery or a
+        Darkbloom add-on's hold stands (guardian_pause.py, private), else None: the optimizer's
+        tick carries a queued pick out and is off for the pause, so the pick says so now rather
+        than waiting for the end of it."""
+        pause = getattr(self.o, 'pause_on_battery', None)
+        if pause is None:
+            return None
+        try:
+            return pause.pick_refusal()
+        except Exception:
+            log.exception('Pause on battery could not be asked about a pick')
+            return None
+
+    def autopilot_refusal(self, v):
+        """The refusal (AutopilotOwns / DarkbloomCantTakeCommands) a model change on this
+        inspected provider gets now, else None."""
+        control = getattr(self.o, 'provider_control', None)
+        reader = getattr(control, 'autopilot', None)
+        st = reader(v) if callable(reader) else None
+        return autopilot.refusal(st) if st else None
+
     def rows(self, v, source, live, raw, state, now, blocked=False):
         from optimizer import finite, memory_budget
+        from provider_reporting import observed_models
 
         o = self.o
         candidates = o.candidates({}, {}, live, state, manual=True)
         common = self.common_reason(v, source, live, raw, now)
+        if common is None and v.get('status') == 'running':
+            common = self.pause_refusal()
+        # Enrolled in Darkbloom Autopilot (any phase) or 0.9.15: no pick, Start of a model or
+        # replacement of a 3+ model list (each a `start --model`); the reason says why.
+        refused = self.autopilot_refusal(v)
+        # Switch stays usable while enrolled (Andrew, Oct 2): on the Mac, a model that passes
+        # every other check can be picked with "Turn off Autopilot and switch", which runs the
+        # card's own Turn off, then this pick (autopilot_view, switchTo). The owner's phone too
+        # since 1.60 (Turn off works there); not while an Autopilot command runs, not on 0.9.15.
+        after_autopilot = bool(
+            refused is not None
+            and getattr(refused, 'code', None) == autopilot.AutopilotOwns.code
+            and 'disable' in (getattr(refused, 'choices', None) or ())
+            and source in ('mac', 'phone')
+            and v.get('status') == 'running'
+            and not blocked
+        )
+        before_autopilot = common
+        if refused is not None:
+            common = str(refused)
         if blocked:
-            common = 'Wait for the current operation to finish, or cancel the queued switch first.'
+            # busy_state()'s words (who is changing models, to what); True from older callers.
+            common = (
+                blocked
+                if isinstance(blocked, str)
+                else 'Wait for the current operation to finish, or cancel the queued switch first.'
+            )
         local = {x.get('id'): x for x in o.local}
         catalog = {x.get('id'): x for x in o.catalog}
         result = []
@@ -202,6 +385,10 @@ class ManualSelection:
             else {'status': 'unknown', 'detail': ''}
         )
         reserve = configured_reserve_gb(o.home, v.get('options') or [])
+        # What Darkbloom advertises or has loaded here (its last daemon-state reading).
+        daemon = raw if isinstance(raw, dict) else {}
+        serving = set(observed_models(daemon.get('advertised_models')))
+        resident = serving | set(observed_models(daemon.get('warm_models')))
         for row in candidates:
             row = copy.deepcopy(row)
             model = row['id']
@@ -262,8 +449,29 @@ class ManualSelection:
             recovery = self.cache_plan(
                 v, live, state, budget, now, common is None and reason is None, authorization
             )
-            if not budget or budget['afterUnloadGB'] < budget['requiredGB']:
-                if not recovery['canAttempt']:
+            memory_only = False
+            # The model already loaded here is never short of memory for itself (QA b6324f57 #7).
+            loaded = v.get('status') == 'running' and serving == {model}
+            if not loaded and (not budget or budget['afterUnloadGB'] < budget['requiredGB']):
+                # A model this Mac never has room for: say so, not "close other workloads".
+                # "Never" by Darkbloom's default reserve, as everywhere (model_fit): a raised
+                # memory_reserve_gb only fails the live budget above, in its own words. Never for
+                # a model Darkbloom has advertised or loaded here: this Mac does load it.
+                too_big = None
+                if model not in resident:
+                    too_big = model_fit.too_big_reason(
+                        model,
+                        model_fit.catalog_weights_gb(spec),
+                        live.get('hardware', {}).get('memoryTotalGB'),
+                    )
+                if too_big:
+                    reason = reason or too_big
+                elif not recovery['canAttempt']:
+                    # Only BloomGauge's estimate holds a running switch: "Switch anyway" (Andrew,
+                    # Oct 4) may send it; Darkbloom's own load check decides.
+                    memory_only = bool(
+                        budget and reason is None and common is None and v.get('status') == 'running'
+                    )
                     reason = (
                         reason
                         or recovery['detail']
@@ -271,6 +479,7 @@ class ManualSelection:
                     )
             start_reason = common or reason
             switch_reason = common or reason
+            row['afterAutopilot'] = bool(after_autopilot and (before_autopilot or reason) is None)
             row.update(
                 canStart=v.get('status') == 'stopped' and start_reason is None,
                 startReason=start_reason
@@ -281,6 +490,7 @@ class ManualSelection:
                 if v.get('status') == 'running'
                 else 'Switch is available when the provider is running.',
                 requiresRuntimeVerification=runtime,
+                memoryShortOnly=memory_only,
                 loadBudget=budget,
                 cacheRecovery=recovery,
             )
@@ -295,23 +505,15 @@ class ManualSelection:
         value['providerControl']['endpointSetupRequired'] = (
             value['providerControl'].get('endpoint') == 'setup'
         )
+        value['busyKind'] = value['busyReason'] = None
         try:
             v = o.provider_control.inspect()
             with o.lock:
                 live = copy.deepcopy(o.live) or {}
                 raw = copy.deepcopy(o.raw)
                 state = copy.deepcopy(o.state)
-                blocked = bool(
-                    state.get('pending')
-                    or state.get('requestedModel')
-                    or o.worker
-                    and o.worker.is_alive()
-                    or o.warmup_worker
-                    and o.warmup_worker.is_alive()
-                    or o.command_lock.locked()
-                    or o.stop.is_set()
-                    or o.update_guard.active()
-                )
+                busy, blocked = self.busy_state(state)
+            value['busyKind'], value['busyReason'] = busy, blocked
             # Use the same inspected status/token for the response and eligibility.
             value['providerControl'].update(
                 status=v['status'],
@@ -336,9 +538,23 @@ class ManualSelection:
                 'startReason',
                 'canSwitch',
                 'switchReason',
+                'memoryShortOnly',
                 'cacheRecovery',
+                # The picker hides a retired model that isn't downloaded here and hasn't
+                # earned here in 14 days (manual-model-picker.tsx, hiddenModels).
+                'downloaded',
+                'retired',
+                # Enrolled in Autopilot: passes every check but Autopilot's (Turn off and switch).
+                'afterAutopilot',
             )
             value['models'] = [{k: row.get(k) for k in fields} for row in rows]
+            # The confirmation's line on the first paid request after this switch (R6, Oct 2).
+            try:
+                estimate = o.first_request_estimator(live, time.time())
+                for row in value['models']:
+                    row['firstRequest'] = estimate(row['id'])
+            except Exception:
+                log.exception('Could not estimate the first paid request')
             request = state.get('selectionRequest') or {}
             receipt = state.get('manualResult') or {}
             if request.get('id') and receipt.get('id') == request['id']:
@@ -350,9 +566,16 @@ class ManualSelection:
                     and (state.get('pending') or {}).get('requestId') == request['id']
                 ):
                     status = 'working'
+                from provider_reporting import observed_models
+
                 current = (
                     v['status'] == 'running'
-                    and same_selection(v['raw'], request['model'])
+                    and (
+                        set(observed_models(v['raw'].get('advertised_models')))
+                        == set(request['models'])
+                        if request.get('models')  # a Manual set (admit_set)
+                        else same_selection(v['raw'], request['model'])
+                    )
                     and receipt.get('session') == session_key(v['raw'])
                 )
                 if (
@@ -364,6 +587,12 @@ class ManualSelection:
                         k: receipt.get(k) for k in ('id', 'model', 'detail', 'at')
                     }
                     value['selectionResult'].update(status=status, kind=request['kind'])
+                    if receipt.get('models'):
+                        value['selectionResult']['models'] = list(receipt['models'])
+                    if receipt.get('status') == 'recovered':
+                        # Your pick couldn't load, so the model that was running is back: the
+                        # notice says so (its detail is the one-sentence reason).
+                        value['selectionResult']['recovered'] = True
             if v['status'] != 'running':
                 value['currentModel'] = None
                 value['warmup'] = {
@@ -386,6 +615,63 @@ class ManualSelection:
                     requiresRuntimeVerification=bool(row.get('requiresRuntimeVerification')),
                 )
         return value
+
+    def busy_state(self, state):
+        """(kind, words) while a pick can't be taken because something else is changing models,
+        else (None, None). Caller holds o.lock. kind: update, closing, switch, queued, warmup or
+        command; the words say who is busy, with what, and what to wait for."""
+        o = self.o
+        pending = state.get('pending') or {}
+        queued = state.get('requestedModel')
+        if o.update_guard.active():
+            return 'update', (
+                'BloomGauge is preparing an update. Try this model change again after it '
+                'finishes or is cancelled.'
+            )
+        if o.stop.is_set():
+            return 'closing', 'BloomGauge is closing. Try again after it reopens.'
+        if pending.get('kind') == 'model-slots':
+            return 'switch', (
+                'BloomGauge is restarting Darkbloom to apply Models held at once. You can pick a '
+                'model when it finishes.'
+            )
+        if pending:
+            from optimizer import shown, switching_by
+
+            target = shown(self.o, pending['model']) if pending.get('model') else 'a model'
+            by = switching_by(pending, state)
+            if by == 'you':
+                return 'switch', (
+                    'Your switch to %s is in progress. You can pick again when it finishes.'
+                    % target
+                )
+            who = {'manager': 'The Manager', 'optimizer': 'The Manager'}.get(by, 'BloomGauge')
+            same = pending.get('model') == pending.get('previous')
+            verb = 'restarting' if same else 'switching to'
+            return 'switch', (
+                '%s is %s %s. You can pick a model when it finishes.' % (who, verb, target)
+            )
+        if queued:
+            if (state.get('requestedKind') or '') == 'manual':
+                return 'queued', (
+                    'Your switch to %s is queued. Cancel it, or wait for it to finish.'
+                    % selection_label(queued)
+                )
+            return 'queued', (
+                'BloomGauge is about to switch back to %s. You can pick a model when it finishes.'
+                % selection_label(queued)
+            )
+        if o.warmup_worker and o.warmup_worker.is_alive():
+            model = (o.warmup or {}).get('model')
+            return 'warmup', (
+                'BloomGauge is checking that %s is warm. Try again in a few seconds.'
+                % (selection_label(model) if model else 'the model')
+            )
+        if o.worker and o.worker.is_alive() or o.command_lock.locked():
+            return 'command', (
+                'BloomGauge is finishing a Darkbloom command. Try again in a few seconds.'
+            )
+        return None, None
 
     def replay(self, data, source):
         o = self.o
@@ -431,10 +717,15 @@ class ManualSelection:
             }
         return value
 
-    def admit(self, data, source):
+    def admit(self, data, source, confirm=None):
+        """`confirm` (beta 59's Confirm, mode_confirm.py): {'commit': f(state, now), 'manager':
+        whether the Manager is on after it, 'runFor': the timed choices it allows, 'then': where a
+        timed run goes next}. Its commit runs inside this admission's one state change, after
+        every check passed: nothing is changed when a check refuses, and a failed save undoes
+        both."""
         o = self.o
         if (
-            set(data)
+            set(data) - {'trialHours', 'memoryOverride'}
             != {
                 'action',
                 'requestId',
@@ -448,6 +739,16 @@ class ManualSelection:
             raise ValueError(
                 'Refresh the model controls and review the selected model before sending this command.'
             )
+        # "Try X for 1, 2 or 4 h" (0: until you end it) with the Manager on: a trial, not a pin.
+        trial = data.get('trialHours') if 'trialHours' in data else None
+        override = data.get('memoryOverride', False)
+        if type(override) is not bool:
+            raise ValueError('Refresh the model controls and review the selected model before sending this command.')
+        if 'trialHours' in data and (
+            type(trial) is not int
+            or trial not in (0,) + tuple((confirm or {}).get('runFor') or manager_mod.TRIAL_HOURS)
+        ):
+            raise ValueError('Choose 1, 2 or 4 hours, or until you stop the trial.')
         if source not in ('mac', 'phone') or not isinstance(data['verifyRuntime'], bool):
             raise ValueError('Explicit runtime verification and a trusted source are required.')
         try:
@@ -455,6 +756,15 @@ class ManualSelection:
         except (ValueError, TypeError, AttributeError):
             raise ValueError('A valid request ID is required.') from None
         data = {**data, 'requestId': request_id}
+        # Who sent a model pick (the Mac window, the phone, or a Confirm that carries one): the
+        # switch readout says "You picked it", and this line says from where (Oct 20).
+        log.info(
+            'Model pick received: %s from %s, request %s%s',
+            data['model'] if isinstance(data['model'], str) else '?',
+            source,
+            request_id,
+            ' (with a Confirm)' if confirm else '',
+        )
         if (
             not isinstance(data['model'], str)
             or len(members(data['model'])) != 1
@@ -470,7 +780,19 @@ class ManualSelection:
             repeated = self.replay(data, source)
         if repeated:
             return None
+        # Event log only: once per pick, and only for one that passed the checks above (a retry
+        # of the same request, or a malformed one, is not a second pick).
+        bloom_events.emit(
+            'pick.received',
+            model=data['model'],
+            from_=source,
+            confirm=bool(confirm),
+            req=request_id,
+        )
         v = o.provider_control.inspect()
+        refused = self.autopilot_refusal(v)
+        if refused is not None:
+            raise refused  # with its code (autopilot.payload): nothing was queued or sent
         with o.lock:
             live = copy.deepcopy(o.live) or {}
             raw = copy.deepcopy(o.raw)
@@ -480,20 +802,12 @@ class ManualSelection:
         with o.lock:
             if self.replay(data, source):
                 return None
+            busy = self.busy_state(o.state)[1]
+            if busy:
+                # Expected while another change runs (a Manager move can start between the
+                # page's last reading and this click): refused with what to wait for.
+                raise Busy(busy)
             o.update_guard.require_available()
-            if (
-                o.state.get('pending')
-                or o.state.get('requestedModel')
-                or o.worker
-                and o.worker.is_alive()
-                or o.warmup_worker
-                and o.warmup_worker.is_alive()
-                or o.command_lock.locked()
-                or o.stop.is_set()
-            ):
-                raise ValueError(
-                    'Wait for the current operation to finish, or cancel the queued switch first.'
-                )
             if (
                 v['version'] != data['expectedProvider']
                 or v['controlVersion'] != o.control_version()
@@ -508,7 +822,10 @@ class ManualSelection:
             kind = 'start' if v['status'] == 'stopped' else 'switch'
             # Replacing a 3+ model selection starts the pick directly (run_start).
             replace = kind == 'switch' and restart_pick(v, raw)
-            if not row or not row['canStart' if kind == 'start' else 'canSwitch']:
+            anyway = bool(
+                override and row and kind == 'switch' and not replace and row.get('memoryShortOnly')
+            )
+            if not row or not (row['canStart' if kind == 'start' else 'canSwitch'] or anyway):
                 raise ValueError(
                     (row or {}).get('startReason' if kind == 'start' else 'switchReason')
                     or 'This model cannot be selected from the current provider state.'
@@ -518,8 +835,60 @@ class ManualSelection:
                     'Confirm runtime verification for this selected model before starting or switching.'
                 )
             setup = '--local-endpoint' not in v['options']
+            manager = getattr(o, 'manager', None)
+            # With the Manager off the trial is BloomGauge's own (optimizer.manual_trial_tick):
+            # the same switch as a pick, then the same switch back once the time is up.
+            manager_trial = trial is not None and (
+                bool(confirm['manager'])
+                if confirm is not None
+                else bool(manager and manager.active())
+            )
+            if trial is not None:
+                if kind != 'switch':
+                    raise ValueError('Darkbloom is stopped. Start a model first, then try another.')
+                if replace and not manager_trial:
+                    # With the Manager off, a pick sent as a Start (several models served, or a
+                    # fenced drain) never reaches switch_done's trial hook: refuse rather than
+                    # wait forever. The Manager's own trial starts from its resume on any path.
+                    raise ValueError(
+                        'A trial can’t start while Darkbloom serves several models. '
+                        'Pick the model without a trial to run only it, then try another.'
+                    )
+                if model_is_current(v, data['model'], replace):
+                    raise ValueError(
+                        '%s is already running, so there is nothing to try.'
+                        % manager_mod.model_name(o, data['model'])
+                    )
+                home = ((o.state.get('manager') or {}).get('home') or {}).get('model')
+                if manager_trial and data['model'] == home:
+                    raise ValueError(
+                        '%s is the model the Manager runs, so there is nothing to try. Choose it on Run instead.'
+                        % manager_mod.model_name(o, data['model'])
+                    )
+            # The model Darkbloom already serves, picked while it finishes a request behind a drain
+            # that timed out (Oct 24): a start now drains again behind that same request, for
+            # another 10 minutes at $0. Under the Manager it is a pick of the current model (the
+            # Manager repairs the drain); with it off nothing is sent until the request ends
+            # (held_tick). Only for a drain BloomGauge may repair, which auto_force_tick bounds.
+            held = bool(
+                replace
+                and trial is None
+                and not serving_list(v, raw)
+                and data['model'] == v['model']
+                and not setup
+                and raw.get('inference_active') is True
+                and manager is not None
+                and manager.repairable(raw)
+            )
+            if held:
+                replace = False
+                held = not (
+                    bool(confirm['manager']) if confirm is not None else manager.active()
+                )
             before = copy.deepcopy(o.state)
             now = time.time()
+            if confirm is not None:
+                confirm['commit'](o.state, now)  # the mode, in this same state change
             model = data['model']
             request = {
                 'id': request_id,
@@ -536,10 +905,43 @@ class ManualSelection:
                 + [{'id': request_id, 'body': data, 'source': source, 'kind': kind}]
             )[-32:]
             o.state['selectionRequest'] = copy.deepcopy(request)
-            unchanged = kind == 'switch' and not replace and model == v['model'] and not setup
-            # Under the manager a manual pick becomes the pin and automatic control resumes after it.
-            manager = getattr(o, 'manager', None)
-            resume = bool(manager and manager.manual_queued(request_id, model, unchanged))
+            unchanged = (
+                kind == 'switch' and not replace and model == v['model'] and not setup and not held
+            )
+            # Under the manager a manual pick becomes the pin and automatic control resumes after
+            # it; a trial's pick starts the trial instead (manager.start_trial).
+            resume = bool(
+                manager
+                and manager.manual_queued(
+                    request_id, model, unchanged, trial=trial, current=v['model']
+                )
+            )
+            # Any pick ends an earlier trial of yours; a trial with the Manager off is recorded
+            # here and starts when its switch lands (optimizer.switch_done's manualTrial hook).
+            o.state.pop('manualTrial', None)
+            o.state.pop('heldPick', None)
+            if held:
+                # The start the pick would send, sent once by held_tick when the request ends.
+                o.state['heldPick'] = {
+                    'request': {**request, 'replace': True},
+                    'data': copy.deepcopy(data),
+                    'session': session_key(v['raw']),
+                    'at': now,
+                }
+            if trial is not None and not resume:
+                o.state['manualTrial'] = {
+                    'id': request_id,
+                    'model': model,
+                    'from': v['model'],
+                    'hours': trial or None,
+                    'at': now,
+                    'startedAt': None,
+                    'until': None,
+                    'ended': False,
+                    **({'then': confirm['then']} if (confirm or {}).get('then') else {}),
+                }
+            if bool(resume and unchanged) != (o.state.get('mode') != 'observe'):
+                bloom_events.hint('pick')  # only if it flips the mode; a Confirm's hint stands
             o.state.update(
                 mode='demand' if resume and unchanged else 'observe',
                 account=live['account'],
@@ -553,7 +955,6 @@ class ManualSelection:
             )
             o.state.pop('demandProposal', None)
             o.state.pop('rollbackModel', None)
-            o.cancel_combo('Manual selection paused automatic switching.')
             o.state['manualResult'] = {
                 'id': request_id,
                 'model': model,
@@ -563,7 +964,9 @@ class ManualSelection:
                 else 'working'
                 if kind == 'start' or replace
                 else 'queued',
-                'detail': 'This model is already selected. It is now your pick; automatic control continues.'
+                'detail': held_text(o, model)
+                if held
+                else 'This model is already selected. It is now your pick; automatic control continues.'
                 if unchanged and resume
                 else 'This model is already selected. Automatic switching is paused.'
                 if unchanged
@@ -576,6 +979,15 @@ class ManualSelection:
                 if replace and serving_list(v, raw)
                 else 'Starting Darkbloom again with the selected model and verifying readiness.'
                 if replace
+                else 'Switch queued. Once it is ready the trial starts: %s, then back to %s.'
+                % (
+                    'for %s' % manager_mod.hours_text(trial) if trial else 'until you end it',
+                    manager_mod.model_name(o, trial_from(o.state) if resume else v['model']),
+                )
+                if trial is not None
+                else 'Switch queued. Once it is ready it becomes your pick, and the Manager keeps '
+                'it running.'
+                if resume
                 else 'Manual switch queued. Automatic switching is paused.',
                 'session': session_key(v['raw']) if unchanged else None,
             }
@@ -586,7 +998,7 @@ class ManualSelection:
                     'requestId': request_id,
                     'at': now,
                 }
-            elif not unchanged:
+            elif not unchanged and not held:
                 from optimizer import launch_signature
 
                 o.state.update(
@@ -595,6 +1007,7 @@ class ManualSelection:
                     requestId=request_id,
                     requestedAt=now,
                     requestedVerifyRuntime=data['verifyRuntime'],
+                    requestedMemoryOverride=request_id if anyway else None,
                     expectedModel=v['model'],
                     requestedSession=session_key(v['raw']),
                     requestedLaunchSignature=launch_signature(v['options'], v['environment']),
@@ -609,6 +1022,8 @@ class ManualSelection:
                 except Exception:
                     pass
                 raise
+            if unchanged:
+                bloom_events.emit('pick.done', model=model, req=request_id, status='unchanged')
             o.proposal = None
             o.next_switch = None
             o.status = (
@@ -630,6 +1045,535 @@ class ManualSelection:
                 )
                 o.worker.start()
         return None
+
+    def held_tick(self, now):
+        """A pick admit held (state['heldPick']) while Darkbloom finished a request: once that
+        request ends, the one `darkbloom start` the pick would have sent (run_start), which also
+        turns launchd's restart-on-crash back on. Dropped, sending nothing, when anything changed
+        first: the mode, the pick, the provider session, or the drain (auto_force_tick's restart
+        at 20 minutes ends both). True when it started the pick."""
+        o = self.o
+        with o.lock:
+            held = o.state.get('heldPick')
+            if not isinstance(held, dict):
+                return False
+            held = copy.deepcopy(held)
+            raw = copy.deepcopy(o.raw) or {}
+            live = copy.deepcopy(o.live) or {}
+        request = held.get('request') or {}
+        v = o.provider_control.inspect()
+        with o.lock:
+            if o.state.get('heldPick') != held:
+                return False
+            result = o.state.get('manualResult') or {}
+            mine = result.get('id') == request.get('id')
+            done = None
+            if o.state.get('mode') != 'observe':
+                done = ('cancelled', 'Automatic control is on, so the Manager reopens Darkbloom.')
+            elif (o.state.get('selectionRequest') or {}).get('id') != request.get('id'):
+                done = ('cancelled', None)
+            elif session_key(raw) != held.get('session') or not fenced_drain(
+                v['status'], v.get('disabled'), raw
+            ):
+                serving = (
+                    v['status'] == 'running'
+                    and v['model'] == request.get('model')
+                    and not fenced_drain(v['status'], v.get('disabled'), raw)
+                )
+                done = (
+                    ('unchanged', 'Darkbloom is taking work again on %s. Automatic switching is '
+                     'paused.' % manager_mod.model_name(o, request.get('model')))
+                    if serving
+                    else ('cancelled', 'Darkbloom changed while your pick waited, so nothing was '
+                          'sent. Pick a model again if you need to.')
+                )  # fmt: skip
+            if done is not None:
+                o.state.pop('heldPick', None)
+                if mine and done[1]:
+                    o.state['manualResult'] = {
+                        **result,
+                        'status': done[0],
+                        'detail': done[1],
+                        'at': now,
+                        'session': session_key(raw) if done[0] == 'unchanged' else None,
+                    }
+                o.save()
+                return False
+            # Still finishing the request, or something else is changing models: wait.
+            if (
+                raw.get('inference_active') is not False
+                or self.busy_state(o.state)[1]
+                or (o.worker and o.worker.is_alive())
+                or o.update_guard.active()
+            ):
+                return False
+            o.state.pop('heldPick', None)
+            o.state['selectionRequest'] = copy.deepcopy(request)
+            o.state['pending'] = {
+                'kind': 'manual-start',
+                'model': request['model'],
+                'requestId': request['id'],
+                'at': now,
+            }
+            o.state['manualResult'] = {
+                **result,
+                'status': 'working',
+                'detail': 'The request finished. Starting Darkbloom again with %s and verifying '
+                'readiness.' % manager_mod.model_name(o, request['model']),
+                'at': now,
+                'session': None,
+            }
+            o.save()
+            o.status = 'starting'
+            o.detail = o.state['manualResult']['detail']
+            o.warmup = {}
+            o.worker = threading.Thread(
+                target=self.run_start,
+                args=(
+                    copy.deepcopy(request),
+                    copy.deepcopy(held.get('data') or {}),
+                    copy.deepcopy(v),
+                    live.get('account'),
+                    live.get('device'),
+                ),
+                daemon=True,
+            )
+            o.worker.start()
+        log.info('Held pick sent: %s, request %s', request['model'], request['id'])
+        return True
+
+    # ---- beta 59: a Manual set of 2 or more models ----
+
+    def action_set(self, data, source):
+        self.admit_set(data, source)
+        return self.o.manual_snapshot(remote=source == 'phone')
+
+    def admit_set(self, data, source, confirm=None):
+        """Your Manual set (beta 59): 2 to MAX_SET models from the current list, started together
+        by one `darkbloom start` (run_set) with the Manager off. Memory short is allowed (Andrew,
+        Oct 8: warn, don't block): Darkbloom loads what fits and the rest on demand. The same
+        target binding as a single pick (admit): the provider, session, account and device the
+        page saw, Autopilot's refusal, nothing else changing models."""
+        o = self.o
+        if set(data) != SET_KEYS or data.get('action') != 'select-set':
+            raise ValueError(
+                'Refresh the model controls and review the selected models before sending this command.'
+            )
+        if source not in ('mac', 'phone') or not isinstance(data['verifyRuntime'], bool):
+            raise ValueError('Explicit runtime verification and a trusted source are required.')
+        try:
+            request_id = str(uuid.UUID(data['requestId']))
+        except (ValueError, TypeError, AttributeError):
+            raise ValueError('A valid request ID is required.') from None
+        models = data['models']
+        if (
+            not isinstance(models, list)
+            or not 2 <= len(models) <= MAX_SET
+            or any(
+                not isinstance(m, str) or not 0 < len(m) <= 200 or len(members(m)) != 1
+                for m in models
+            )
+            or len(set(models)) != len(models)
+        ):
+            raise ValueError('Choose 2 to %d models from the current list.' % MAX_SET)
+        if not all(
+            isinstance(data[k], str) and 0 < len(data[k]) <= 128
+            for k in ('expectedProvider', 'expectedSession')
+        ):
+            raise ValueError('Refresh the provider state before selecting models.')
+        data = {**data, 'requestId': request_id}
+        with o.lock:
+            if self.replay(data, source):
+                return None
+        # Event log only: once per pick, after the checks above (see admit).
+        bloom_events.emit(
+            'pick.received',
+            model=models[0],
+            from_=source,
+            confirm=bool(confirm),
+            req=request_id,
+        )
+        v = o.provider_control.inspect()
+        refused = self.autopilot_refusal(v)
+        if refused is not None:
+            raise refused  # with its code (autopilot.payload): nothing was queued or sent
+        with o.lock:
+            live = copy.deepcopy(o.live) or {}
+            raw = copy.deepcopy(o.raw)
+            state = copy.deepcopy(o.state)
+        rows = {x['id']: x for x in self.rows(v, source, live, raw, state, time.time())}
+        for model in models:
+            row = rows.get(model)
+            name = manager_mod.model_name(o, model)
+            if not row or not row.get('available'):
+                raise ValueError(
+                    (row or {}).get('reason') or '%s can’t be selected right now.' % name
+                )
+            if row['cacheRecovery']['needed']:
+                raise ValueError('Start %s on its own first: its files need a cache cleanup.' % name)
+            if row['requiresRuntimeVerification'] and not data['verifyRuntime']:
+                raise ValueError(
+                    'Confirm runtime verification for the selected models before starting them.'
+                )
+        with o.lock:
+            if self.replay(data, source):
+                return None
+            busy = self.busy_state(o.state)[1]
+            if busy:
+                raise Busy(busy)
+            o.update_guard.require_available()
+            if (
+                v['version'] != data['expectedProvider']
+                or v['controlVersion'] != o.control_version()
+                or data['expectedSession'] != session_key(v['raw'])
+                or data['expectedSession'] != session_key(o.raw)
+                or live.get('account') != (o.live or {}).get('account')
+                or live.get('device') != (o.live or {}).get('device')
+            ):
+                raise ValueError(
+                    'The provider or account changed. Refresh and review the selected models again.'
+                )
+            from provider_reporting import observed_models
+
+            running = v['status'] != 'stopped'
+            now = time.time()
+            label = ' + '.join(manager_mod.model_name(o, m) for m in models)
+            before = copy.deepcopy(o.state)
+            if confirm is not None:
+                confirm['commit'](o.state, now)  # the mode, in this same state change
+            o.state['selectionRequests'] = (
+                o.state.get('selectionRequests', [])
+                + [{'id': request_id, 'body': data, 'source': source, 'kind': 'start'}]
+            )[-32:]
+            unchanged = running and set(observed_models(raw.get('advertised_models'))) == set(models)
+            o.state.pop('manualTrial', None)
+            if o.state.get('mode') != 'observe':
+                bloom_events.hint('pick')
+            o.state.update(
+                mode='observe',  # Manual: the Manager is off
+                account=live['account'],
+                device=live['device'],
+                requestedModel=None,
+                requestedKind=None,
+                requestId=None,
+                requestedAt=None,
+                requestedSession=None,
+                requestedLaunchSignature=None,
+                modeChangedAt=now,
+            )
+            o.state.pop('demandProposal', None)
+            o.state.pop('rollbackModel', None)
+            # Where a pair that never loads goes back to: the model serving right now (or, for a
+            # pick made while an earlier one has not loaded, the one that served before that).
+            # Nothing for a pick that changes nothing, a Mac serving nothing, or more than two
+            # models.
+            try:
+                seen = session_key(v['raw']) == getattr(
+                    getattr(o, 'manager', None), 'warm_session', 0
+                )
+                origin = manager_mod.pick_origin(
+                    v['raw'], models, request_id, now, seen, o.state.get('pickFrom')
+                )
+            except Exception:
+                log.exception('Could not note what ran before the pick')  # the pick goes on
+                origin = None
+            if origin:
+                o.state['pickFrom'] = origin
+            else:
+                o.state.pop('pickFrom', None)
+            request = {
+                'id': request_id,
+                'model': models[0],
+                'models': list(models),
+                'kind': 'start',
+                'source': source,
+                'at': now,
+                'setupEndpoint': '--local-endpoint' not in v['options'],
+            }
+            if running:
+                request['replace'] = True
+            o.state['selectionRequest'] = copy.deepcopy(request)
+            if unchanged and not request['setupEndpoint']:
+                o.state['manualSet'] = {'id': request_id, 'models': list(models), 'at': now}
+                o.state['manualResult'] = {
+                    'id': request_id,
+                    'model': models[0],
+                    'models': list(models),
+                    'at': now,
+                    'status': 'unchanged',
+                    'detail': 'These models are already running. The Manager is off.',
+                    'session': session_key(v['raw']),
+                }
+            else:
+                o.state['manualResult'] = {
+                    'id': request_id,
+                    'model': models[0],
+                    'models': list(models),
+                    'at': now,
+                    'status': 'working',
+                    'detail': 'Starting Darkbloom with %s.' % label,
+                    'session': None,
+                }
+                o.state['pending'] = {
+                    'kind': 'manual-start',
+                    'model': models[0],
+                    'models': list(models),
+                    'requestId': request_id,
+                    'at': now,
+                }
+            try:
+                o.save()
+                o.automatic_control.cancel('Manual selection cancelled automatic switching.')
+            except Exception:
+                o.state = before
+                try:
+                    o.save()
+                except Exception:
+                    pass
+                raise
+            o.proposal = None
+            o.next_switch = None
+            o.detail = o.state['manualResult']['detail']
+            if o.state['manualResult']['status'] == 'unchanged':
+                bloom_events.emit('pick.done', model=models[0], req=request_id, status='unchanged')
+                o.status = 'observing'
+                return None
+            o.status = 'starting'
+            o.warmup = {}
+            o.worker = threading.Thread(
+                target=self.run_set,
+                args=(
+                    copy.deepcopy(request),
+                    copy.deepcopy(data),
+                    copy.deepcopy(v),
+                    live['account'],
+                    live['device'],
+                ),
+                daemon=True,
+            )
+            o.worker.start()
+        return None
+
+    def verify_set(self, models, previous_session, timeout=SET_VERIFY_SECONDS):
+        """Wait for set_verified on the daemon's own state; False at the deadline, on a load error
+        or when BloomGauge stops."""
+        o = self.o
+        deadline = time.time() + timeout
+        while not o.stop.is_set() and time.time() < deadline:
+            try:
+                raw = o.read_state()
+            except Exception:
+                raw = {}
+            if raw.get('last_model_load_error') and raw.get('started_at') != previous_session:
+                return False
+            if set_verified(raw, models, previous_session, time.time()):
+                with o.lock:
+                    o.raw = copy.deepcopy(raw)
+                return True
+            o.stop.wait(2)
+        if time.time() >= deadline:
+            bloom_events.emit(
+                'op.timeout', step='readiness', waited=timeout, code='readiness-timeout'
+            )
+        return False
+
+    def recover_set(self, models):
+        """After a set start where none of the models became ready (run_set, inside its command
+        lock): when that left Darkbloom stopped or drained, ONE plain `darkbloom restart` through
+        the restart budget, which starts whatever list Darkbloom kept or restored (provider.toml).
+        Never --model, never another model (BK Main and BK Guardian, Oct 9). True when it was
+        sent; a Darkbloom that runs is the Guardian's to judge, not a reason to restart it."""
+        o = self.o
+        try:
+            from guardian_modes import enabled as keep_earning
+
+            with o.lock:
+                if not keep_earning(o.state):
+                    return False  # Keep this Mac earning is off: nothing restarts by itself
+        except ImportError:
+            pass  # the public build has no Guardian: as before
+        try:
+            v = o.provider_control.inspect()
+            raw = v['raw'] if isinstance(v.get('raw'), dict) else {}
+            stopped = v['status'] != 'running'
+            if not stopped and not manager_mod.closed(raw):
+                return False
+            why = (
+                'Your models did not become ready and Darkbloom is %s: starting it again with '
+                'the list it kept.' % ('stopped' if stopped else 'drained')
+            )
+            refused = o.guardian_check(
+                'manual.set-recover',
+                'recovery',
+                why,
+                raw=raw,
+                record=True,
+                action='start' if stopped else 'restart',
+                down=True,
+                plain=True,
+            )
+            if refused:
+                log.info('Set recovery not sent: %s', refused)
+                return False
+            o.restart_service(
+                'manual.set-recover',
+                why,
+                raw=raw,
+                options=v.get('options'),
+                environment=v.get('environment'),
+            )
+            return True
+        except Exception:
+            log.exception('Manual set recovery failed')
+            return False
+
+    def set_failed_text(self, request):
+        """What a set start that never became ready says. A pair you picked while another model
+        served has a way back (state['pickFrom']): with Keep this Mac earning on, the Guardian
+        sends the Mac to it if the pair can't load (manager.pick_back). Otherwise BloomGauge
+        starts no other model."""
+        o = self.o
+        try:
+            from guardian_modes import enabled as keep_earning
+        except ImportError:  # the public build has no Guardian
+            keep_earning = None
+        try:
+            warm = o.read_state().get('warm_models')
+        except Exception:
+            warm = None
+        warm = set(warm) if isinstance(warm, list) else set()
+        with o.lock:
+            origin = o.state.get('pickFrom')
+            before = (
+                origin.get('from')
+                if keep_earning
+                and keep_earning(o.state)
+                and isinstance(origin, dict)
+                and origin.get('id') == request['id']
+                and not warm & set(request.get('models') or ())  # one of them serves: it stays
+                else None
+            )
+        if not before:
+            return (
+                'Darkbloom started, but none of these models became ready. BloomGauge '
+                'didn’t start any other model.'
+            )
+        return (
+            'Darkbloom started, but none of these models became ready. If they can’t load, '
+            'BloomGauge goes back to %s, which %s serving before.'
+            % (
+                ' + '.join(manager_mod.model_name(o, m) for m in members(before)),
+                'was' if len(members(before)) == 1 else 'were',
+            )
+        )
+
+    def run_set(self, request, data, expected, account, device):
+        """admit_set's worker: rechecks the target, then one `darkbloom start` with every model
+        of the set (Optimizer.command_models), then verify_set. A failure starts no other model
+        itself (the Guardian's way back to the model before is manager.pick_back); Darkbloom may
+        restore provider.toml's list (multi_model_notice)."""
+        from optimizer import ExternalChange, DemandDeferred
+
+        o = self.o
+        models = request['models']
+        label = ' + '.join(manager_mod.model_name(o, m) for m in models)
+        status = 'failed'
+        detail = 'The selected models could not be verified. Refresh before trying again.'
+        refusal = None
+        recovered = False
+        result_session = None
+        try:
+            with o.command_lock:
+                current = o.provider_control.inspect()
+                if not self.same_stopped_context(current, expected, account, device, request):
+                    raise ValueError(
+                        'The provider, account or request changed before start. No command was sent.'
+                    )
+                refused = self.autopilot_refusal(current)
+                if refused is not None:
+                    raise refused
+                for model in models:
+                    o.verify_local_target(model, current['options'])
+                final = o.provider_control.inspect()
+                if not self.same_stopped_context(final, expected, account, device, request):
+                    raise ValueError('The provider changed before dispatch. No command was sent.')
+                options = list(current['options'])
+                if request['setupEndpoint']:
+                    options.append('--local-endpoint')
+                self.start_progress(request, 'Starting Darkbloom with %s.' % label)
+                with o.lock:
+                    o.warmup = {}
+                    o.next_identity = 0
+                    o.previous = None
+                    o.idle_since = None
+                o.guardian_check(
+                    'manual.start',
+                    'manual',
+                    'Your model pick.',
+                    target=models[0],
+                    raw=current['raw'],
+                    record=True,
+                    action='restart' if request.get('replace') else 'start',
+                )
+                o.command_models(models, options, current['environment'], label)
+                if not self.verify_set(models, expected['raw'].get('started_at')):
+                    recovered = self.recover_set(models)
+                    raise ValueError(self.set_failed_text(request))
+                status = 'completed'
+                with o.lock:
+                    result_session = session_key(o.raw)
+                detail = '%s running. Darkbloom loads them as requests come in.' % label
+        except autopilot.REFUSED as error:
+            status, detail, refusal = 'cancelled', str(error), error
+        except DemandDeferred:
+            detail = 'A selected model’s files or the current catalog could not be verified. Refresh the model list and retry.'
+        except (ValueError, ExternalChange) as error:
+            detail = str(error)
+        except Exception:
+            log.exception('Manual set start failed')  # CLI output never enters responses
+        finally:
+            done = status == 'completed'
+            if not done and refusal is None:
+                detail = multi_model_notice(o.home, expected['options']) or detail
+            if recovered:
+                detail += ' It started Darkbloom again with the list it kept.'
+            with o.lock:
+                o.state['manualResult'] = {
+                    'id': request['id'],
+                    'model': request['model'],
+                    'models': list(models),
+                    'kind': 'start',
+                    'status': status,
+                    'detail': detail,
+                    'at': time.time(),
+                    'session': result_session,
+                }
+                if refusal is not None:
+                    o.state['manualResult']['refusal'] = refusal.payload()
+                if (o.state.get('pending') or {}).get('requestId') == request['id']:
+                    o.state.pop('pending', None)
+                if o.state.get('mode') != 'observe':
+                    bloom_events.hint('pick-done')
+                o.state['mode'] = 'observe'
+                if done:
+                    o.state['manualSet'] = {
+                        'id': request['id'],
+                        'models': list(models),
+                        'at': time.time(),
+                    }
+                    o.state['expectedModel'] = None
+                    o.state['lastSwitchAt'] = time.time()
+                    o.state.pop('pickFrom', None)  # loaded: nothing to go back from
+                manager = getattr(o, 'manager', None)
+                if manager:
+                    manager.manual_finished(request['id'], request['model'], status)
+                o.status = 'observing'
+                o.detail = detail
+                o.next_identity = 0
+                o.next_discovery = 0
+                o.previous = None
+                o.idle_since = None
+                o.save()
 
     def same_stopped_context(self, current, expected, account, device, request):
         o = self.o
@@ -717,10 +1661,10 @@ class ManualSelection:
                 'Runtime requirements changed before cleanup. Review the selected model again.'
             )
         if not row or not row['cacheRecovery']['canAttempt']:
-            raise ValueError(
-                (row or {}).get('startReason')
-                or 'Cache cleanup is no longer available. No cleanup was sent.'
+            reason = (row or {}).get('startReason') or (
+                'Cache cleanup is no longer available. No cleanup was sent.'
             )
+            raise ValueError(reason)
         # Cache cleanup ownership is durable before dispatch. The shared field
         # enforces the existing running/stopped ten-minute cooldown.
         now = time.time()
@@ -730,7 +1674,11 @@ class ManualSelection:
                 raise ValueError(
                     'Cache cleanup was already attempted for this request. Refresh its result.'
                 )
-            if isinstance(last.get('at'), (int, float)) and now - last['at'] < 600:
+            if (
+                isinstance(last.get('at'), (int, float))
+                and now - last['at'] < 600
+                and cleanup_ran(last)  # not one that never ran or found nothing to clear (P-5)
+            ):
                 raise ValueError('Cache cleanup is cooling down. Try again after ten minutes.')
             o.state['cacheRecovery'] = {
                 'requestId': request['id'],
@@ -741,63 +1689,67 @@ class ManualSelection:
                 'detail': 'Clearing file cache once before the selected start.',
             }
             o.save()
-        self.start_progress(
-            request, 'Clearing reclaimable file cache once before starting the selected model.'
-        )
-        # Revalidate after persistence as well as after slow permission checking.
-        current = o.provider_control.inspect()
-        if not self.same_stopped_context(current, expected, account, device, request):
-            raise ValueError(
-                'The provider or selected request changed before cache cleanup. No cleanup was sent.'
+        with unsent_cleanup(o, request['id']):
+            self.start_progress(
+                request, 'Clearing reclaimable file cache once before starting the selected model.'
             )
-        with o.lock:
-            live = copy.deepcopy(o.live) or {}
-            raw = copy.deepcopy(o.raw)
-            state = copy.deepcopy(o.state)
-        # Ignore only this request's just-persisted cooldown marker while
-        # rechecking all current target, host and cache evidence at dispatch.
-        state['cacheRecovery'] = {}
-        final_row = next(
-            (
-                x
-                for x in self.rows(current, request['source'], live, raw, state, time.time())
-                if x['id'] == request['model']
-            ),
-            None,
-        )
-        if (
-            not final_row
-            or not final_row['canStart']
-            or final_row['requiresRuntimeVerification']
-            and not verify_runtime
-        ):
-            raise ValueError(
-                (final_row or {}).get('startReason')
-                or 'Resources changed before cache cleanup. No cleanup was sent.'
-            )
-        if not final_row['cacheRecovery']['needed']:
-            with o.lock:
-                o.state['cacheRecovery'].update(
-                    status='not-needed',
-                    detail='Memory became available before cleanup; no cleanup was run.',
+            # Revalidate after persistence as well as after slow permission checking.
+            current = o.provider_control.inspect()
+            if not self.same_stopped_context(current, expected, account, device, request):
+                raise ValueError(
+                    'The provider or selected request changed before cache cleanup. No cleanup was sent.'
                 )
-                o.save()
-            return
-        if not final_row['cacheRecovery']['canAttempt']:
-            raise ValueError(
-                'Current file-cache evidence no longer supports cleanup. No cleanup was sent.'
+            with o.lock:
+                live = copy.deepcopy(o.live) or {}
+                raw = copy.deepcopy(o.raw)
+                state = copy.deepcopy(o.state)
+            # Ignore only this request's just-persisted cooldown marker while
+            # rechecking all current target, host and cache evidence at dispatch.
+            state['cacheRecovery'] = {}
+            final_row = next(
+                (
+                    x
+                    for x in self.rows(current, request['source'], live, raw, state, time.time())
+                    if x['id'] == request['model']
+                ),
+                None,
             )
+            if (
+                not final_row
+                or not final_row['canStart']
+                or final_row['requiresRuntimeVerification']
+                and not verify_runtime
+            ):
+                raise ValueError(
+                    (final_row or {}).get('startReason')
+                    or 'Resources changed before cache cleanup. No cleanup was sent.'
+                )
+            if not final_row['cacheRecovery']['needed']:
+                with o.lock:
+                    o.state['cacheRecovery'].update(
+                        status='not-needed',
+                        detail='Memory became available before cleanup; no cleanup was run.',
+                    )
+                    o.save()
+                return
+            if not final_row['cacheRecovery']['canAttempt']:
+                raise ValueError(
+                    'Current file-cache evidence no longer supports cleanup. No cleanup was sent.'
+                )
+            o.guardian_purge('manual.start-purge', manual=True, why='Your start of a stopped model.')
         try:
             clear_file_cache(o.runner)
         except CacheRecoveryError as error:
+            failure = failure_fields(error, lambda: self.permission_status(force=True))
             with o.lock:
-                o.state['cacheRecovery'].update(status='failed', detail=str(error))
+                o.state['cacheRecovery'].update(failure)
                 o.save()
-            self.permission = None
+            with self.permission_lock:
+                self.permission = None
             detail = (
-                'Cache cleanup needs authorization on this Mac. Enable cache cleanup, then review the selected model again.'
-                if error.code == 'cache-permission'
-                else str(error)
+                'Cache cleanup needs authorization on this Mac. Enable cache cleanup in Model & service details on Control → Now, then review the selected model again.'
+                if failure['code'] == 'cache-permission'
+                else failure['detail']
             )
             raise ValueError(detail + ' The provider remains stopped.') from None
         cleared_at = time.time()
@@ -850,6 +1802,7 @@ class ManualSelection:
         status = 'failed'
         detail = 'The selected start could not be verified. Refresh its status before trying again.'
         result_session = None
+        refusal = None  # Darkbloom Autopilot or 0.9.15 refused it: nothing was sent
         # A running 3+ model selection is replaced the same way (serving_list): its rows say
         # canSwitch/switchReason, a stopped provider's canStart/startReason.
         can, why = ('canSwitch', 'switchReason') if request.get('replace') else ('canStart', 'startReason')
@@ -860,6 +1813,9 @@ class ManualSelection:
                     raise ValueError(
                         'The provider, account or request changed before start. No command was sent.'
                     )
+                refused = self.autopilot_refusal(current)  # enrolled since the pick, or 0.9.15
+                if refused is not None:
+                    raise refused
                 o.verify_local_target(request['model'], current['options'])
                 # Slow catalog/file verification must not authorize a later
                 # changed process, source, request, power or memory state.
@@ -933,19 +1889,34 @@ class ManualSelection:
                     o.next_identity = 0
                     o.previous = None
                     o.idle_since = None
+                # The user's own start: recorded for the timeline, never refused; it lifts a
+                # paused restart budget (guardian_budget).
+                o.guardian_check(
+                    'manual.start',
+                    'manual',
+                    'Your model pick.',
+                    target=request['model'],
+                    raw=current['raw'],
+                    record=True,
+                    action='restart' if request.get('replace') else 'start',
+                )
                 o.command(request['model'], options, current['environment'])
+                began = time.time()
                 if not o.verify_started(
                     request['model'],
                     expected['raw'].get('started_at'),
                     360,
                     o.started_launch(options, current['environment']),
                 ):
+                    note_readiness_timeout(o, began)
                     raise ValueError(
                         'The selected model started but readiness could not be verified. Automatic switching remains paused; no other model was started.'
                     )
                 status = 'completed'
                 result_session = getattr(o, 'verification_session', None) or o.warmup.get('session')
-                detail = 'The selected model is warm and ready. Automatic switching remains paused.'
+                detail = 'The selected model is loaded. Automatic switching remains paused.'
+        except autopilot.REFUSED as error:
+            status, detail, refusal = 'cancelled', str(error), error
         except DemandDeferred:
             detail = 'The selected model’s downloaded files or current catalog could not be verified. Refresh the model list and retry.'
         except (ValueError, ExternalChange) as error:
@@ -954,9 +1925,9 @@ class ManualSelection:
             pass  # CLI output, paths and credentials never enter responses.
         finally:
             done = status == 'completed'
-            if request['setupEndpoint']:
+            if request['setupEndpoint'] and refusal is None:
                 detail = o.setup_result(request['model'], done, None if done else detail, detail)
-            if not done:
+            if not done and refusal is None:
                 # Darkbloom may restore provider.toml's list after a failed start.
                 detail = multi_model_notice(o.home, expected['options']) or detail
             with o.lock:
@@ -969,8 +1940,12 @@ class ManualSelection:
                     'at': time.time(),
                     'session': result_session,
                 }
+                if refusal is not None:
+                    o.state['manualResult']['refusal'] = refusal.payload()
                 if (o.state.get('pending') or {}).get('requestId') == request['id']:
                     o.state.pop('pending', None)
+                if o.state.get('mode') != 'observe':
+                    bloom_events.hint('pick-done')
                 o.state['mode'] = 'observe'
                 if status == 'completed':
                     o.state['expectedModel'] = request['model']

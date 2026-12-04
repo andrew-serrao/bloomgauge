@@ -1,9 +1,11 @@
 'use client';
 import { recordSupportIssue } from '@/lib/support-issues';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ShieldCheck } from 'lucide-react';
 import { useScreenActive } from './app-navigation';
 import { forgetShared, sharedGet } from '@/lib/shared-get';
+import { useOverviewCard } from '@/lib/overview-cards';
+import { USAGE_CHOICE_EVENT } from '@/lib/feature-counts';
+import { PRIVACY_PLACE, privacyRow } from '@/lib/privacy';
 
 type UsageStatus = {
   schema: 1;
@@ -17,6 +19,8 @@ type UsageStatus = {
   lastError: string | null;
   invitationEligible?: boolean;
   invitationOffered?: boolean;
+  /** A test build (native/installation.py test_build): no reports, and it can't be turned on. */
+  testBuild?: boolean;
 };
 type UsageAction =
   | { action: 'consent'; enabled: boolean }
@@ -27,8 +31,9 @@ type UsageAction =
         | 'offer-invitation'
         | 'dismiss-invitation';
     };
-const changedEvent = 'bloom-usage-choice-changed';
-const privacyUrl = 'https://bloomformac.com/privacy';
+// Also tells the page's anonymous feature counts to ask the Mac again (lib/feature-counts.ts).
+const changedEvent = USAGE_CHOICE_EVENT;
+const privacyUrl = 'https://bloomgauge.io/privacy';
 
 function validStatus(value: unknown): value is UsageStatus {
   const status = value as UsageStatus | null;
@@ -238,13 +243,14 @@ export function UsageInvitation({ active }: { active: boolean }) {
       if (share) window.dispatchEvent(new Event(changedEvent));
     } catch {
       setError(
-        'Could not confirm your choice. Try again, or manage sharing in More → About BloomGauge.',
+        `Could not confirm your choice. Try again, or change it in ${PRIVACY_PLACE}.`,
       );
     } finally {
       busy.current = false;
       setSaving(false);
     }
   }
+  useOverviewCard('usage-invitation', active && offered);
   if (!active || !offered) return null;
   return (
     <section
@@ -262,15 +268,15 @@ export function UsageInvitation({ active }: { active: boolean }) {
           <summary>Exactly what is shared</summary>
           <p>
             App and macOS versions, chip family, RAM range, a broad setup-error
-            category, and daily yes/no indicators for setup, dashboard,
-            optimizer and phone use; older versions may include historical
-            access flags. A random reporting ID is separate from your
-            installation ID.
+            category, daily yes/no indicators for setup, dashboard, Manager
+            and phone use, and anonymous usage data (see the privacy notice);
+            older versions may include historical access flags. A random
+            reporting ID is separate from your installation ID.
           </p>
           <p>
             No names, email, earnings, account credentials, prompts, raw logs or
             private phone links. Reports are kept for 30 days. Sharing can be
-            turned off and reports deleted in More → About BloomGauge.
+            turned off and reports deleted in {PRIVACY_PLACE}.
           </p>
           <a
             className="text-link"
@@ -310,7 +316,12 @@ export function UsageInvitation({ active }: { active: boolean }) {
   );
 }
 
-export function UsageSharing({ setup = false }: { setup?: boolean }) {
+/** More → Settings → Privacy: Share beta usage reports, the opt-in usage reporting that lived
+ * in About until beta 56 (Andrew, Oct 6 20:1x: kept, only its home moved). Same endpoint and
+ * behaviour: on saves consent; off stops reports and asks the website to delete them, and the
+ * row shows that deletion until it's confirmed. Changed only on the Mac (`localOnly` on the
+ * phone); a test build never shares. */
+export function BetaUsageSetting() {
   const active = useScreenActive();
   const [status, setStatus] = useState<UsageStatus | null>(null);
   const [error, setError] = useState('');
@@ -335,7 +346,7 @@ export function UsageSharing({ setup = false }: { setup?: boolean }) {
         setStatus(null);
         setMessage('');
         setError(
-          'Could not confirm usage sharing status. Refresh to check your saved choice.',
+          'Could not confirm beta usage reports. Refresh to check your saved choice.',
         );
       }
     }
@@ -378,23 +389,15 @@ export function UsageSharing({ setup = false }: { setup?: boolean }) {
         throw Error('The requested sharing choice was not confirmed.');
       }
       setStatus(result);
-      if (action.action === 'consent' && action.enabled && result.enabled) {
-        setMessage(
-          'Optional usage sharing is on. You can turn it off here at any time.',
-        );
-      } else if (
-        !result.enabled &&
-        result.consentSaved &&
-        !result.deletionPending
-      ) {
-        setMessage('Usage sharing is off. Deletion is complete.');
-      }
+      // Off: say once the website confirmed the deletion (pending shows its own block).
+      if (!result.enabled && result.consentSaved && !result.deletionPending)
+        setMessage('Off. Your reports were deleted.');
       window.dispatchEvent(new Event(changedEvent));
     } catch {
       if (own === epoch.current) {
         setStatus(null);
         setError(
-          'Could not confirm the change. Refresh to check sharing and deletion status.',
+          'Could not confirm the change. Refresh to check reports and deletion.',
         );
         recordSupportIssue('action', 'help');
       }
@@ -404,61 +407,83 @@ export function UsageSharing({ setup = false }: { setup?: boolean }) {
     }
   }
 
+  const row = privacyRow('beta-usage');
+  // Changeable only on the Mac, outside a test build, with the last choice saved and no
+  // deletion still on its way.
+  const locked =
+    !status ||
+    status.localOnly ||
+    !!status.testBuild ||
+    !status.consentSaved ||
+    status.deletionPending;
   return (
-    <section
-      className={`usage-sharing ${setup ? 'usage-sharing-setup' : 'panel'}`}
-      aria-label="Optional usage sharing"
-    >
-      <div className="usage-sharing-heading">
-        <ShieldCheck size={21} aria-hidden="true" />
-        <h2>
-          Help improve BloomGauge <span>Optional</span>
-        </h2>
-        {status && (
-          <span className="usage-sharing-state">
-            {!status.consentSaved
-              ? 'Stopped for this session'
-              : status.enabled
-                ? 'On'
-                : 'Off'}
-          </span>
+    <div className="privacy-row-group">
+      <label className="support-auto-setting privacy-row">
+        <input
+          type="checkbox"
+          role="switch"
+          aria-checked={!!status?.enabled}
+          checked={!!status?.enabled}
+          disabled={saving || locked}
+          onChange={(event) =>
+            void change({ action: 'consent', enabled: event.target.checked })
+          }
+        />
+        <span>
+          <strong>{row.title}</strong>
+          <small>{row.line}</small>
+          {status?.localOnly ? (
+            <small>Change this in BloomGauge on your Mac.</small>
+          ) : status?.testBuild ? (
+            <small>Off in test builds: nothing is shared.</small>
+          ) : null}
+          {message && <small role="status">{message}</small>}
+        </span>
+      </label>
+      {status && !status.localOnly && !status.consentSaved && (
+        <div className="usage-sharing-pending" role="alert">
+          <strong>
+            Reports are stopped for this session, but BloomGauge could not save
+            that choice. Keep BloomGauge open and retry before quitting.
+          </strong>
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={saving}
+            onClick={() => void change({ action: 'retry-delete' })}
+          >
+            {saving ? 'Retrying…' : 'Retry deletion'}
+          </button>
+        </div>
+      )}
+      {status &&
+        !status.localOnly &&
+        status.consentSaved &&
+        status.deletionPending && (
+          <div className="usage-sharing-pending" role="status">
+            <strong>Off. Deletion is pending.</strong>
+            <p>
+              No new reports are sent. BloomGauge retries the deletion when this
+              Mac is online. Keep BloomGauge running, or retry now.
+            </p>
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={saving || status.sending}
+              onClick={() => void change({ action: 'retry-delete' })}
+            >
+              {saving || status.sending
+                ? 'Requesting deletion…'
+                : 'Retry deletion'}
+            </button>
+          </div>
         )}
-      </div>
-      <p>
-        Share limited setup and feature-use reports with BloomGauge’s developer.
-        Sharing starts off. Every BloomGauge feature works the same either way.
-      </p>
-      <details className="usage-sharing-details">
-        <summary>What is shared</summary>
-        <p>
-          App version, macOS major version, chip family, memory range, a coarse
-          setup error category, and daily yes/no flags for setup completed,
-          dashboard opened, phone used and optimizer used. Older versions may
-          include historical access flags. Background updates show that BloomGauge is
-          running; opening the dashboard is counted separately.
+      {status?.enabled && status.lastError && (
+        <p className="footnote" role="status">
+          The last report could not be confirmed. BloomGauge will retry; your
+          features are unaffected.
         </p>
-        <p>
-          A random analytics identifier is separate from your installation ID.
-          Reports exclude names, email, account and license IDs, earnings,
-          prompts, account credentials, raw errors or logs, and private phone
-          URLs.
-        </p>
-        <p>
-          Reports are kept for 30 days. While sharing is on, BloomGauge updates them
-          at most every six hours, with an extra update for consent or relevant
-          setup and access changes. Turn sharing off to stop reports and request
-          deletion.
-        </p>
-      </details>
-      <a
-        className="text-link"
-        href={privacyUrl}
-        target="_blank"
-        rel="noreferrer"
-      >
-        Read the privacy notice ↗
-      </a>
-      {!status && !error && <p role="status">Checking usage sharing…</p>}
+      )}
       {error && (
         <p className="notice" role="alert">
           {error}{' '}
@@ -472,89 +497,6 @@ export function UsageSharing({ setup = false }: { setup?: boolean }) {
           </button>
         </p>
       )}
-      {status?.localOnly ? (
-        <p className="footnote">
-          Change usage sharing and request deletion in BloomGauge on your Mac.
-        </p>
-      ) : (
-        status && (
-          <>
-            {!status.consentSaved ? (
-              <div className="usage-sharing-pending" role="alert">
-                <strong>
-                  Sharing is stopped for this session, but BloomGauge could not save
-                  that choice. Keep BloomGauge open and retry before quitting.
-                </strong>
-                <p>Retry saves your choice before finishing deletion.</p>
-                <button
-                  type="button"
-                  className="secondary-button"
-                  disabled={saving}
-                  onClick={() => void change({ action: 'retry-delete' })}
-                >
-                  {saving ? 'Retrying…' : 'Retry deletion'}
-                </button>
-              </div>
-            ) : status.deletionPending ? (
-              <div className="usage-sharing-pending" role="status">
-                <strong>Sharing is off. Deletion is pending.</strong>
-                <p>
-                  No new reports will be sent. BloomGauge keeps only the credentials
-                  needed to finish deletion and will retry when this Mac is
-                  online. Keep BloomGauge running, or retry below.
-                </p>
-                <button
-                  type="button"
-                  className="secondary-button"
-                  disabled={saving || status.sending}
-                  onClick={() => void change({ action: 'retry-delete' })}
-                >
-                  {saving || status.sending
-                    ? 'Requesting deletion…'
-                    : 'Retry deletion'}
-                </button>
-              </div>
-            ) : (
-              <div className="usage-sharing-actions">
-                <button
-                  type="button"
-                  className={
-                    status.enabled ? 'secondary-button' : 'setup-primary'
-                  }
-                  disabled={saving}
-                  onClick={() =>
-                    void change({ action: 'consent', enabled: !status.enabled })
-                  }
-                >
-                  {saving
-                    ? 'Saving choice…'
-                    : status.enabled
-                      ? 'Turn off & delete reports'
-                      : 'Share optional usage'}
-                </button>
-                {!status.enabled && (
-                  <span>
-                    {setup
-                      ? 'Continue below to keep sharing off. Change it later in More → About BloomGauge.'
-                      : 'Sharing stays off unless you choose to turn it on.'}
-                  </span>
-                )}
-              </div>
-            )}
-            {status.enabled && status.lastError && (
-              <p className="footnote" role="status">
-                The last report could not be confirmed. BloomGauge will retry; your
-                features are unaffected.
-              </p>
-            )}
-          </>
-        )
-      )}
-      {message && (
-        <p className="footnote" role="status">
-          {message}
-        </p>
-      )}
-    </section>
+    </div>
   );
 }

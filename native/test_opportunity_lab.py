@@ -7,6 +7,8 @@ from decision_journal import DecisionJournal
 from demand_optimizer import DemandOptimizer
 from model_pricing import quote, comparison, enrich_workload
 from opportunity_lab import (
+    SCORE_READINGS,
+    VERSION,
     OpportunityLab,
     factors,
     recent_mix,
@@ -80,8 +82,8 @@ class PriceTests(unittest.TestCase):
     def test_assumed_and_measured_scores_are_indices(self):
         p = quote(feed(), 'a', AT)
         a = factors(pressure(), p, {}, AT)
-        self.assertAlmostEqual(a['score'], 2 * (0.042 * 0.85 + 0.22 * 0.15))
-        self.assertEqual(a['pressure'], 2)  # Queued work is deliberately excluded.
+        self.assertAlmostEqual(a['score'], 2.5 * (0.042 * 0.85 + 0.22 * 0.15))
+        self.assertEqual(a['pressure'], 2.5)  # Active + queued per warm Mac, as the pay curves.
         mix = {
             'completeTokenSamples': 50,
             'requests': 60,
@@ -92,7 +94,7 @@ class PriceTests(unittest.TestCase):
         }
         b = factors(pressure(), p, mix, AT)
         self.assertEqual(b['mixBasis'], 'measured')
-        self.assertAlmostEqual(b['score'], 2 * (0.042 * 0.95 + 0.22 * 0.05))
+        self.assertAlmostEqual(b['score'], 2.5 * (0.042 * 0.95 + 0.22 * 0.05))
         for field, value in [
             ('completeTokenSamples', 49),
             ('measuredMinutes', 29),
@@ -109,7 +111,7 @@ class PriceTests(unittest.TestCase):
         self.assertIsNotNone(factors(pressure(n=24), p, {}, AT)['score'])
         rows = pressure()
         for r in rows:
-            r['active'] = 0
+            r['active'] = r['queued'] = 0
         self.assertEqual(factors(rows, p, {}, AT)['score'], 0)
 
 
@@ -144,6 +146,27 @@ class LabTests(unittest.TestCase):
     def pay(self, rows, now=AT + 7200):
         self.s.credits('acct', [entry(999999, AT - 4000, amount=0)] + rows, now)
 
+    def saved(self, at, score=2.0, load=20.0):
+        """A saved reading holding only what the chart reads from it (record() freezes far more)."""
+        payload = {
+            'at': at,
+            'version': VERSION,
+            'selected': ['a'],
+            'ready': True,
+            'mode': 'observe',
+            'leader': 'b',
+            'fixedLeader': 'b',
+            'decision': None,
+            'models': [
+                {'id': m, 'available': True, 'score': s, 'pressure': p, 'blend': 0.1}
+                for m, s, p in (('a', score, load), ('b', score * 1.5, load * 1.5))
+            ],
+        }
+        self.h.db.execute(
+            'INSERT OR IGNORE INTO opportunity_observations VALUES(?,?,?,?,?,?)',
+            ('acct', 'mac', at, at - 5, VERSION, json.dumps(payload)),
+        )
+
     def test_record_is_prospective_idempotent_scoped_and_read_only(self):
         network = self.network()
         self.lab.record('acct', 'mac', AT, network, ['a'], True, 'demand', ['a', 'b'])
@@ -163,6 +186,105 @@ class LabTests(unittest.TestCase):
             self.assertIsNone(self.lab.report(account, device, AT - 1, AT + 1, AT + 1)['latest'])
         self.assertNotIn('acct', json.dumps(d))
         self.assertNotIn('"mac"', json.dumps(d))
+
+    def test_report_carries_what_the_model_scores_page_reads(self):
+        # Analysis > Network & time slots > Model scores (lib/model-scores.ts readScores) reads
+        # these fields; renaming one here would blank that block without an error.
+        for at in (AT, AT + 60):
+            self.lab.record('acct', 'mac', at, self.network(at), ['a'], True, 'observe', ['a'])
+        d = self.lab.report('acct', 'mac', AT - 3600, AT + 121, AT + 121)
+        self.assertEqual(d['at'], AT + 121)
+        self.assertEqual(d['latest']['selected'], ['a'])
+        models = {m['id']: m for m in d['latest']['models']}
+        self.assertEqual(sorted(models), ['a', 'b'])
+        self.assertIs(models['a']['available'], True)
+        self.assertIs(models['b']['available'], False)
+        # 0.042 x 0.85 + 0.22 x 0.15: the blended list price per million tokens behind the score.
+        self.assertAlmostEqual(models['a']['blend'], 0.0687)
+        self.assertAlmostEqual(models['a']['score'], models['a']['pressure'] * 0.0687)
+        # One row per bucket, oldest first; a bucket with no reading has no scores (a gap).
+        self.assertEqual([r['at'] for r in d['history']], [AT, AT + 60, AT + 120])
+        for row in d['history'][:2]:
+            self.assertEqual(sorted(row['scores']), ['a', 'b'])
+            self.assertTrue(all(isinstance(v, float) and v >= 0 for v in row['scores'].values()))
+        self.assertEqual(d['history'][2]['scores'], {})
+
+    def test_scores_report_is_the_charts_slice_of_the_report(self):
+        # The pay chart (components/dashboard/model-scores.tsx) asks GET /api/opportunities
+        # ?view=scores: the same fields and buckets readScores takes from the whole report, plus
+        # the mean load behind each score, and none of the study the page never reads.
+        for at in (AT, AT + 60):
+            self.lab.record('acct', 'mac', at, self.network(at), ['a'], True, 'observe', ['a'])
+        full = self.lab.report('acct', 'mac', AT - 3600, AT + 121, AT + 121)
+        light = self.lab.scores('acct', 'mac', AT - 3600, AT + 121, AT + 121)
+        for key in (
+            'at',
+            'version',
+            'passive',
+            'from',
+            'to',
+            'bucketSeconds',
+            'coverageStart',
+            'coverageEnd',
+            'observations',
+            'fresh',
+            'latest',
+        ):
+            self.assertEqual(light[key], full[key], key)
+        for key in ('evaluations', 'switches', 'smoothing'):
+            self.assertNotIn(key, light)
+        self.assertEqual(
+            [(r['at'], r['scores']) for r in light['history']],
+            [(r['at'], r['scores']) for r in full['history']],
+        )
+        # Active 200 + queued 50 over 100 warm Macs, for every model, at both readings.
+        self.assertEqual(light['history'][0]['loads'], {'a': 2.5, 'b': 2.5})
+        self.assertEqual(light['history'][2]['loads'], {})
+        self.assertEqual(light['readings'], 2)
+
+    def test_scores_report_means_each_bucket_and_starts_where_the_mac_does(self):
+        # Six hours of one reading a minute is two readings a bucket: each bucket is their mean.
+        for k in range(360):
+            self.saved(AT + 60 * k, score=float(k), load=10.0 * k)
+        d = self.lab.scores('acct', 'mac', AT - 30 * 86400, AT + 21600, AT + 21600)
+        self.assertEqual(d['coverageStart'], AT)
+        self.assertEqual(d['history'][0]['at'], AT)  # Cut to the first reading, not 30 days back.
+        self.assertEqual(d['bucketSeconds'], 120)
+        self.assertEqual(d['readings'], 360)
+        for bucket in (0, 1, 7, 179):
+            self.assertEqual(d['history'][bucket]['at'], AT + 120 * bucket)
+            self.assertEqual(d['history'][bucket]['scores']['a'], 2 * bucket + 0.5)
+            self.assertEqual(d['history'][bucket]['loads']['a'], 10 * (2 * bucket + 0.5))
+            self.assertEqual(d['history'][bucket]['scores']['b'], 1.5 * (2 * bucket + 0.5))
+
+    def test_scores_report_reads_a_bounded_number_of_readings_and_keeps_gaps(self):
+        day = 86400
+        for at in range(AT, AT + 5 * day, 60):
+            if not AT + 2 * day <= at < AT + 3 * day:  # A day this Mac saved nothing.
+                self.saved(at)
+        self.h.db.commit()
+        end = AT + 5 * day
+        d = self.lab.scores('acct', 'mac', AT, end, end)
+        self.assertEqual(d['observations'], 4 * day // 60)
+        self.assertGreater(d['readings'], 1000)
+        self.assertLessEqual(d['readings'], SCORE_READINGS)
+        step = d['bucketSeconds']
+        self.assertEqual(step, 1440)
+        self.assertEqual(len(d['history']), 5 * day // step + 1)
+        for row in d['history'][:-1]:
+            if row['at'] + step <= AT + 2 * day or row['at'] >= AT + 3 * day:
+                # The same reading all day, so the mean is exact however few of them are read.
+                self.assertEqual(row['scores'], {'a': 2.0, 'b': 3.0})
+                self.assertEqual(row['loads'], {'a': 20.0, 'b': 30.0})
+            elif AT + 2 * day <= row['at'] and row['at'] + step <= AT + 3 * day:
+                self.assertEqual((row['scores'], row['loads']), ({}, {}))
+        self.assertEqual(d['history'][-1]['scores'], {})
+
+    def test_scores_report_of_a_mac_with_nothing_saved(self):
+        d = self.lab.scores('other', 'mac', AT - 3600, AT + 1, AT + 1)
+        self.assertIsNone(d['latest'])
+        self.assertIsNone(d['coverageStart'])
+        self.assertEqual((d['history'], d['readings'], d['fresh']), ([], 0, False))
 
     def test_prices_frozen_no_repricing_older_observations(self):
         n = self.network()
@@ -266,6 +388,8 @@ class LabTests(unittest.TestCase):
         for start, end in [(AT, AT), (float('nan'), AT), (0, float('inf')), (-1, AT), (True, AT)]:
             with self.assertRaises(ValueError):
                 self.lab.report('acct', 'mac', start, end, AT + 1)
+            with self.assertRaises(ValueError):
+                self.lab.scores('acct', 'mac', start, end, AT + 1)
             with self.assertRaises(ValueError):
                 detail(self.s, 'acct', 'mac', 'a', start, end, AT + 1)
 

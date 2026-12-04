@@ -1,11 +1,5 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { ChevronDown } from 'lucide-react';
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '@/components/ui/collapsible';
 import {
   Table,
   TableBody,
@@ -16,6 +10,7 @@ import {
 } from '@/components/ui/table';
 import { num, shortModel } from './shared';
 import { useScreenActive } from './app-navigation';
+import { FoldRow, StdRows } from './std-rows';
 import { usePageVisible } from '@/lib/use-page-visibility';
 import { startChartPolling } from '@/lib/chart-polling';
 
@@ -101,7 +96,8 @@ export function ProviderSessionPanel({
   const active = useScreenActive();
   const pageVisible = usePageVisible();
   const sessionId = session?.id ?? null;
-  const [expanded, setExpanded] = useState(false);
+  // Open: this panel only mounts once Activity's closed "Sessions" row is opened.
+  const [expanded, setExpanded] = useState(true);
   const [saved, setSaved] = useState<{
     sessionId: number | null;
     recent: ProviderSession[];
@@ -161,14 +157,16 @@ export function ProviderSessionPanel({
       <div className="provider-session-heading">
         <strong>{session?.label ?? 'Provider session'}</strong>
         <span
-          className={`status-pill ${session?.status === 'active' && session.performance?.status === 'counting' ? 'good' : 'warn'}`}
+          className={`status-pill ${session?.status === 'active' && session.performance?.status === 'counting' ? 'good' : session?.status === 'stale' ? 'warn' : ''}`}
         >
           {paused
             ? 'View paused'
             : session?.status === 'active'
               ? session.performance?.status === 'counting'
-                ? 'Counting warm time'
-                : 'Statistics paused'
+                ? 'Counting time serving'
+                : session.performance?.status === 'partial'
+                  ? 'Counting loaded model'
+                  : 'Counting paused'
               : session?.status === 'ended'
                 ? 'Ended'
                 : 'Awaiting fresh readings'}
@@ -187,7 +185,7 @@ export function ProviderSessionPanel({
             : ''}
           {' · '}
           {sessionDuration(session.durationSeconds)} elapsed ·{' '}
-          {sessionDuration(session.performance?.seconds)} warm time counted
+          {sessionDuration(session.performance?.seconds)} serving counted
           {' · '}
           {reasons[session.endReason ?? session.startReason] ??
             'Provider session'}
@@ -195,20 +193,21 @@ export function ProviderSessionPanel({
       )}
       <p className="footnote">
         {session?.performance?.detail ??
-          'Warm-time measurements start when readiness is verified.'}{' '}
-        Stops end a session; service restarts and changes to the selected model
-        set begin another. Switching work between two models already loaded
-        together stays in the same session. Loading, cold time and warm-up work
-        are excluded; ready idle time counts.
+          'Counting starts when the model is verified ready.'}{' '}
+        A stop, restart or new model set starts a new session. Idle time serving
+        counts; loading doesn’t.
         {session?.status === 'stale'
           ? ' Last confirmed counts are held while the service state is uncertain.'
           : ''}
       </p>
-      <Collapsible open={expanded} onOpenChange={setExpanded}>
-        <CollapsibleTrigger className="session-history-toggle">
-          Recent sessions <ChevronDown size={16} />
-        </CollapsibleTrigger>
-        <CollapsibleContent>
+      <StdRows foot>
+        <FoldRow
+          label="Recent sessions"
+          line="The last 20 on this Mac"
+          open={expanded}
+          onToggle={setExpanded}
+          className="session-history-fold"
+        >
           {error && (
             <p className="footnote" role="status">
               {error}{' '}
@@ -225,8 +224,8 @@ export function ProviderSessionPanel({
               <TableRow>
                 <TableHead>Session / models</TableHead>
                 <TableHead>Period</TableHead>
-                <TableHead>Warm requests</TableHead>
-                <TableHead>Warm output tokens</TableHead>
+                <TableHead>Requests served</TableHead>
+                <TableHead>Output tokens</TableHead>
                 <TableHead>Reputation change</TableHead>
               </TableRow>
             </TableHeader>
@@ -237,7 +236,7 @@ export function ProviderSessionPanel({
                     <strong>{row.label}</strong>
                     <small>{row.models.map(shortModel).join(' + ')}</small>
                   </TableCell>
-                  <TableCell>
+                  <TableCell data-label="Period">
                     {sessionStamp(row.startedAt)}
                     <small>
                       {row.endedAt != null
@@ -248,10 +247,10 @@ export function ProviderSessionPanel({
                     </small>
                     <small>
                       {sessionDuration(row.durationSeconds)} elapsed ·{' '}
-                      {sessionDuration(row.performance?.seconds)} warm
+                      {sessionDuration(row.performance?.seconds)} serving
                     </small>
                   </TableCell>
-                  <TableCell>
+                  <TableCell data-label="Requests served">
                     {row.performance?.requestsPartial &&
                     row.performance.requests != null
                       ? '≥ '
@@ -259,14 +258,14 @@ export function ProviderSessionPanel({
                     {num(row.performance?.requests)}
                     <small>
                       {row.performance
-                        ? `Ready observations from ${sessionStamp(row.performance.since)}`
+                        ? `Counted from ${sessionStamp(row.performance.since)}`
                         : 'Earlier readiness unverified'}
                     </small>
                     {row.performance?.requestsPartial && (
                       <small>Partial counter coverage</small>
                     )}
                   </TableCell>
-                  <TableCell>
+                  <TableCell data-label="Output tokens">
                     {row.performance?.tokensPartial &&
                     row.performance.tokens != null
                       ? '≥ '
@@ -276,7 +275,7 @@ export function ProviderSessionPanel({
                       <small>Partial counter coverage</small>
                     )}
                   </TableCell>
-                  <TableCell>
+                  <TableCell data-label="Reputation change">
                     {row.reputation?.scoreChange != null
                       ? `${row.reputation.scoreChange >= 0 ? '+' : ''}${num(row.reputation.scoreChange, 1)} points`
                       : row.reputation
@@ -293,12 +292,11 @@ export function ProviderSessionPanel({
             </TableBody>
           </Table>
           <p className="footnote">
-            Last 20 recorded sessions on this Mac. Counters use verified warm
-            intervals. Confirmed paid credits and account earnings keep their
-            own date ranges.
+            Counters use verified time serving. Paid credits and account
+            earnings keep their own date ranges.
           </p>
-        </CollapsibleContent>
-      </Collapsible>
+        </FoldRow>
+      </StdRows>
     </section>
   );
 }

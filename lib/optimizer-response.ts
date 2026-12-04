@@ -8,6 +8,8 @@ const finite = (value: unknown) =>
   typeof value === 'number' && Number.isFinite(value);
 const optionalString = (value: unknown) =>
   value == null || typeof value === 'string';
+const optionalBoolean = (value: unknown) =>
+  value == null || typeof value === 'boolean';
 
 export type DemandObservation = {
   hours: number;
@@ -60,6 +62,10 @@ export type BaselineReport = {
   periods: (DemandObservation & { at: number; end: number })[];
   bands: (DemandObservation & { low: number; high: number | null })[];
   periodSeconds: number;
+  /** Enough paired history to compare (the collector's repeatable()); absent from older ones. */
+  repeatable?: boolean;
+  /** Starting curves by model (display only; lib/network-estimate startingCurveFor). */
+  startingCurves?: unknown;
   scope: string;
   method: string;
 };
@@ -114,6 +120,7 @@ export function validBaselineReport(v: unknown): v is BaselineReport {
     record(v) &&
     ['at', 'from', 'to', 'periodSeconds'].every((k) => finite(v[k])) &&
     Number(v.periodSeconds) > 0 &&
+    (v.repeatable === undefined || typeof v.repeatable === 'boolean') &&
     (v.model === null || typeof v.model === 'string') &&
     typeof v.scope === 'string' &&
     typeof v.method === 'string' &&
@@ -192,141 +199,6 @@ function demandEstimate(value: unknown): boolean {
       ))
   );
 }
-function trialClock(value: unknown): boolean {
-  if (value == null) return true;
-  if (!record(value)) return false;
-  if (!Object.keys(value).length) return true; // Legacy trials have no clock evidence.
-  return (
-    finite(value.start) &&
-    ['end', 'seconds', 'usd', 'usdPerHour'].every((k) => numeric(value[k])) &&
-    finite(value.coveragePercent) &&
-    Number(value.coveragePercent) >= 0 &&
-    Number(value.coveragePercent) <= 100 &&
-    typeof value.qualified === 'boolean' &&
-    (!value.qualified ||
-      (finite(value.end) &&
-        Number(value.end) > Number(value.start) &&
-        finite(value.seconds) &&
-        Number(value.seconds) > 0 &&
-        finite(value.usd) &&
-        finite(value.usdPerHour)))
-  );
-}
-function trialCompetitive(value: unknown): boolean {
-  if (value == null) return true;
-  if (
-    !record(value) ||
-    !['win', 'loss', 'uncertain'].includes(String(value.outcome)) ||
-    value.rateBasis !== 'settled_inference_per_elapsed_selection_hour' ||
-    !optionalString(value.revision) ||
-    !record(value.comparison)
-  )
-    return false;
-  const c = value.comparison;
-  if (
-    Object.keys(c).length &&
-    (typeof c.qualified !== 'boolean' ||
-      ![
-        'lower',
-        'upper',
-        'observedAt',
-        'capturedAt',
-        'warmMinutes',
-        'liveRate',
-      ].every((k) => numeric(c[k])) ||
-      (c.qualified &&
-        (!finite(c.lower) ||
-          !finite(c.upper) ||
-          Number(c.lower) > Number(c.upper))))
-  )
-    return false;
-  if (value.outcome !== 'uncertain' && c.qualified !== true) return false;
-  return (
-    value.regime == null ||
-    (record(value.regime) &&
-      typeof value.regime.providerVersion === 'string' &&
-      typeof value.regime.model === 'string')
-  );
-}
-function trialOccupancy(value: unknown): boolean {
-  return (
-    value == null ||
-    (record(value) &&
-      finite(value.start) &&
-      finite(value.end) &&
-      Number(value.end) >= Number(value.start) &&
-      typeof value.ended === 'boolean')
-  );
-}
-function samplingBudget(value: unknown): boolean {
-  // A limit of 0 means learning time is off.
-  return (
-    value == null ||
-    (record(value) &&
-      [
-        'minutesUsed',
-        'minutesLimit',
-        'reservationMinutes',
-        'unknownLifecycles',
-      ].every((k) => finite(value[k]) && Number(value[k]) >= 0) &&
-      Number.isInteger(value.unknownLifecycles) &&
-      typeof value.qualified === 'boolean' &&
-      typeof value.cohort === 'string' &&
-      (value.availableAt == null || finite(value.availableAt)))
-  );
-}
-function trialOutcome(value: unknown): boolean {
-  return (
-    value == null ||
-    (record(value) &&
-      typeof value.model === 'string' &&
-      typeof value.status === 'string' &&
-      (value.paymentSeen == null || typeof value.paymentSeen === 'boolean') &&
-      trialClock(value.clock) &&
-      trialCompetitive(value.competitive) &&
-      trialOccupancy(value.occupancy) &&
-      (!record(value.competitive) ||
-        value.competitive.outcome === 'uncertain' ||
-        (record(value.clock) &&
-          value.clock.qualified === true &&
-          value.settled === true)) &&
-      (value.learning == null ||
-        (record(value.learning) &&
-          [
-            'completeTokenSamples',
-            'jobMinutes',
-            'sampleGoal',
-            'jobMinutesGoal',
-          ].every((k) =>
-            finite(
-              value.learning && (value.learning as Record<string, unknown>)[k],
-            ),
-          ) &&
-          typeof value.learning.targetReached === 'boolean' &&
-          numeric(value.learning.usdPerRequest) &&
-          numeric(value.learning.usdPerMillionTokens))) &&
-      typeof value.current === 'boolean' &&
-      [
-        'runId',
-        'warmSeconds',
-        'trialMinutes',
-        'requests',
-        'tokens',
-        'paidWarmSeconds',
-      ].every((k) => finite(value[k])) &&
-      [
-        'firstTrafficSeconds',
-        'idlePercent',
-        'usd',
-        'usdPerHour',
-        'cooldownUntil',
-        'coveragePercent',
-        'settlementDeadline',
-      ].every((k) => numeric(value[k])) &&
-      (value.partial == null || typeof value.partial === 'boolean') &&
-      (value.settled == null || typeof value.settled === 'boolean'))
-  );
-}
 export type DecisionExecution = {
   at: number;
   fresh: boolean;
@@ -393,84 +265,17 @@ function execution(v: unknown): boolean {
       ))
   );
 }
-// An ordinary review's rate: settled inference per warm hour after the first paid work
-// when the trial has a steady rate, else per elapsed selection hour
-// (native/trial_economics.py ordinary_review).
-const settledBases = [
-  'settled_inference_per_elapsed_selection_hour',
-  'settled_inference_per_warm_hour_after_first_work',
-];
-function spikeReview(value: unknown): boolean {
-  return (
-    value == null ||
-    (record(value) &&
-      typeof value.incumbent === 'string' &&
-      typeof value.reason === 'string' &&
-      typeof value.status === 'string' &&
-      ['runId', 'at', 'deadline'].every((k) => finite(value[k])) &&
-      (value.ordinary === true
-        ? numeric(value.referenceRate)
-        : finite(value.referenceRate)) &&
-      ['trialRate', 'liveRate'].every((k) => numeric(value[k])) &&
-      (value.rateBasis == null ||
-        ['warm_hour', ...settledBases].includes(String(value.rateBasis))) &&
-      (value.ordinary == null || typeof value.ordinary === 'boolean') &&
-      (value.ordinary !== true ||
-        settledBases.includes(String(value.rateBasis))) &&
-      (value.learning == null || typeof value.learning === 'boolean') &&
-      (value.demand == null ||
-        (record(value.demand) &&
-          typeof value.demand.status === 'string' &&
-          typeof value.demand.reason === 'string' &&
-          [
-            'load',
-            'pressure',
-            'referenceLoad',
-            'referencePressure',
-            'sourceAt',
-          ].every((k) =>
-            numeric((value.demand as Record<string, unknown>)[k]),
-          ))))
-  );
-}
-function spikeOpportunity(value: unknown): boolean {
-  return (
-    value == null ||
-    (record(value) &&
-      typeof value.qualified === 'boolean' &&
-      typeof value.reason === 'string' &&
-      ['trialsUsed', 'trialLimit', 'maxClockMinutes'].every((k) =>
-        finite(value[k]),
-      ) &&
-      ['loadRatio', 'pressureRatio'].every((k) => numeric(value[k])))
-  );
-}
+// Rows from builds before 58 also carry trial, learning and fallback fields (kind, spike,
+// learning, historyWeight, selectionReason, trialCooldownUntil…): they are not read, so they
+// are not checked.
 function opportunity(value: unknown): boolean {
   if (!record(value) || !record(value.signal)) return false;
   const signal = value.signal;
   return (
-    record(value) &&
     typeof value.model === 'string' &&
-    record(value.signal) &&
     demandEstimate(value.estimate) &&
-    spikeOpportunity(value.spike) &&
-    (value.learning == null ||
-      (record(value.learning) &&
-        typeof value.learning.qualified === 'boolean' &&
-        typeof value.learning.reason === 'string' &&
-        (value.learning.evidence == null ||
-          (record(value.learning.evidence) &&
-            finite(value.learning.evidence.completeTokenSamples) &&
-            finite(value.learning.evidence.jobMinutes) &&
-            typeof value.learning.evidence.fresh === 'boolean' &&
-            typeof value.learning.evidence.needsSamples === 'boolean')))) &&
     (value.conditional == null ||
       validConditionalBaseline(value.conditional)) &&
-    numeric(value.historyWeight) &&
-    (value.fallbackPreferred == null ||
-      typeof value.fallbackPreferred === 'boolean') &&
-    optionalString(value.selectionReason) &&
-    optionalString(value.kind) &&
     ['load', 'pressure', 'loadRatio', 'pressureRatio'].every((k) =>
       numeric(signal[k]),
     ) &&
@@ -491,100 +296,12 @@ function opportunity(value: unknown): boolean {
       'extraMemoryGB',
       'timingSamples',
       'failureCooldownUntil',
-      'trialCooldownUntil',
     ].every((k) => numeric(value[k])) &&
     (value.loadBudget == null ||
       (record(value.loadBudget) &&
         numeric(value.loadBudget.afterUnloadGB) &&
         numeric(value.loadBudget.requiredGB) &&
         numeric(value.loadBudget.reclaimableGB)))
-  );
-}
-function fallback(value: unknown): boolean {
-  return (
-    value == null ||
-    (record(value) &&
-      typeof value.model === 'string' &&
-      typeof value.status === 'string' &&
-      typeof value.reason === 'string' &&
-      ['enabled', 'qualified', 'current', 'eligible'].every(
-        (k) => typeof value[k] === 'boolean',
-      ) &&
-      ['warmMinutes', 'windows', 'trafficWindows', 'paidJobs'].every(
-        (k) => finite(value[k]) && Number(value[k]) >= 0,
-      ) &&
-      ['trafficPercent', 'usdPerHour', 'asOf', 'expiresAt'].every((k) =>
-        numeric(value[k]),
-      ) &&
-      optionalString(value.holdReason) &&
-      optionalString(value.selection))
-  );
-}
-function highEarnings(value: unknown): boolean {
-  return (
-    value == null ||
-    (record(value) &&
-      typeof value.active === 'boolean' &&
-      typeof value.reason === 'string' &&
-      ['threshold', 'windowMinutes', 'coveredMinutes'].every((k) =>
-        finite(value[k]),
-      ) &&
-      Array.isArray(value.rates) &&
-      value.rates.length <= 3 &&
-      value.rates.every(numeric))
-  );
-}
-function earningsTarget(value: unknown): boolean {
-  return (
-    value == null ||
-    (record(value) &&
-      ['usdPerHour', 'dailyUsd', 'warmMinutes'].every(
-        (k) => finite(value[k]) && Number(value[k]) >= 0,
-      ) &&
-      [
-        'rate',
-        'fastRate',
-        'asOf',
-        'nextCheckAt',
-        'coveragePercent',
-        'productiveFloor',
-      ].every((k) => numeric(value[k])) &&
-      ['ready', 'belowTarget'].every((k) => typeof value[k] === 'boolean') &&
-      (value.livePaid == null ||
-        (record(value.livePaid) &&
-          typeof value.livePaid.fresh === 'boolean' &&
-          ['rate', 'asOf', 'seconds'].every((k) =>
-            numeric(
-              value.livePaid && (value.livePaid as Record<string, unknown>)[k],
-            ),
-          ))) &&
-      typeof value.status === 'string' &&
-      typeof value.reason === 'string' &&
-      highEarnings(value.highEarnings))
-  );
-}
-function preferredReturn(value: unknown): boolean {
-  return (
-    value == null ||
-    (record(value) &&
-      ['model', 'scope', 'reason'].every((k) => typeof value[k] === 'string') &&
-      ['qualified', 'eligible'].every((k) => typeof value[k] === 'boolean') &&
-      finite(value.hours) &&
-      numeric(value.rate) &&
-      numeric(value.asOf) &&
-      optionalString(value.selection))
-  );
-}
-function paidAlternative(value: unknown): boolean {
-  return (
-    value == null ||
-    (record(value) &&
-      typeof value.model === 'string' &&
-      !!value.model &&
-      typeof value.eligible === 'boolean' &&
-      typeof value.reason === 'string' &&
-      !!value.reason &&
-      finite(value.at))
   );
 }
 function activity(value: unknown): boolean {
@@ -595,8 +312,9 @@ function activity(value: unknown): boolean {
       finite(value.idleSeconds))
   );
 }
-// Manager strategy switches (native/demand_optimizer.py CHOICES): absent on older
-// backends, 0 or 1 otherwise. The manager view itself is read defensively at
+// Manager switches (native/demand_optimizer.py CHOICES): absent on older backends, 0 or 1
+// otherwise (managerStrategy is always 1 from beta 58; a 0 from an older backend still
+// reads, as the Manager). The manager view itself is read defensively at
 // render (lib/optimizer-manager.ts), so a new or odd field never blanks the page.
 const managerSwitches = (policy: Record<string, unknown>) =>
   !['managerStrategy', 'managerExcursions'].some(
@@ -611,25 +329,6 @@ function savedPolicy(value: unknown): boolean {
         (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0,
       ) &&
       managerSwitches(value))
-  );
-}
-function baselineLearning(value: unknown): boolean {
-  return (
-    value == null ||
-    (record(value) &&
-      typeof value.enabled === 'boolean' &&
-      finite(value.trialsUsed))
-  );
-}
-function dataGathering(value: unknown): boolean {
-  return (
-    value == null ||
-    (record(value) &&
-      typeof value.active === 'boolean' &&
-      (!value.active ||
-        ['startedAt', 'endsAt', 'remainingSeconds'].every((k) =>
-          finite(value[k]),
-        )))
   );
 }
 function confirmation(value: unknown): boolean {
@@ -654,28 +353,19 @@ function confirmation(value: unknown): boolean {
         Number(value.seconds) < Number(value.requiredSeconds)))
   );
 }
+// The Manager's limits (native/demand_optimizer.py RANGES). Keys retired in beta 58
+// (improvementPercent, planningMinutes, trialMinutes, protectUsdPerHour…) may still arrive
+// from older backends; they are ignored, never checked.
 function policyRules(rules: Record<string, unknown>): boolean {
   return (
-    [rules.baselineLearningEnabled, rules.fallbackEnabled].every(
-      (v) => v == null || v === 0 || v === 1,
-    ) &&
     managerSwitches(rules) &&
-    (rules.targetUsdPerHour == null ||
-      (typeof rules.targetUsdPerHour === 'number' &&
-        [0.08, 0.1, 0.12, 0.15, 0.2, 0.25].includes(rules.targetUsdPerHour))) &&
     [
       'minRunMinutes',
       'confirmationMinutes',
-      'improvementPercent',
-      'planningMinutes',
-      'minimumNetUsd',
       'maxSwitchesPerDay',
       'maxDowntimeMinutes',
       'memoryHeadroomGB',
-    ].every((k) => finite(rules[k]) && Number(rules[k]) > 0) &&
-    ['idleEscapeMinutes', 'trialMinutes', 'trialCooldownMinutes'].every(
-      (k) => rules[k] == null || (finite(rules[k]) && Number(rules[k]) > 0),
-    )
+    ].every((k) => finite(rules[k]) && Number(rules[k]) > 0)
   );
 }
 /** What the plan cannot render without: its policy, limits and scan status. */
@@ -707,34 +397,27 @@ function demandAutoCore(value: unknown): boolean {
   );
 }
 // Optional parts of demandAuto: one that fails is dropped and named ("Couldn't read …").
+// Sections from builds before 58 (trial, fallback, spikeReview, earningsTarget,
+// dataGathering…) are not read, so they are not checked.
 const demandSections: [string, (value: unknown) => boolean, string][] = [
-  ['paidAlternative', paidAlternative, 'the paid alternative'],
-  ['trial', trialOutcome, 'the trial'],
-  ['fallback', fallback, 'the fallback model'],
-  ['spikeReview', spikeReview, 'the trial review'],
   ['execution', execution, 'recent decisions'],
-  ['earningsTarget', earningsTarget, 'the earnings target'],
-  ['preferredReturn', preferredReturn, 'the preferred return'],
   ['activity', activity, 'the activity reading'],
   ['savedPolicy', savedPolicy, 'the saved plan'],
-  ['baselineLearning', baselineLearning, 'learning status'],
-  ['dataGathering', dataGathering, 'the learning boost'],
   ['confirmation', confirmation, 'the switch check'],
-  ['economicRevision', optionalString, 'plan details'],
   ['kind', optionalString, 'plan details'],
-  ['explorationTrigger', optionalString, 'plan details'],
 ];
 function demandAuto(value: unknown): boolean {
   return (
     demandAutoCore(value) &&
     record(value) &&
     demandSections.every(([key, check]) => check(value[key])) &&
-    samplingBudget((value.limits as Record<string, unknown>).sampling) &&
     (value.opportunities as unknown[]).every(opportunity) &&
     (value.runs as unknown[]).every(run)
   );
 }
 
+// Runs saved by builds before 58 also carry candidate, outcome and trialResolution in
+// their decision: not read, so not checked.
 function run(r: unknown): boolean {
   return (
     record(r) &&
@@ -745,12 +428,7 @@ function run(r: unknown): boolean {
     numeric(r.downtime) &&
     record(r.decision) &&
     optionalString(r.decision.kind) &&
-    optionalString(r.decision.reason) &&
-    trialOutcome(r.decision.outcome) &&
-    // Stall-recovery restarts record no switching estimate.
-    (r.decision.candidate == null
-      ? r.decision.planningMinutes == null || finite(r.decision.planningMinutes)
-      : opportunity(r.decision.candidate) && finite(r.decision.planningMinutes))
+    optionalString(r.decision.reason)
   );
 }
 
@@ -775,9 +453,9 @@ export function withoutInvalidHistory<T>(value: T): T {
 
 /**
  * The Overview run chip's reader for `/api/optimizer?view=run` (native/collector.py
- * `run_view`). That view sends only the live fields and a slice of demandAuto
- * (enabled, trial, paidAlternative, spikeReview, the current trial's run), so the
- * full-page validator can never accept it. pulseRunStatus reads every field
+ * `run_view`). That view sends only the live fields and demandAuto {enabled, runs: []}
+ * (builds before 58 also sent their trial fields), so the full-page validator can never
+ * accept it. pulseRunStatus reads every field
  * defensively; only what it cannot work without is required here.
  */
 export function readRunView(value: unknown): Record<string, unknown> | null {
@@ -805,8 +483,6 @@ function coreResponse(value: unknown): value is Record<string, unknown> & {
     typeof value.controlVersion === 'string' &&
     typeof value.canManage === 'boolean' &&
     typeof value.busy === 'boolean' &&
-    finite(value.blockHours) &&
-    Number(value.blockHours) > 0 &&
     [
       'currentModel',
       'originalModel',
@@ -872,31 +548,18 @@ function reporting(r: unknown): boolean {
       typeof r.detail === 'string')
   );
 }
-function combinations(combo: unknown): boolean {
+/** Pairs this Mac served (a pick of two models), for Model history. */
+function pairResults(value: unknown): boolean {
   return (
-    combo == null ||
-    (record(combo) &&
-      Array.isArray(combo.candidates) &&
-      Array.isArray(combo.results) &&
-      combo.candidates.every(
-        (pair) =>
-          record(pair) &&
-          typeof pair.id === 'string' &&
-          strings(pair.models) &&
-          optionalString(pair.reason),
-      ) &&
-      combo.results.every(
+    value == null ||
+    (Array.isArray(value) &&
+      value.every(
         (pair) =>
           record(pair) &&
           typeof pair.id === 'string' &&
           typeof pair.name === 'string' &&
           evidence(pair.evidence),
-      ) &&
-      (combo.plan == null ||
-        (record(combo.plan) &&
-          Array.isArray(combo.plan.pairs) &&
-          combo.plan.pairs.every(strings) &&
-          optionalString(combo.plan.detail))))
+      ))
   );
 }
 function memory(value: unknown): boolean {
@@ -906,9 +569,10 @@ function memory(value: unknown): boolean {
   return (
     recovery == null ||
     (record(recovery) &&
-      ['status', 'detail', 'model'].every((key) =>
+      ['status', 'detail', 'model', 'code'].every((key) =>
         optionalString(recovery[key]),
-      ))
+      ) &&
+      optionalBoolean(recovery.blocking))
   );
 }
 // Optional parts of the response: one that fails is dropped and named.
@@ -916,7 +580,7 @@ const responseSections: [string, (value: unknown) => boolean, string][] = [
   ['warmup', warmup, 'warm-up status'],
   ['resumeDemand', resumeDemand, 'the resume status'],
   ['reporting', reporting, 'multi-model reporting'],
-  ['combinations', combinations, 'model pairs'],
+  ['pairResults', pairResults, 'model pairs'],
   ['memory', memory, 'memory status'],
 ];
 
@@ -943,10 +607,9 @@ export type OptimizerReading<T> = {
   reportable: boolean;
 };
 const HISTORY_LABELS = ['some activity', 'some switch history'];
-// Lists the backend caps at these lengths today (decision_journal.py history,
-// demand_targets.py high_earnings rates). Longer lists are clamped, not rejected.
+// The backend caps decision history at this length today (decision_journal.py). Longer
+// lists are clamped, not rejected.
 const HISTORY_LIMIT = 30;
-const RATES_LIMIT = 3;
 
 /**
  * Read /api/optimizer section by section. Only the response's own fields are
@@ -1001,8 +664,8 @@ export const savedPlanUnreadable = (unreadable: readonly string[]) =>
 
 /**
  * Keep the last readable automatic plan, or its saved plan, when this reading dropped
- * it. Without it a manager Mac would show the legacy controls, and the plan editor
- * would start from the live policy instead of the saved one.
+ * it. Without it the plan editor would start from the live policy instead of the saved
+ * one.
  */
 export function keepReadablePlan<T extends { demandAuto?: unknown }>(
   next: T,
@@ -1056,28 +719,10 @@ function readDemandAuto(
       ...decisions,
       history: decisions.history.slice(0, HISTORY_LIMIT),
     };
-  const target = auto.earningsTarget;
-  const high = record(target) ? target.highEarnings : null;
-  if (
-    record(target) &&
-    record(high) &&
-    Array.isArray(high.rates) &&
-    high.rates.length > RATES_LIMIT
-  )
-    // Oldest first: keep the latest windows.
-    auto.earningsTarget = {
-      ...target,
-      highEarnings: { ...high, rates: high.rates.slice(-RATES_LIMIT) },
-    };
   for (const [key, check, label] of demandSections)
     if (auto[key] != null && !check(auto[key])) {
       delete auto[key];
       drop(label);
     }
-  const limits = auto.limits as Record<string, unknown>;
-  if (!samplingBudget(limits.sampling)) {
-    auto.limits = { ...limits, sampling: null };
-    drop('learning time');
-  }
   return demandAuto(auto) ? auto : null;
 }

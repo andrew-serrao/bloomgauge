@@ -1,0 +1,13 @@
+# Paths left out of the public copy. One per line; a trailing / means a folder.
+# Internal notes: account notes, backup paths, Mac lanes, branch logs.
+docs/HANDOFF.md
+docs/IMPLEMENTATION_NOTES.md
+docs/OPEN_SOURCE_PLAN.md
+docs/REVIEW_2026-09-25.md
+LADDER-B54.md
+SERVING-HEALTH.md
+# Review screenshots taken during development.
+work-screens/
+# Syncs private reports from the maintainer's Mac.
+tools/sync_reports.py
+# CLA signatures live on their own branch; the workflow stays (it runs on the public repo too).

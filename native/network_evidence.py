@@ -82,6 +82,8 @@ BENCH_HOURS = 2
 BENCH_FRESH_SECONDS = 900
 BENCH_CACHE_SECONDS = 60  # the snapshot asks every second; windows close every ~5 min
 NETWORK = '*'  # cell and model of the network-wide row (tokens per request, total req/h)
+CLASS_MIN_MACS = 3  # class_data: similar_class.MIN_MACS (boxes per window behind "has data")
+CLASS_DATA_SECONDS = 900  # class_data changes slowly: read the week once per 15 minutes
 # Try the exact cell first, then the same chip with at least as much memory
 # (memory barely changes req/h within a chip), dedicated boxes before mixed ones.
 LEVELS = (('cell', True), ('neighbour', True), ('cell', False), ('neighbour', False))
@@ -149,10 +151,14 @@ def split_cell(cell):
 
 
 def compact(providers):
-    """id -> (live, current model, advertised set, requests, completion tokens, cell, trust).
+    """id -> (live, current model, advertised set, requests, completion tokens, cell, trust,
+    serving).
 
     trust: True when the Mac may serve (hardware trust, or App Attest without MDM:
-    serving_trust.stats_authorized), False otherwise, None when the field is missing."""
+    serving_trust.stats_authorized), False otherwise, None when the field is missing. serving:
+    the Mac is working on a request at the snapshot (status 'serving'). requests_served only
+    moves when a request finishes, so a Mac on a long request (Qwen3.8: 15-20 min) looks idle
+    in most 5-minute windows; the status says it is busy (b53, Oct 3)."""
     snap = {}
     for p in providers:
         if not isinstance(p, dict) or not isinstance(p.get('id'), str):
@@ -168,14 +174,16 @@ def compact(providers):
             number(p.get('tokens_generated')),
             cell_of(p.get('chip_family'), p.get('chip_tier'), p.get('memory_gb')),
             stats_authorized(p),
+            p.get('status') == 'serving',
         )
     return snap
 
 
 def diff(prev, cur, seconds, mine):
-    """(cell, model, dedicated) -> [req/h per provider, requests, tokens], and this Mac's entry
-    (key, req/h, requests, trusted)."""
-    groups = defaultdict(lambda: [[], 0, 0])
+    """(cell, model, dedicated) -> [req/h per provider, requests, tokens, serving], and this Mac's
+    entry (key, req/h, requests, trusted, serving). serving: how many were working on a request
+    at the window's closing snapshot (compact)."""
+    groups = defaultdict(lambda: [[], 0, 0, 0])
     own = None
     for pid, c in cur.items():
         p = prev.get(pid)
@@ -186,13 +194,15 @@ def diff(prev, cur, seconds, mine):
         dreq, dtok = c[3] - p[3], c[4] - p[4]
         key = (c[5], c[1], len(c[2]) == 1)
         rate = dreq * 3600 / seconds
+        serving = bool(c[7]) if len(c) > 7 else False
         if pid in mine:
-            own = (key, rate, dreq, c[6] if len(c) > 6 else None)
+            own = (key, rate, dreq, c[6] if len(c) > 6 else None, serving)
             continue
         g = groups[key]
         g[0].append(rate)
         g[1] += dreq
         g[2] += dtok
+        g[3] += serving
     return groups, own
 
 
@@ -261,6 +271,7 @@ class NetworkEvidence:
         self.last_window = None
         self.prices, self.fallback_price = {}, None
         self.own_cache, self.own_at = {}, None
+        self.class_cache = None  # (hours, at, class_data)
         with history.lock:
             history.db.execute(
                 'CREATE TABLE IF NOT EXISTS network_cell_rates(hour INTEGER,cell TEXT,model TEXT,'
@@ -359,7 +370,7 @@ class NetworkEvidence:
 
     def _window(self, t, seconds, groups, own, prev_totals, totals):
         summary = {}
-        for key, (rates, req, tok) in groups.items():
+        for key, (rates, req, tok, _) in groups.items():
             summary[key] = {
                 'n': len(rates),
                 'rates': rates,
@@ -382,8 +393,13 @@ class NetworkEvidence:
                 }
         mine = None
         if own is not None:
-            key, rate, requests, trusted = own
+            key, rate, requests, trusted, serving = own
             peers = groups.get(key, [[]])[0]
+            busy = {k: g[3] for k, g in groups.items() if k[1:] == key[1:]}
+            # The peer trigger's wider levels when this cell has few Macs on the model
+            # (stall_recovery.peer_stall): the same chip at any memory, then every Mac on it.
+            chip = split_cell(key[0])[0]
+            level = [(k[0], g[0]) for k, g in groups.items() if k[1:] == key[1:]]
             below = sum(1 for r in peers if r < rate) + 0.5 * sum(1 for r in peers if r == rate)
             mine = {
                 'cell': key[0],
@@ -398,6 +414,16 @@ class NetworkEvidence:
                 # Same-level peers' rates in this window (numbers only), for the benchmark
                 # and the peer stall signal.
                 'peer_rates': tuple(sorted(peers)),
+                'chip_rates': tuple(
+                    sorted(r for c, rs in level if split_cell(c)[0] == chip for r in rs)
+                ),
+                'all_rates': tuple(sorted(r for _, rs in level for r in rs)),
+                # b53: this Mac and its peers working on a request at the closing snapshot (a
+                # long request finishes after many windows; requests_served only counts it then).
+                'serving': serving,
+                'peer_serving': busy.get(key, 0),
+                'chip_serving': sum(n for k, n in busy.items() if split_cell(k[0])[0] == chip),
+                'all_serving': sum(busy.values()),
             }
         return {
             'at': t,
@@ -717,6 +743,42 @@ class NetworkEvidence:
             'neighbours': near,
         }
 
+    def class_data(self, hours=168, now=None):
+        """Per class, what similar_class.has_data reads: {cell: {model: {'windows', 'usdPerHour'}}}
+        over the last `hours` of dedicated boxes, for the Manager's stand-in home (manager.py
+        SIMILAR_CLASS_HOME_ENABLED). windows: ten-minute windows with >= similar_class.MIN_MACS
+        boxes, counted from each hour's 5-minute windows where the mean boxes per window reached
+        it; usdPerHour: the mean req/h x list price x the network's tokens per request. Cached
+        CLASS_DATA_SECONDS."""
+        now = time.time() if now is None else now
+        cached = self.class_cache
+        if cached and cached[0] == hours and 0 <= now - cached[1] < CLASS_DATA_SECONDS:
+            return cached[2]
+        rows = self._rows(hours, now)
+        groups, by_model, network = defaultdict(list), defaultdict(list), []
+        for r in rows:
+            if r['cell'] == NETWORK:
+                network.append(r)
+                continue
+            by_model[r['model']].append(r)
+            if r['dedicated'] and r['windows'] and r['obs']:
+                groups[(r['cell'], r['model'])].append(r)
+        out = {}
+        for (cell, model), seen in groups.items():
+            thick = [r for r in seen if r['obs'] / r['windows'] >= CLASS_MIN_MACS]
+            windows = sum(r['windows'] for r in thick) * STEP_SECONDS / 600
+            p = pool(seen)
+            # The network's rows and this model's are all _usd_per_request reads (one pass each).
+            usd, _ = self._usd_per_request(
+                model, p['completion_tokens'], network + by_model[model], 'list', now
+            )
+            out.setdefault(cell, {})[model] = {
+                'windows': windows,
+                'usdPerHour': p['req_h'] * usd if usd is not None else None,
+            }
+        self.class_cache = (hours, now, out)
+        return out
+
     def table(self, cell=None, hours=2, now=None, basis=None):
         """Every model with enough evidence for this cell, best expected $/h first (for the UI)."""
         now = time.time() if now is None else now
@@ -768,7 +830,9 @@ class NetworkEvidence:
 
     def own_windows(self, now=None, hours=1):
         """This Mac's recent windows with its peers' figures, oldest first, for the stall
-        ladder's peer signal (stall_recovery.peer_stall). Numbers only, never ids."""
+        ladder's peer signal (stall_recovery.peer_stall): its cell's ('peer_rates'), and the same
+        model and level on its chip at any memory ('chip_rates') and on every Mac ('all_rates').
+        Numbers only, never ids."""
         now = time.time() if now is None else now
         with self.lock:
             items = [x for x in self.self_windows if now - hours * 3600 < x['at'] <= now + 60]
@@ -786,6 +850,12 @@ class NetworkEvidence:
                     'trusted': x['trusted'],
                     'peers': len(rates),
                     'peer_rates': rates,
+                    'chip_rates': x.get('chip_rates', ()),
+                    'all_rates': x.get('all_rates', ()),
+                    'serving': x.get('serving'),
+                    'peer_serving': x.get('peer_serving'),
+                    'chip_serving': x.get('chip_serving'),
+                    'all_serving': x.get('all_serving'),
                 }
             )
         return out

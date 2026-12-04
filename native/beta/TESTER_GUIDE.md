@@ -1,13 +1,206 @@
-# Beta44 tester guide: getting paid work flowing again
+# BloomGauge 1.65.9 tester guide: See when a paying model is missing from your Manager list
 
-**1.36.63 beta44/build13663 · candidate tester guide · Apple Silicon/macOS 14+**
+**1.65.9 (build 16509) · candidate tester guide · Apple Silicon/macOS 14+**
 
-This guide targets beta44 and does not certify implementation, signing, notarization or a physical installation. Install only after the organizer confirms the release and final checksum. Use the confirmed build and an approved isolated fixture for technical cases; leave all results **not_run** until actually observed. The separate kit introduction identifies the current public release and preparation status.
+This guide targets BloomGauge 1.65.9 (the sections below 1.62 are carried-forward history and use older screen names) and does not certify implementation, signing, notarization or a physical installation. Install only after the organizer confirms the release and final checksum. Use the confirmed build and an approved isolated fixture for technical cases; leave all results **not_run** until actually observed. The separate kit introduction identifies the current public release and preparation status.
 
-## New in beta44
+## Known limit in 1.65.9
 
-- **No-work nudge.** If your Mac is online but earning only base rewards after a restart, BloomGauge now nudges it after 10 minutes (Optimizer → Overview shows "This session has had no work since it started…"), and brings Darkbloom back by itself if a restart left it off. Tell us if you see the nudge fire while your Mac is actually getting work.
-- **Silent update.** If you're on beta43 with automatic updates on, beta44 should arrive and install by itself while you're away from the Mac. Note when it installed and whether BloomGauge reopened as it was.
+- **Restart after a crash.** If Darkbloom crashes, it may not start again on its own with this version. This is not confirmed yet. If it stays stopped, pick a model and use Start in Model controls on Control > Now. If you see it happen, tell us when it was and whether the Manager was on.
+
+## New in 1.65.9
+
+- **Version.** About shows Version 1.65.9 (16509); on 1.65.8 with automatic updates on, 1.65.9 installs by itself.
+- **What's changed card.** Once, on Control > Now: "See when a paying model is missing from your Manager list", with a pointer to More > Help > What's new. No privacy line of its own.
+- **Paying build missing.** With a Manager list that has Gemma 4 26B (the $0 build) but not Gemma 4 26B QAT 4-bit, Control (Models the Manager uses) and Pays now show a "Turn on ... for the Manager" notice naming the QAT build, with how to add it. Adding it makes the notice go away.
+- **Not in your Manager list.** With the Manager on and a list saved, Pays now rows for models outside the list show the tag "not in your Manager list".
+- **Manager unchanged.** The Manager's choices are the same as on 1.65.8; the notice is display only.
+
+## New in 1.65.8
+
+- **Version.** About shows Version 1.65.8 (16508); on 1.65.7 with automatic updates on, 1.65.8 installs by itself.
+- **What's changed card.** Once, on Control > Now: "Fewer stuck models, no Terminal needed", with a pointer to More > Help > What's new. No privacy line of its own; a Mac that skipped 1.65.6 still sees its Manager-use detailed usage data line.
+- **Start Darkbloom.** With Darkbloom stopped, Start in the app and in the menu bar starts it; no Terminal step is needed.
+- **Download a model.** In the Manager plan, a dimmed chip says the model isn't downloaded yet; its chip downloads it from the app, with no Terminal step.
+- **Model that can't load.** When Darkbloom says a model can't load, or it fails to load twice, the Manager moves to a model that fits instead of retrying it.
+- **Unpaid builds.** The Manager never runs, recommends or tries a model build that Darkbloom paid nothing for across the network in the last 7 days.
+- **Me first.** On Darkbloom 0.10.11 or later, after Darkbloom next starts, network jobs keep running after a model warm-up (no 2-minute pause). If you set "me first" yourself, your setting stays.
+- **Energy.** Earnings totals show the same numbers as on 1.65.7. BloomGauge no longer re-adds every payment every 20 seconds, so it uses less energy while open.
+- **Smaller fixes.** Pause on battery stays paused after the Mac sleeps. Manual doesn't get stuck on two models, and Confirm asks before running two or more. Network news says when Darkbloom moves a model this Mac serves to a new build. Demand over time opens on the models this Mac hosts.
+
+## New in 1.65.7
+
+- **Version.** About shows Version 1.65.7 (16507); on 1.65.6 with automatic updates on, 1.65.7 installs by itself.
+- **What's changed card.** Once, on Control > Now: "Manager switches no longer wait forever", with a pointer to More > Help > What's new. A Mac that skipped 1.65.6 also sees its Manager-use detailed usage data line.
+- **Held switch.** When the Manager's live switch is held because Darkbloom is busy with a request, the Control card says "until H:MM at the latest" (30 minutes after the first hold). Each retry goes at its next-try time; the card never shows a frozen 0:00 and leaves about a minute after a missed next try.
+- **After 30 minutes.** The switch goes ahead (one busy-give-up row in the decision log). Requests already running finish and are paid; only new requests wait during the switch.
+
+## New in 1.65.6
+
+- **Version.** About shows Version 1.65.6 (16506); on 1.65.5 with automatic updates on, 1.65.6 installs by itself.
+- **What's changed card.** Once, on Control > Now: "The Activity log shows how the Manager runs", with the Manager-use detailed usage data line and a pointer to More > Help > What's new. A Mac that skipped 1.65.5 also sees its move-grade line.
+- **Activity log.** Changing between the Manager on Recommended, your pick, Manual, or a pause adds a "Now running: …" line; a model held back after a failed load adds a warning line with how long and how many in a row.
+- **Detailed usage data.** Hourly summaries carry minutes on the best model, your pick, Manual and paused (needs storefront #65, live Nov 3).
+
+## New in 1.65.5
+
+- **Version.** About shows Version 1.65.5 (16505); on 1.65.4 with automatic updates on, 1.65.5 installs by itself.
+- **What's changed card.** Once, on Control > Now: "Sandbox pay kept apart, real Macs-like-yours ranges, and graded Manager moves", with the move-grade detailed usage data line and a pointer to More > Help > What's new. A Mac that skipped 1.65.2 also sees 1.65.2's detailed usage data line.
+- **Sandbox pay.** Pay from Darkbloom Sandbox jobs and other non-job pay never counts toward a model; Your earning days and the day view add "+ $X Sandbox and other pay" when it is above 0, and it counts in the day's total. While the Sandbox runs a job, Control says inference is paused.
+- **Macs like yours ranges.** The range on a Macs like yours figure is where 8 in 10 of those Macs' 3-hour stretches landed (the tap text says so); the figure itself is unchanged.
+- **Compare thin rows.** Analysis > Compare with Your Mac: a thin demand or load row next to levels this Mac has run shows a gray, hatched ≈ estimate, never marked best. Demand per Mac reads in ¢/h.
+- **Move grades.** About 4 hours after each automatic Manager move, a move.grade line appears in the Activity log under Show details.
+- **Agent controls.** A refused agent change doesn't use the 2-an-hour limit; the limit message says when it resets; pick_model with trial_hours 0 is a plain pick; get_status reports agentChanges.
+- **App Attest.** When Apple rejects the key, BloomGauge sends one notice and does not restart Darkbloom for it.
+
+## New in 1.65.4
+
+- **Version.** About shows Version 1.65.4 (16504); on 1.65.3 with automatic updates on, 1.65.4 installs by itself.
+- **What's changed card.** Once, on Control > Now: "One clear Manager, near-live shared pay, and connect your own agent", ending with a pointer to More > Help > What's new. A Mac that skipped 1.65.2 also sees 1.65.2's detailed usage data line.
+- **One target, one status.** The Manager card shows one model it is aiming for and one status, and says which better-paying models it isn't weighing, and why. A model counts as fitting in memory only once it has served on this Mac.
+- **Your own agent.** The built-in MCP server lets Claude, Cursor and similar tools read BloomGauge. Changes need Let your agent make changes in More > Settings, which is off by default; any change shows in the Activity log.
+- **Near-live shared pay.** Macs like yours figures arrive within minutes; groups of 1 or 2 Macs count and the tag says how many. This Mac is left out of its own figure.
+- **Missing hours.** After BloomGauge was quit, totals read as at least that amount and say how much time is missing. Quitting BloomGauge asks first.
+- **Advisor and Accuracy.** The Switch or Stay call fits in one line with how sure it is and is graded the next day; the Accuracy card shows how often the calls were right.
+
+## New in 1.65.3
+
+- **Version.** About shows Version 1.65.3 (16503); on 1.65.2 with automatic updates on, 1.65.3 installs by itself.
+- **What's changed card.** Once, on Control > Now: "Switches wait out the cache limit, and Rules stay reachable under Autopilot", ending with a pointer to More > Help > What's new. A Mac that skipped 1.65.2 also sees 1.65.2's detailed usage data line.
+- **Switch cache wait.** When a model switch needs to clear the macOS file cache a second time within a minute, it waits out the rest of the minute and carries on; the old model does not come back. A model you pick yourself never waits.
+- **Autopilot Control layout.** With Autopilot on, Control keeps its full layout: Rules opens, and Manual and Manager still show, each with a box to turn off Autopilot and confirm before they take over.
+
+## New in 1.65.2
+
+- **Version.** About shows Version 1.65.2 (16502); on 1.65.1 with automatic updates on, 1.65.2 installs by itself.
+- **What's changed card.** Once, on Control > Now: "The Manager runs Recommended or your pick", with the detailed usage data line about the 7 days before, ending with a pointer to More > Help > What's new.
+- **Manager choices.** Control > Now offers Recommended or A model you pick. After the update a pinned or chosen model stays your pick; otherwise the Manager runs Recommended from the model it serves now, with no move at once. Rules show Off or Custom rules; no Standard.
+- **Pay source tags.** Every model pay figure carries its tag: Your pay, Macs like yours, List price or Rough. For the model running now (30+ warm minutes in the last hour), Your pay is the last hour's pay.
+- **Expected pay over time.** Overview has the Expected pay by model chart (day, 3 days, week), marked as estimates, with the credit to Ben Buschmann's Darkbloom model scores.
+- **Autopilot.** Says it runs in shadow mode and changes no models.
+- **Worth running?** More > This Mac shows the card: last 24 h job pay plus base reward minus measured power cost at the rate set under Energy; without a rate it asks for one.
+- **Detailed usage data.** Turning it on also sends the 7 days before (never before Oct 25, 2026); a Mac already sharing sends that week once after the update.
+
+## New in 1.65.1
+
+- **Version.** About shows Version 1.65.1 (16501); on 1.65.0 with automatic updates on, 1.65.1 installs by itself.
+- **What's changed card.** Once, on Control > Now: "Real pay from more Macs like yours, and a fuller activity log", ending with a pointer to More > Help > What's new. A Mac that skipped 1.65.0 also sees 1.65.0's detailed usage data line.
+- **Shared pay.** For a model this Mac hasn't served lately, the Macs like yours figure uses real pay from Macs with the same chip (groups of 3 or more) when too few of its exact type share. Tapping it in Analysis > Models says "were paid on it over the last few hours" for real pay, "priced by tokens" otherwise.
+- **Activity log.** Changing model, Manager on/off and Set levels each add a line; the log no longer shows a settings change every 15 seconds.
+
+## New in 1.65.0
+
+- **Version.** About shows Version 1.65.0 (16500); on 1.64.1 with automatic updates on, 1.65.0 installs by itself.
+- **What's changed card.** Once, on Control > Now: "One expected pay figure, your own levels and an activity log", with a line saying detailed usage data is now on, ending with a pointer to More > Help > What's new.
+- **Expected pay.** Each model shows one expected pay figure in ¢/h with a range (8 hours in 10), and says whether it comes from this Mac's pay or Macs like yours. Pays now, by model is ranked bars, best first; a model without expected pay shows "-".
+- **Your levels.** Fair, Good and Great are hidden until you use Set levels on the Model demand card; then the row words, bar and "good from" follow your levels.
+- **Manager card.** Lists every model weighed against home; a Switching row (Off, Standard, Your rules, Paused) opens the rules; "Ahead, but not enough" replaces "Not counting yet"; no "Excursions are off" line.
+- **Picks.** Picking another model switches live after a quiet moment, with no Darkbloom restart (Darkbloom 0.9.10 or later).
+- **Pause on battery.** Off by default. Pause now and Resume now work, and a paused Mac reads "Paused for power", "Paused by you" or "Paused by an add-on".
+- **Alerts.** "No model loaded" after 15 minutes with nothing loaded (Mac and phone, even in quiet hours). "Network demand low" is on by default and needs 7 days of saved history.
+- **Activity log and Export.** More > Help > Activity log has Actions and Hours. Export my data is one card.
+- **Detailed usage data.** On by default. An updated Mac sends from the update on and shows a one-time Overview notice ("Detailed usage data is now on.", Got it / Turn off); a Mac that turned off another kind of sharing before sees "Something changed: ..." and sends nothing until that notice has shown. Turning it off stops sending. Test builds mark what they send as a test.
+- **Disk writes.** More > This Mac has a Disk writes card; a note before a Qwen model starts says it writes far more to the SSD than Gemma.
+
+## New in 1.64.1
+
+- **Version.** About shows Version 1.64.1 (16401); on 1.64.0 with automatic updates on, 1.64.1 installs by itself.
+- **What's changed card.** Once, on Control > Now: "The Manager turns on from Manual again, and long requests are left to finish", ending with a pointer to More > Help > What's new.
+- **Manager turn-on.** Turning the Manager on from Manual while Darkbloom is serving works, and no longer drops back to Manual after about 10 minutes. A turn-on that cannot finish says why in Control and offers "Try turning on again" when trying again can help.
+- **Long requests.** The Manager waits for a Qwen model's busy request to finish before moving off it, up to 30 minutes in all (20 on Gemma). After 12 minutes on one request the status reads "Working on a long request" (18 on Qwen 3.5 9B, 24 on Qwen 3.8 27B); "Looks stuck" shows only when nothing has finished for 10 minutes and the graphics chip is quiet.
+- **Failed moves.** A move that fails reopens Darkbloom on the model it was serving. If a switch leaves Darkbloom closed to new work, BloomGauge restarts it at 20 minutes (26 on Qwen 3.8 27B).
+- **Cache cleanup.** The notice says what really happened, and a cleanup stopped by a crash no longer blocks the next one.
+- **Diagnostics.** Shows a timeline of recent Manager activity.
+
+## New in 1.64.0
+
+- **Version.** About shows Version 1.64.0 (16400); on 1.63.0 with automatic updates on, 1.64.0 installs by itself.
+- **What's changed card.** Once, on Control > Now: "Faster Manager switches, near-zero pay alerts and a fleet view", ending with a pointer to More > Help > What's new.
+- **Manager moves.** The Manager switches models with Darkbloom's switch command instead of restarting it: History reads "Switching from ... without restarting Darkbloom", the Restart light says no restart was needed, and a switch is not counted as a restart. It only moves when Darkbloom is idle and waits at most 5 minutes.
+- **Stuck requests.** If one request runs and nothing finishes for 30 minutes (20 on Gemma), BloomGauge restarts Darkbloom itself.
+- **Autopilot.** Control > Now > Autopilot shows the Confirm bar and a progress bar; the phone can join too.
+- **Near-zero pay jobs.** The Overview shows their share in the last hour; a wave can raise an alert.
+- **Next hr.** Every model has an estimate, as a range when data is thin; "over 10x usual" for near-idle models; "Can't run" for models your Mac cannot run.
+- **Network demand.** Whole-network volume as far back as saved, and a "Macs like yours" bar.
+- **Overview.** Dollars per hour bars are half as tall with Your earning days under them.
+- **My Macs.** Find Macs on your Tailscale network and add up to 100 at once.
+- **Export my data.** The CSV has a tiny_jobs column; jobs no longer include base rewards.
+
+## New in 1.63.0
+
+- **Version.** About shows Version 1.63.0 (16300); on 1.62.2 with automatic updates on, 1.63.0 installs by itself.
+- **What's changed card.** Once, on Control > Now: "Expected pay by model, network demand and a steadier Manager", ending with a line about the weekly pay summary (More > Settings > Privacy) and a pointer to More > Help > What's new.
+- **Expected pay by model.** The chart formerly called Pay now, over time has 1 d, 3 d, 7 d and 30 d under the graph; the choice is remembered and the same on Overview, Analysis > Models and Control > Now. 7 d and 30 d average more, so they read as a line.
+- **Network demand.** Analysis > Network has a Network demand card: a row of bars for each model on its own scale (All models, the top 6, Other), with requests, share and the change on the 7 days before. 24 hours is hourly, 7 days is 6-hour bars, 30 days and All time are daily. Tap a bar to pick it in every row, tap a name to enlarge its row.
+- **Day-one card.** On days 1 to 8 a slim card under the Pulse shows the range Macs like yours are paid; Load now, by model can show "shared" pay beside the starting estimate. If sharing is on, the weekly pay summary also says which minutes counted and which Darkbloom version you run.
+- **Standard.** The estimate-error margin is measured on this Mac (20% to 80%); a 5-minute window up to 10% under the bar still counts. "Switch on strong network evidence" is gone from Control. Control shows the model Darkbloom is serving, so the Manager does not wait to return to a model already running.
+- **Export my data.** More > Help has Export my data (daily earnings by model, CSV).
+- **Earnings Pulse dials.** On wide windows each dial sits beside its own graph, and the one overlaid hour graph is now two graphs, one per dial.
+- **Wording and look.** One style for durations, ages, Mac classes and money; Last 7 days names its window; 4 px spacing, 16 px phone margin, one empty-state look; setup, tour and Guide fixes.
+
+## New in 1.62.2
+
+- **Version.** About shows Version 1.62.2 (16202); on 1.62.1 with automatic updates on, 1.62.2 installs by itself.
+- **One status.** Each Mac has one live status (Working on a request, Serving, Waiting for paid jobs, Switching, Switch waiting, Looks stuck, Stopped, Not earning). It shows as a light in the Earnings pulse tile, in the Overview banner, in Control > Now and in the menu bar panel, and explains itself on hover or tap.
+- **Stuck request.** After 12 minutes on one request, Restart Darkbloom in Control > Now offers Restart now (drops the request, unpaid). On Qwen 3.5 9B, whose longest answers take about 12 minutes alone, that waits until 18 minutes, and on Qwen 3.8 27B, whose longest answers take about 21 minutes alone, until 24 minutes, unless nothing has finished for 10 minutes and the graphics chip is quiet. When a switch is stuck waiting on a request and BloomGauge started it, BloomGauge restarts Darkbloom itself at 20 minutes (26 on Qwen 3.8 27B, but 20 if nothing has finished for 10 minutes and the graphics chip is quiet). A Stop you pressed is never undone.
+- **No daily restart limit.** The three-an-hour limit stays; End now and Go back now always go.
+- **Pay now.** A ring at the right edge of each model's line on Expected pay by model (called Pay now, over time before 1.63) shows pay right now; an unserved model's own-curve pay in Load now, by model is held to twice what Macs like yours earn.
+
+## New in 1.62.1
+
+- **Version.** About shows Version 1.62.1 (16201); on 1.62.0 with automatic updates on, 1.62.1 installs by itself.
+- **Pulse bars.** The Earnings pulse card shows "Dollars per hour" bars beside the gauges again (Earnings detail keeps its chart).
+- **Chart window.** On Earnings detail, the chart window, measure and model you pick stay when you switch to Credits or Days and back.
+- **Manager on a kept model.** If the Manager is on with a model you kept (pinned), choosing Manager and confirming makes that model the Manager's home; nothing restarts.
+- **Last hour.** Overview's Last hour line counts every paid job in the hour and names the last one, even a job older than two minutes.
+
+## New in 1.62.0
+
+- **Version.** About shows Version 1.62.0 (16200); on 1.61.x with automatic updates on, 1.62.0 installs by itself.
+- **What's changed card.** Once, on Earnings: "A new home, menu bar and phone setup", pointing to More → Help → What's new for the full list.
+- **Tabs.** Earnings (opens on Overview; Earnings detail and All Macs next to it), Control (Now, Manager Switching Rules: Off, Standard or Custom), Analysis (Models, Network, Activity), More. Settings has a Simple or Full view; an updating Mac stays on Full.
+- **Analysis.** Models opens on Expected pay by model (called Pay now, over time before 1.63; point at the chart for a readout); Best model at each load has dotted guess lines; Ben Buschmann's Darkbloom model scores are credited under Which model pays best. Network has Top accounts and the Macs search. A ~ marks an estimate; gray numbers show the hours behind them.
+- **Menu bar.** Click the flower for earnings, model, Mode, Stop and Restart; Show Earnings on Icon is in the flower's menu.
+- **Phone.** A new Mac's setup ends with "Check your Mac from your phone." (skippable); a small "Set up on your phone" button stays at the top until a way is on.
+- **Look.** New type sizes, corners and spacing, light and dark; larger tap targets.
+- **Standard rules.** Standard switches to a model when its Pay now stays ahead of your home model's by more than the switch costs and the estimate's usual error, for about 20 minutes; a card says when it is weighing a switch, with a timer. If Manager was on, Standard is now active; Off stops it.
+- **Long or stuck request.** One request in progress for 12 minutes or longer shows "Working on a long request" on Overview (18 minutes on Qwen 3.5 9B, 24 on Qwen 3.8 27B). If nothing has finished for 10 minutes and the graphics chip is quiet, it shows "Looks stuck" at 12 minutes on every model. Force restart (asks first) is offered for both.
+- **Idle power.** About a fifth less CPU when idle (measured on one Mac).
+
+## New in 1.61.2
+
+- **Version.** About shows Version 1.61.2 (16102); on 1.61.0 or 1.61.1 with automatic updates on, 1.61.2 installs by itself.
+- **What's changed card.** Once, on Earnings: "A tour of BloomGauge", pointing to More → Help → What's new for the full list.
+- **Tour.** More → Tour walks through Earnings, Analysis and the habits that make a Mac pay with example numbers; Overview's welcome card opens it too. On a new Mac, first-launch setup shows the tour as a recommended step with Skip.
+- **First week.** On a Mac in its first week: the Pulse says where its figures come from, "× usual" shows from the first minute, day 1 reads as a part day, and a card you can close under the Pulse lists what is still learning (gone on day 9).
+
+## New in 1.61.1
+
+- **Version.** About shows Version 1.61.1 (16101); on 1.61.0 with automatic updates on, 1.61.1 installs by itself.
+- **Report a problem.** More → Help → Report a problem → Review report works again and the report can be sent.
+- **Manager On after Autopilot.** After Darkbloom Autopilot's Turn off, while Darkbloom still offers three or more models, Manager On says "Darkbloom is still offering N models. Pick one model in BloomGauge’s model controls." up front and saves nothing; Change model still goes through; after one model is picked, On holds.
+
+## New in 1.61
+
+- **Version.** The window title shows BloomGauge 1.61 and About shows Version 1.61.0 (16100). If you were on 1.59 with automatic updates on, 1.61 should install by itself while you're away, and a "What's new in BloomGauge 1.61" banner appears once on Earnings (if the 1.59 "What's changed" card is still due, that card shows instead and 1.61's notes stay under More → Help → What's new).
+- **Control tab.** Models is now Control. Restart BloomGauge, Restart Darkbloom and Test my Mac sit together near the top of Control → Now; the restart buttons ask first. Occasional actions sit under one More row; trial buttons say End trial or End trip.
+- **Phone.** On your own phone you can restart BloomGauge, turn Darkbloom Autopilot off, run Test my Mac and run Prepare for a model. A restart waits for any model change, check or Darkbloom command in progress and installs a waiting update. Joining Autopilot and setting up Test my Mac stay on the Mac.
+- **Switch readout.** Control → Now shows each model switch step by step with a timer, says why a switch failed and when it goes back to the earlier model. A one-line strip on Earnings shows a switch while it runs, waits or fails. The header light reads Ready, Switching, Not ready or Checking.
+- **Analysis.** History is now Analysis and opens on Compare by load (Macs like yours = list-price estimates; Your Mac = what it was paid). Best is marked only when figures are firm; rough figures are gray.
+- **Model demand.** After 24 hours of readings each bar shows its usual range this week; a gray gap says why there are no figures; a same-chip-any-memory row is labeled and never called best.
+- **Network banner.** Shows the share of Macs not getting work and for how long, clears when Darkbloom recovers with a green note for 15 minutes; problems under 5 minutes stay off it.
+- **Manager.** Restarts Darkbloom after two refused reloads (within the usual restart limits); turning it on with nothing serving brings the home model back after about 3 minutes. Manager → Confirm works after a timed trial, and a Darkbloom 10-minute-wait cutoff is not treated as a failed load.
+- **Confirm and wording.** Confirm says up front when this Mac would refuse a choice; a failed estimate read says estimate unavailable; Model demand and Autopilot advice both say Not enough data when data is thin.
+- **Ternary Bonsai 2 9B.** Dashed violet line in charts, no pay data yet, no default Manager switching rule.
+
+## Carried forward from 1.59
+
+- **Three modes.** Control → Now has Manual, Manager and Autopilot. Choosing a mode shows a preview; nothing changes until you press Confirm.
+- **Your mode carries over.** Manual stays Manual, Manager stays Manager, Autopilot stays Autopilot. A model you had pinned becomes Manual with that model (it keeps running) and Keep this Mac earning is on.
+- **Manual.** It can run several models at once (with each model's estimated pay per hour, a memory warning that names a model that won't fit, and a note that each model gets less work when several run together), or one model for a chosen time, after which the Mac goes back to what ran before. In the Manager, Change model moves now and Home model is where it comes back to.
+- **Manager takeover.** Once the Manager has run on this Mac, it can take over from any selection, including a pair or three or more models.
+- **Not enough data.** Model demand says Not enough data instead of Low pay when fewer than 30 hours of data are behind a model.
+- **Verification restarts.** When Darkbloom stays on Serving verification pending, BloomGauge's automatic restarts wait 1 h, then 2 h, then 4 h, up to four times.
 
 ## Carried forward from beta43
 
@@ -18,7 +211,7 @@ This guide targets beta44 and does not certify implementation, signing, notariza
 - **macOS 27 / App Attest without MDM.** On a Mac Darkbloom verifies through App Attest only, a failed switch should come back to the previous model within a few minutes, Qwen3.8 (M5 Macs) should be pickable, and the Reputation card should show "Self-signed trust".
 - **Pair fallback.** With two models chosen and not enough memory for both, BloomGauge should serve one and say so, then return to the pair when memory frees up.
 - **Pulse.** One earnings graph with 1 h to 7 d views and "earned in the last …"; a Today tile with the end-of-day estimate.
-- **Notifications.** Optimizer → Overview → Notifications should list each alert kind for Mac and phone. Mac notifications should ask for permission once and open the right screen when clicked. Phone notifications should show amounts unless you turn that off. Quiet hours should hold everything except problems.
+- **Notifications.** Optimizer → Overview → Notifications should list each alert kind for Mac and phone. Mac notifications should ask for permission once and open the right screen when clicked. Phone notifications should show amounts unless you turn that off. Quiet hours should be off by default, so alerts arrive right away at any hour; if you turn them on, they should hold everything except problems (and battery warnings, where the build has them) until they end.
 - **Network clearance.** Right after a restart, the status should say the network hasn't cleared this Mac yet, and statistics shouldn't count those minutes.
 - **Problem reports.** The review sheet's Optimizer line should say "(Manager)" or "(older optimizer)".
 
@@ -49,7 +242,7 @@ This guide targets beta44 and does not certify implementation, signing, notariza
 
 ## Carried forward from beta38
 
-- **New name.** After updating, the window, menu bar and About should say BloomGauge Beta. History, settings, the optimizer plan and the phone link should carry over. The app file in Applications may keep its old name; that is expected.
+- **New name.** After updating, the window, menu bar and About should say BloomGauge. History, settings, the Manager's plan and the phone link should carry over. The app file in Applications may keep its old name; that is expected.
 - **Pace units.** The Pulse meter should show cents per hour. Tap the number to switch to dollars; the choice should survive a restart.
 - **Phone view.** With phone access on, your phone link should keep working after the update.
 - **Help & feedback.** It should offer the support page, the BloomGauge Slack channel and Email support (support@bloomgauge.io).
@@ -109,7 +302,7 @@ This guide targets beta44 and does not certify implementation, signing, notariza
 
 ## Dashboard layout
 
-On Earnings, use **Edit layout** to reorder a card with a drag handle and with the move buttons. Hide a card, restore it, resize a desktop card and save. Reload to check persistence in that browser. Verify Cancel discards changes and Reset previews defaults before Save. Check desktop and phone layouts separately, including a narrow phone view; neither should overwrite the other. Confirm rearranging cards does not change reporting, plan settings or provider state.
+On Earnings, use **Edit layout** to move a card with its drag handle and with the arrow buttons (up, down, left, right); a card should rise into any empty space above it, including beside a shorter card. Make a full card half width and check it goes to the side with room. Add the Power draw and GPU use cards from Show cards. Hide a card, restore it, resize a desktop card and save. Reload to check persistence in that browser. Verify Cancel discards changes and Reset previews defaults before Save. Check desktop and phone layouts separately, including a narrow phone view; neither should overwrite the other. Confirm rearranging cards does not change reporting, plan settings or provider state.
 
 ## Experimental next-hour Earnings Outlook
 
@@ -123,7 +316,7 @@ Use isolated synthetic fixtures. An ordinary comparison needs a qualified saved 
 
 Exercise fresh demand independently of the alert cache. A brief data or memory interruption may pause confirmation while retaining earned progress within its limits. Missing intervals, duplicate samples and elapsed wall time without evidence must not add confirmation credit. Check expiry and renewed evidence, and verify final identity/resource/freshness checks still govern dispatch.
 
-## Manual selection, Optimizer on and optional cache cleanup
+## Manual selection, Manager on and optional cache cleanup
 
 Choose a model different from the saved selection while stopped. The primary action must name and start that selected model, with automatic switching off. While running, the action must identify the selected switch target. Stale readiness from a previous session must not claim that a stopped model is ready. Ordinary model selection should not require Terminal commands.
 
@@ -265,12 +458,12 @@ Before updating an older beta, let any model switch or warm-up finish. Beta5/6/7
 
 Use the [support page](https://bloomgauge.io/support), the [BloomGauge Slack channel](https://darkbloom.slack.com/archives/C0C4HC8HZLN), or [email support](mailto:support@bloomgauge.io). Opening a contact sends nothing automatically. Read the [privacy notice](https://bloomgauge.io/privacy) for the organizer-confirmed release. Local diagnostic export, optional earnings and optional usage sharing remain separate choices.
 
-## Baseline guide carried forward for beta44 verification
+## Baseline guide carried forward for 1.65.9 verification
 
 # BloomGauge beta checklist
 
 **1.36.20 beta24 · Apple Silicon · target macOS 14+**  
-Use the first-session steps below to install and start in Free/Observe. Provider/model requirements can be higher; independent hardware and OS support are still being tested.
+Use the first-session steps below to install and finish setup. Provider/model requirements can be higher; independent hardware and OS support are still being tested.
 
 This guide is prepared for beta24; it does not certify signing, notarization or installation. Install only after the organizer confirms the release and its final installer checksum. Keep independent Mac, phone and other unobserved checks **not_run**.
 
@@ -294,26 +487,26 @@ For an intentional switch you would make anyway, record the requested model, tim
 
 Keep unobserved busy/capacity/deadline/stop/session-race checks **not_run**; engineering fixtures are separate evidence. Do not stop a productive provider, change the Mac clock, alter privileges or run purge just to manufacture a result. Purge admission and once-per-session/ten-minute limits are unchanged. A failed switch does not itself establish that a purge was required, permitted or executed. Explicitly stopped providers must remain stopped.
 
-## First session: Free and Observe
+## First session: setup
 
 | Check | Expected result |
 |---|---|
 | Browser download and install | The supplied signed/notarized DMG opens under normal macOS protections; drag to Applications and launch without developer tools. Record artifact version/checksum from the invitation and any installation error. |
 | Account connection | Sign in through Darkbloom on this Mac. BloomGauge reports fresh confirmed earnings; “Login found” or a running provider alone is insufficient. Do not send credentials or use a support account. |
-| Setup | Your Mac → Make it yours → Ready to observe → Open dashboard. Optional electricity price stays unknown when omitted. Observe starts without model changes. |
+| Setup | On a new Mac setup opens with **Take a quick tour first.** (Skip for now or Start the tour; it also asks Simple or Full, and a new Mac starts on Simple), then the chooser (**Set up this Mac to earn** or **Watch my other Macs**), then one screen: **Agree and set up** (BloomGauge installs and signs in Darkbloom if needed), and the last step **Check your Mac from your phone.** (private link or Tailscale; Skip for now). If Darkbloom already runs, the screen shows **Open dashboard** and the Manager and Keep my model loaded lines start unticked. On a new install Manager on, Open at Login and Keep my model loaded start ticked, and so does **Send anonymous setup counts** on a new install (never on an updated Mac); untick any you don't want. Nothing is sent unless you leave it ticked and press a button to continue on the setup screen; More → Help & feedback turns the counts off later. Optional electricity price stays unknown when omitted. An update never shows setup again or changes these settings. |
 | Free access | Reports, manual-control screens and optional private phone access remain available without usage sharing. More → About BloomGauge explains free optimizer access. Viewing controls must not issue a command. |
 | Reports | Compare settled credits with the official account view and source timestamps. Keep inference credits, base rewards and forecasts distinct. Try short/long ranges and model filters; history gaps remain visible. |
 | Diagnostics | More → Help & feedback → Review diagnostics. Earnings are excluded by default. Review View exact report, save to a chosen location, and verify canceling Save leaves the app usable. Share only if you choose. |
 
 Never run personal and beta collectors against the same provider together. Beta history is separate; a new installation does not import another BloomGauge app's history.
 
-## Start in Free/Observe: check reliability at your own pace
+## After setup: check reliability at your own pace
 
 - Close the dashboard window and reopen from the menu bar. Collection continues while BloomGauge and the Mac remain running.
-- Quit and reopen BloomGauge. Saved history, setup and tariff remain; Observe remains selected during this phase. Quitting BloomGauge stops its collection/automation and leaves Darkbloom's existing provider state alone.
+- Quit and reopen BloomGauge (Quit from its own menus asks first: choose Quit; Keep running leaves it open). Saved history, setup, tariff and the Manager's on/off remain. Quitting BloomGauge stops its collection/automation and leaves Darkbloom's existing provider state alone.
 - Let your Mac sleep and wake normally. Record any gap; no collection during sleep is expected. After waking, wait for fresh source timestamps before calling it recovered.
 - During an ordinary disconnection or wake-up, cached values must be marked stale/reconnecting or unavailable. They must not appear as newly confirmed money. Record an unobserved outage as not_run; do not interrupt earning work solely to create one.
-- Optional Open at Login: enable it only if wanted and verify on a normal later login. Record not_run if no login occurred.
+- Open at Login (ticked at setup unless you untick it): verify on a normal later login. Record not_run if no login occurred.
 
 If you see an unexpected model command, account mix-up, exposed credentials or lost history, pause automation and DM the person who sent your BloomGauge beta invitation before continuing.
 
@@ -385,7 +578,7 @@ For independent checks, confirm an incomplete or stale setup stays quiet, normal
 
 Before updating an older beta, let any model switch or warm-up finish. The installation guard is part of beta11. Beta9/10 use their previous quit behavior for the first update to beta11; the new guard protects later installations after beta11 is running.
 
-Beta5/6/7 need one manual current-version installation; beta9/10 already have optional checks. In beta11, **Notify me about app updates** appears on the final native setup screen and in **More → Help & feedback**. Help shows the installed version, check status and **Check for updates**. Existing preferences must be preserved, and viewing the screen must not enable checks. Opted-in checks run about every six hours while BloomGauge is running. Declining leaves manual checks available; the native menu remains usable. Every download/install/relaunch still requires approval. Phone/browser Help directs you to the Mac. Usage-sharing consent remains separate.
+Beta5/6/7 need one manual current-version installation; beta9/10 already have optional checks. Update settings are on the setup screen, in **More → Help & feedback** and in the BloomGauge menu. Help shows the installed version, check status and **Check for updates**. Existing preferences must be preserved, and viewing the screen must not enable checks. Opted-in checks run about every six hours while BloomGauge is running. Declining leaves manual checks available; the native menu remains usable. Every download/install/relaunch still requires approval. Phone/browser Help directs you to the Mac. Usage-sharing consent remains separate.
 
 Check the permission-declined, permission-accepted, **Skip This Version**, **Remind Me Later**, cancel, and network-failure states. Verify an approved signed update preserves setup, local history, historical access records, usage-sharing choice and discovery dismissals. Quit/update must save BloomGauge state and leave the provider running. Keep these independent checks `not_run` until observed. Local isolated tests do not establish an independent downloaded update or rollback.
 

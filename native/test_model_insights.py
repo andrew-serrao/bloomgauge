@@ -108,6 +108,53 @@ class InsightsTests(unittest.TestCase):
         self.assertAlmostEqual(row['requestSize']['outputCoverage'], 2 / 3)
         self.assertEqual(self.h.db.total_changes, changes)
 
+    def test_expected_pay_rides_on_each_row_and_never_breaks_the_report(self):
+        self.ready(self.now - 600)
+        self.credit(self.now - 599)
+        gather = 'expected_pay.gather'
+        value = {'usdPerHour': 0.013, 'tier': 'own'}
+        with patch(gather, return_value={'a': value}) as estimate:
+            row = self.result()['models'][0]
+        self.assertEqual(row['expected'], value)
+        self.assertEqual(estimate.call_args.args[6:], (None, None))
+        inputs = ({'prices': []}, {'start': 0, 'models': []})
+        with patch(gather, return_value={}) as estimate:
+            self.h.db.commit()
+            insights.report(
+                self.store, 'account', 'mac', ('a',), self.zone, self.now, None, lambda: inputs
+            )
+        self.assertEqual(estimate.call_args.args[6:], inputs)
+        with patch(gather, side_effect=ValueError('boom')):
+            row = self.result()['models'][0]
+        self.assertIsNone(row['expected'])
+        self.assertGreater(row['observed']['warmHours'], 0)
+        with patch(gather, return_value={'a': {'usdPerHour': float('nan')}}):
+            self.assertIsNone(self.result()['models'][0]['expected'])
+
+    def test_the_typical_mac_range_rides_on_each_row_display_only(self):
+        self.ready(self.now - 600)
+        value = {'low': 0.002, 'mid': 0.0145, 'high': 0.084, 'hours': 15, 'macs': 5,
+                 'window': 24, 'group': 'M5 Pro|48'}  # fmt: skip
+
+        def run(typical):
+            self.h.db.commit()
+            return insights.report(
+                self.store, 'account', 'mac', ('a',), self.zone, self.now, None, None, typical
+            )['models'][0]
+
+        self.assertEqual(run(lambda now: {'a': value})['typical'], value)
+        self.assertIsNone(run(lambda now: {'b': value})['typical'])
+        self.assertIsNone(run(None)['typical'])
+        self.assertIsNone(self.result()['models'][0]['typical'])
+
+        def boom(now):
+            raise ValueError('boom')
+
+        row = run(boom)
+        self.assertIsNone(row['typical'])
+        self.assertGreater(row['observed']['warmHours'], 0)
+        self.assertIsNone(run(lambda now: {'a': {'low': float('nan')}})['typical'])
+
     def test_covered_idle_zero_differs_from_missing_model(self):
         self.ready(self.now - 600)
         rows = self.result(('a', 'missing'))['models']
@@ -116,6 +163,41 @@ class InsightsTests(unittest.TestCase):
         self.assertIsNone(rows[0]['requestSize']['meanOutputTokens'])
         self.assertIsNone(rows[1]['observed']['usdPerWarmHour'])
         self.assertEqual(rows[1]['observed']['status'], 'unknown')
+
+    def test_last_paid_at_is_the_end_of_the_last_paid_warm_minute_here(self):
+        """B27: the picker says when a model last earned on this Mac ("last Sep 12")."""
+        first, second = self.now - 3 * 86400, self.now - 2 * 86400
+        self.ready(first)
+        self.credit(first + 5)
+        self.ready(second)
+        self.credit(second + 5)
+        self.ready(self.now - 86400)  # warm later but unpaid: not "earned"
+        self.ready(self.now - 3600, device='other-mac')  # another Mac on the account
+        self.credit(self.now - 3600 + 5, provider='foreign')
+        self.ready(self.now - 1800)
+        self.credit(self.now - 1800 + 5, usd=-500)  # an adjustment is not earning
+        rows = self.result(('a', 'never'))['models']
+        self.assertEqual(rows[0]['observed']['lastPaidAt'], second + 60)
+        self.assertIsNone(rows[1]['observed']['lastPaidAt'])
+
+    def test_a_same_named_variant_never_lends_its_minutes_or_credits(self):
+        """B27 (Pieh0): Gemma 4 26B (gemma-4-26b) and its QAT variant share a display name.
+        Earnings match the exact model id of the warm minute and this Mac's providers, so
+        serving the QAT model never shows earnings on gemma-4-26b, and a credit Darkbloom
+        records under the other name is not counted for either."""
+        old, qat = 'gemma-4-26b', 'gemma-4-26b-qat-4bit'
+        at = self.now - 3600
+        self.ready(at, model=qat)
+        self.credit(at + 5, model=qat, usd=2000)
+        self.credit(at + 6, model=old, usd=7000)  # name of a model not loaded here
+        self.ready(at + 60, model=old, device='other-mac')  # served by another Mac
+        self.credit(at + 65, model=old, usd=9000, provider='foreign')
+        rows = {r['id']: r['observed'] for r in self.result((old, qat))['models']}
+        self.assertEqual(rows[old]['status'], 'unknown')
+        self.assertIsNone(rows[old]['usdPerWarmHour'])
+        self.assertIsNone(rows[old]['lastPaidAt'])
+        self.assertAlmostEqual(rows[qat]['confirmedInferenceUsd'], 0.002)
+        self.assertEqual(rows[qat]['lastPaidAt'], at + 60)
 
     def test_credit_poll_gap_is_unknown_not_zero_or_measured_work(self):
         self.ready(self.now - 600)
@@ -138,6 +220,20 @@ class InsightsTests(unittest.TestCase):
         }
         self.assertEqual(actual, wanted)
         return actual
+
+    def test_tiny_jobs_are_not_counted_as_paid_jobs_in_evidence(self):
+        # Oct 23: 1-token jobs paid 1 micro-dollar. They stay in the dollars, not in the job counts
+        # that decide whether a model has enough evidence (native/tiny_jobs.py).
+        at = self.now - 600
+        self.ready(at)
+        for usd in (1, 1, 2, 0, 1000, 2000, -40):
+            self.credit(at + 5, usd=usd)
+        result = self.assert_evidence_parity(at, self.now)['a']
+        minute = result['minutes'][0]
+        self.assertEqual((minute['paidJobs'], minute['tinyJobs']), (3, 4))  # the refund stays a row
+        self.assertEqual(result['jobs'], 3)
+        self.assertAlmostEqual(result['usd'], (1 + 1 + 2 + 0 + 1000 + 2000 - 40) / 1e6)
+        self.assertEqual(self.store.evidence('account', 'mac', at, self.now, self.now)['a']['tinyJobs'], 4)
 
     def test_narrow_evidence_matches_single_interval_exists_without_merging_coverage(self):
         at = self.now - 1800
@@ -203,7 +299,7 @@ class InsightsTests(unittest.TestCase):
         self.seasonal()
         result = self.result(('a', 'missing'))
 
-        def original(view, account, device, models, start, end, now, deadline):
+        def original(view, account, device, models, start, end, now, deadline, credits=None):
             data = view.evidence(account, device, start, end, now)
             return {m: data[m] for m in models if m in data and len(insights.members(m)) == 1}
 
@@ -369,6 +465,20 @@ class InsightsTests(unittest.TestCase):
         self.assertFalse(service.inflight)
         self.assertEqual(self.h.db.execute('SELECT 1').fetchone()[0], 1)
 
+    def test_a_deadline_the_estimator_swallowed_still_times_out(self):
+        service = insights.ModelInsights(self.store, lambda: ('account', 'mac'), timeout=60)
+        late = time.monotonic() + 3600
+        clock = patch.object(insights.time, 'monotonic', lambda: late)
+        self.addCleanup(clock.stop)
+
+        def interrupted(*args):  # expected_pay catches the interrupt and returns what it has
+            clock.start()
+            return {}
+
+        with patch.object(insights, 'expected_rows', interrupted):
+            with self.assertRaises(insights.InsightsUnavailable):
+                service.get('timezone=UTC&model=a', self.now)
+
     def test_query_is_bounded_and_does_not_accept_scope_or_arbitrary_horizons(self):
         for raw in (
             '',
@@ -426,7 +536,7 @@ class TimeAndCacheTests(unittest.TestCase):
         scope = ['account', 'mac']
         service = insights.ModelInsights(None, lambda: tuple(scope))
 
-        def fake(store, account, device, models, zone, now, deadline):
+        def fake(store, account, device, models, zone, now, deadline, network=None, typical=None):
             return {'at': now, 'models': [{'id': m, 'owner': account} for m in models]}
 
         with patch.object(insights, 'report', side_effect=fake) as calculate:

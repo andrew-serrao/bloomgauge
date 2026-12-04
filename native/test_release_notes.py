@@ -36,6 +36,19 @@ class ReleaseNotesTests(unittest.TestCase):
         self.info.write_bytes(plistlib.dumps({'CFBundleShortVersionString': '1.33.8'}))
         self.assertEqual(snapshot(self.root), {'installedVersion': '1.33.8', 'release': None})
 
+    def test_the_notes_shipped_with_the_app_pass_the_reader(self):
+        """A 13th highlight or one over 600 characters makes the reader drop the whole file, and
+        the Mac then shows no What's new (the 1.64.1 notes hit both limits while being edited)."""
+        shipped = pathlib.Path(__file__).resolve().parent / 'release-notes.json'
+        notes = json.loads(shipped.read_text())
+        self.path.write_bytes(shipped.read_bytes())
+        self.info.write_bytes(plistlib.dumps({'CFBundleShortVersionString': notes['version']}))
+        self.assertEqual(snapshot(self.root)['release'], notes)
+        while len(notes['highlights']) < 13:  # one over the limit, however many ship
+            notes['highlights'].append(copy.deepcopy(notes['highlights'][0]))
+        self.path.write_text(json.dumps(notes))
+        self.assertIsNone(snapshot(self.root)['release'])  # the limit this test guards
+
     def test_source_preview_missing_or_invalid_plist_never_claims_candidate_installed(self):
         self.info.unlink()
         self.assertEqual(snapshot(self.root), {'installedVersion': 'development', 'release': None})
@@ -58,6 +71,36 @@ class ReleaseNotesTests(unittest.TestCase):
             data = {**copy.deepcopy(self.notes), **change}
             self.path.write_text(json.dumps(data))
             self.assertIsNone(snapshot(self.root)['release'])
+
+    def test_beta_builds_add_their_beta_number(self):
+        # Andrew, Oct 1: show "Beta 45 (1.36.64)", not only the version.
+        def channel(name, version='1.36.19'):
+            info = {'CFBundleShortVersionString': version}
+            if name:
+                info['BloomReleaseChannel'] = name
+            self.info.write_bytes(plistlib.dumps(info))
+            return snapshot(self.root)
+
+        self.assertEqual(
+            channel('beta'), {'installedVersion': '1.36.19', 'release': self.notes, 'beta': 23}
+        )
+        # Personal and source builds share the notes but are not that beta.
+        for name in ('local', None):
+            self.assertNotIn('beta', channel(name))
+            self.assertEqual(channel(name)['release'], self.notes)
+        # Notes for another version name nothing.
+        self.assertEqual(channel('beta', '1.36.20'), {'installedVersion': '1.36.20', 'release': None})
+        for notes_id, beta in (
+            ('beta23', 23),
+            ('bloom-1.36.19-beta7', 7),
+            ('bloom-1.36.19', None),
+            ('bloom-1.36.19-beta023', None),
+            ('bloom-1.36.19-beta23x', None),
+            ('bloom-1.36.19-beta12345', None),
+            ('bloom-1.36.19-alphabeta2', None),
+        ):
+            self.path.write_text(json.dumps({**self.notes, 'id': notes_id}))
+            self.assertEqual(channel('beta').get('beta'), beta, notes_id)
 
     def test_missing_notes_are_a_valid_no_notice_result(self):
         self.path.unlink()

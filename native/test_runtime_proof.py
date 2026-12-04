@@ -12,7 +12,9 @@ from unittest.mock import Mock, patch
 from demand_optimizer import policy
 from model_combinations import selection_key
 from optimizer import RUNTIME_PROOFS_KEY, session_key
-from test_demand_optimizer import decision as legacy_upgrade
+import recommend
+from serving_health import label
+from test_fixtures_demand import decision as base_view
 import test_optimizer
 
 QWEN = 'EigenLabs/Qwen3.8-27B-4bit-mtp'
@@ -317,7 +319,8 @@ class RuntimeProofTests(Fixture):
 
 
 class PostStartEligibilityTests(Fixture):
-    """A history-proven automatic move still needs the coordinator after Qwen loads."""
+    """A history-proven automatic move (to Recommended's target) still needs the coordinator
+    after Qwen loads."""
 
     def setUp(self):
         super().setUp()
@@ -341,7 +344,7 @@ class PostStartEligibilityTests(Fixture):
             account='acct',
             device=self.live['device'],
         )
-        legacy = legacy_upgrade()
+        legacy = base_view()
         legacy.update(
             currentModel='a', policy=self.o.state['demandPolicy'], explorationTrigger=None
         )
@@ -379,24 +382,29 @@ class PostStartEligibilityTests(Fixture):
         if self.o.identity_session != (raw['started_at'], raw['pid']):
             self.verify_identity(time.time())
 
+    def follow(self, model):
+        """Recommended's target is `model` (recommend.follow): the Manager's automatic move."""
+        since = self.now - 90000
+        self.o.state['manager'] = {
+            'recommended': {'on': True, 'at': since, 'target': {'model': model, 'since': since}}
+        }
+
     def move(self, kind):
         self.o.state['pending'] = {'model': QWEN, 'kind': 'demand', 'demandKind': kind}
         self.o.switch('a', QWEN, 'acct', self.live['device'])
 
-    def test_manager_returns_home_to_a_history_proven_model(self):
-        self.o.state['manager'] = {
-            'home': {'model': QWEN, 'source': 'history', 'at': self.now - 90000}
-        }
+    def test_manager_moves_to_a_history_proven_recommended_model(self):
+        self.follow(QWEN)
         d = self.o.demand_decision(time.time())
-        self.assertEqual((d['target'], d['kind']), (QWEN, 'home'))
-        self.assertEqual(d['reason'], 'Returning to home model %s.' % QWEN)
+        self.assertEqual((d['target'], d['kind']), (QWEN, recommend.KIND))
+        self.assertTrue(
+            d['reason'].startswith('Moving to the recommended model %s' % label(QWEN)), d['reason']
+        )
         self.assertEqual(self.row()['runtimeProof'], 'history')
 
     def test_coordinator_that_does_not_list_the_loaded_model_fails_the_switch_and_restores(self):
-        self.o.state['manager'] = {
-            'home': {'model': QWEN, 'source': 'history', 'at': self.now - 90000}
-        }
-        self.move('home')
+        self.follow(QWEN)
+        self.move(recommend.KIND)
         # The pre-dispatch recheck admitted it without roster proof; the command was sent.
         self.assertEqual(self.commands, [QWEN, 'a'])
         self.assertTrue(any(HELD in (d or '') for d in self.details), self.details)
@@ -409,15 +417,17 @@ class PostStartEligibilityTests(Fixture):
         self.assertEqual(self.o.state['mode'], 'demand')  # the manager never pauses for this
         self.assertEqual(self.o.state['expectedModel'], 'a')
         self.assertIn('Restored and pre-warmed a. Automatic control continues.', self.o.detail)
-        hold = self.o.state['manager']['homeRetry']
-        self.assertEqual((hold['model'], hold['failures']), (QWEN, 1))
+        # An automatic choice: blocked a day rather than retried (manager.hold_target).
+        until = self.o.state['manager']['blocked'][QWEN]
+        self.assertAlmostEqual(until - time.time(), 86400, delta=60)
+        self.assertNotIn('homeRetry', self.o.state['manager'])
         self.assertEqual(self.daemon['advertised_models'], ['a'])
         self.assertIsNone(self.h.cache(RUNTIME_PROOFS_KEY))
 
     def test_failed_excursion_target_is_blocked_for_a_day(self):
         self.o.state['manager'] = {'home': {'model': 'a', 'source': 'history', 'at': 0}}
         move = {
-            **legacy_upgrade(),
+            **base_view(),
             'currentModel': 'a',
             'target': QWEN,
             'kind': 'excursion',
@@ -433,11 +443,9 @@ class PostStartEligibilityTests(Fixture):
         self.assertAlmostEqual(until - time.time(), 86400, delta=60)
 
     def test_coordinator_that_lists_it_completes_the_switch_and_saves_the_proof(self):
-        self.o.state['manager'] = {
-            'home': {'model': QWEN, 'source': 'history', 'at': self.now - 90000}
-        }
+        self.follow(QWEN)
         self.accepted = True
-        self.move('home')
+        self.move(recommend.KIND)
         self.assertEqual(self.commands, [QWEN])
         self.assertEqual(self.o.state['lastSwitchResult']['outcome'], 'switched')
         self.assertEqual(self.o.state['expectedModel'], QWEN)
@@ -448,3 +456,27 @@ class PostStartEligibilityTests(Fixture):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ManagerChipTests(Fixture):
+    """The Manager's model chips (The.PhD, Dec 4): an unproven M5 model says to try it in Manual,
+    and a download is offered only when Darkbloom offers the model for this Mac."""
+
+    def test_unproven_downloaded_model_needs_a_manual_trial(self):
+        self.assertTrue(self.row()['needsTrial'])
+        self.assertFalse(self.row(model='a')['needsTrial'])
+
+    def test_download_offered_only_when_it_fits_here(self):
+        self.o.catalog += [
+            {'id': 'small', 'active': True, 'status': 'active', 'min_ram_gb': 24, 'size_gb': 5.0},
+            {'id': 'huge', 'active': True, 'status': 'active', 'min_ram_gb': 256, 'size_gb': 180.0},
+            {'id': 'glm', 'active': True, 'status': 'beta', 'min_ram_gb': 24, 'size_gb': 5.0,
+             'required_provider_capabilities': ['apple_m5', 'mlx_nax', 'glm5_next_v1']},
+        ]
+        rows = {r['id']: r for r in self.o.candidates({}, {}, self.o.live, self.o.state)}
+        self.assertEqual(
+            {m: (rows[m]['downloaded'], rows[m]['downloadable']) for m in ('small', 'huge', 'glm')},
+            {'small': (False, True), 'huge': (False, False), 'glm': (False, False)},
+        )
+        self.assertFalse(rows['a']['downloadable'])  # on disk already
+        self.assertFalse(rows['small']['needsTrial'])

@@ -5,9 +5,16 @@ const read = (relative) =>
   fs.readFileSync(new URL(relative, import.meta.url), 'utf8');
 test('current navigation names model controls without restoring a Controller tab', () => {
   const navigation = read('../components/dashboard/app-navigation.tsx');
-  assert.match(navigation, /\[\s*'switch',\s*'Model controls',?\s*\]/);
+  // Beta 56: the model controls are the #controls card on Control → Now.
+  assert.doesNotMatch(navigation, /'Model controls'/);
   assert.doesNotMatch(navigation, /\bController\b/);
-  assert.match(navigation, /\[\s*'test',\s*'demand',\s*'results',?\s*\]/);
+  // Control's tabs (1.63): Now / Manager's rule. Analysis is its own tab.
+  assert.match(
+    navigation,
+    /\['now', 'Now'\],\s*\['rule', 'Manager Switching Rules'\],/,
+  );
+  const control = read('../components/dashboard/optimizer-control.tsx');
+  assert.match(control, /<div\s+id="controls"\s+className="optimizer-manual-inline"[\s\S]*?<ManualModelControl/);
 });
 test('current UI guidance uses the simplified model controls', () => {
   for (const file of [
@@ -23,12 +30,23 @@ test('current UI guidance uses the simplified model controls', () => {
       file,
     );
   const manual = read('../components/dashboard/manual-model.tsx');
-  assert.match(manual, /Use Prepare for the current model, or Start or Switch/);
+  // Short since the Oct 8 copy cut; the stop confirmation still says what Stop pauses.
+  // 1.62: no Prepare, Start or Switch buttons exist; any pick sets it up (manual_selection
+  // setupEndpoint). Oct 24 audit (L-1): the card prints serviceNotes(); the sentence is
+  // PREWARM_SETUP_TEXT in lib/manual-control.ts, so it is said once.
+  assert.match(manual, /serviceNotes\(data, stopped\)\.map/);
+  assert.doesNotMatch(manual, /Pre-warming is set up the next time/);
+  assert.match(
+    read('../lib/manual-control.ts'),
+    /Pre-warming is set up the next time you choose a model and Confirm\./,
+  );
+  assert.doesNotMatch(manual, /Prepare, Start or Switch/);
+  // 1.60: the phone prepares too, so it gets the same line (no 'on the Mac').
+  assert.doesNotMatch(manual, /Set up pre-warming on the Mac\./);
   assert.match(
     manual,
-    /Set up pre-warming once in Optimizer → Overview on the Mac/,
+    /Stops Darkbloom and pauses automatic switching\. Active requests\s+may\s+be interrupted\./,
   );
-  assert.match(manual, /Stop pauses automatic switching; with the manager on, Prepare and Start keep it running/);
 });
 test('current setup and tester guides do not point to removed controls', () => {
   for (const file of ['BETA_README.txt', 'beta/TESTER_GUIDE.md']) {
@@ -44,12 +62,18 @@ test('current setup and tester guides do not point to removed controls', () => {
     assert.match(value, /Endpoint configuration stays Mac-only/);
   }
 });
-test('the out-of-catalog notice says Darkbloom must restart after removing a model', () => {
-  // `darkbloom models remove` leaves the running provider offering the model.
+test('the Optimizer tab names no Terminal command (Andrew, Oct 1: in-app actions only)', () => {
   const tab = read('../components/dashboard/optimizer-tab.tsx');
+  // The out-of-catalog notice says what it means, with no `darkbloom models remove`.
   assert.match(
     tab,
-    /darkbloom models remove &lt;id&gt;<\/code>, then\s+restart Darkbloom so it stops offering/,
+    /so the network won’t send\{' '\}\s*\{offeredNotInCatalog\.length === 1 \? 'it' : 'them'\} work while/,
+  );
+  // Cache cleanup is the in-app approval in Model controls, not a copied purge command.
+  assert.match(tab, /Enable cache cleanup in\s+Model &amp; service details on Control → Now/);
+  assert.doesNotMatch(
+    tab,
+    /darkbloom models remove|sudo \/usr\/sbin\/purge|Copy purge command|in Terminal/,
   );
 });
 test('the multi-model notice is true for the manager and flags removed models still offered', () => {
@@ -57,6 +81,6 @@ test('the multi-model notice is true for the manager and flags removed models st
   assert.doesNotMatch(tab, /Earnings, traffic and the dashboards work either/);
   assert.doesNotMatch(tab, /The optimizer switches one model at a time/);
   assert.match(tab, /The Manager runs one model, or a pair without Gemma/);
-  assert.match(tab, /Restart\s+Darkbloom to stop offering removed models/);
+  assert.match(tab, /Restart\s+Darkbloom\s+to stop offering removed models/);
   assert.match(tab, /offeredNotDownloaded/);
 });

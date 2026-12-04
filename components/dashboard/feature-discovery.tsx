@@ -4,7 +4,9 @@ import { Smartphone, Sparkles } from 'lucide-react';
 import { startChartPolling } from '@/lib/chart-polling';
 import { usePageVisible } from '@/lib/use-page-visibility';
 import { requestFeatureSetup } from '@/lib/feature-discovery-intent';
+import { useOverviewCard } from '@/lib/overview-cards';
 import { useAppNavigation } from './app-navigation';
+import { BROWSER_VIEW } from '@/lib/browser-view';
 
 type Feature = {
   id: 'phone' | 'optimizer';
@@ -100,10 +102,10 @@ export function FeatureDiscovery({
         );
       setData(value);
       if (action === 'open') {
-        if (feature.destination === 'phone') navigate('access');
+        if (feature.destination === 'phone') navigate('settings#phone');
         else {
           requestFeatureSetup();
-          navigate('test');
+          navigate('now');
         }
       }
     } catch (failure) {
@@ -118,25 +120,30 @@ export function FeatureDiscovery({
     }
   }
 
-  if (
-    !healthy ||
-    !active ||
-    !pageVisible ||
-    !data?.available ||
-    !data.features.length
-  )
-    return null;
+  // 1.62: the phone half is the small "Set up on your phone" button in the header
+  // (phone-setup.tsx), which stays until a phone is set up; this card keeps the Manager half.
+  const features = (data?.features ?? []).filter(
+    (feature) => !(BROWSER_VIEW && feature.id === 'phone'),
+  );
+  const shown =
+    healthy &&
+    active &&
+    pageVisible &&
+    !!data?.available &&
+    features.length > 0;
+  useOverviewCard('feature-discovery', shown);
+  if (!shown || !data) return null;
   return (
     <section className="feature-discovery" aria-label="Optional next steps">
       <div className="feature-discovery-heading">
         <strong>A couple of hours in. Explore when you’re ready.</strong>
         <span>Optional · your current setup keeps running</span>
       </div>
-      {data.features.map((feature) => {
+      {features.map((feature) => {
         const phone = feature.id === 'phone';
         const title = phone
           ? 'Keep your Mac in view from your phone'
-          : 'Set up your optimizer';
+          : 'Set up the Manager';
         return (
           <div className="feature-discovery-row" key={feature.id}>
             {phone ? (
@@ -158,7 +165,7 @@ export function FeatureDiscovery({
                   disabled={busy}
                   onClick={() => void act(feature, 'open')}
                 >
-                  {phone ? 'Set up phone access' : 'Review optimizer setup'}{' '}
+                  {phone ? 'Set up phone access' : 'Review Manager setup'}{' '}
                   <span aria-hidden="true">→</span>
                 </button>
                 <button
@@ -174,7 +181,7 @@ export function FeatureDiscovery({
                   className="text-link muted"
                   disabled={busy}
                   onClick={() => void act(feature, 'dismiss')}
-                  aria-label={`Don't show ${phone ? 'phone' : 'optimizer'} suggestion again`}
+                  aria-label={`Don't show ${phone ? 'phone' : 'Control'} suggestion again`}
                   title="Don't show this suggestion again"
                 >
                   Don’t show again

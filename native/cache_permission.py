@@ -7,7 +7,7 @@ import time
 
 def cache_permission(runner=subprocess.run):
     status = 'unknown'
-    detail = 'Cache permission could not be verified. Check permission on this Mac before cleanup.'
+    detail = 'Cache permission could not be verified. It is checked again automatically.'
     try:
         result = runner(
             ['/usr/bin/sudo', '-n', '-ll', '/usr/sbin/purge'],

@@ -47,7 +47,6 @@ class PolicyRepairTests(unittest.TestCase):
             'futureKey': 1,  # a key a newer (or older) build saved
             'maxSwitchesPerDay': 100,  # above the range
             'memoryHeadroomGB': 3.3,  # off its 0.5 GB step
-            'fallbackEnabled': True,  # not a number
             'confirmationMinutes': 45,  # longer than the run window below
             'minRunMinutes': 30,
         }
@@ -57,13 +56,7 @@ class PolicyRepairTests(unittest.TestCase):
         self.assertEqual(policy(result), result)
         self.assertEqual(
             repaired,
-            [
-                'confirmationMinutes',
-                'fallbackEnabled',
-                'futureKey',
-                'maxSwitchesPerDay',
-                'memoryHeadroomGB',
-            ],
+            ['confirmationMinutes', 'futureKey', 'maxSwitchesPerDay', 'memoryHeadroomGB'],
         )
         self.assertNotIn('futureKey', result)
         self.assertEqual(
@@ -71,16 +64,18 @@ class PolicyRepairTests(unittest.TestCase):
             (48, 3.5),
         )
         self.assertEqual((result['minRunMinutes'], result['confirmationMinutes']), (30, 30))
-        self.assertEqual(result['fallbackEnabled'], POLICY['fallbackEnabled'])
-        # Every other saved choice survives, and the manager keys are filled in.
-        for key in ('maxDowntimeMinutes', 'trialMinutes', 'protectUsdPerHour'):
-            self.assertEqual(result[key], manager_fixture.SAVED[key])
+        # Every other saved choice survives, demand following's are dropped (beta 58), and the
+        # manager keys are filled in.
+        self.assertEqual(result['maxDowntimeMinutes'], manager_fixture.SAVED['maxDowntimeMinutes'])
+        self.assertEqual(set(result), set(POLICY))
         self.assertEqual((result['managerStrategy'], result['managerExcursions']), (1, 1))
 
     def test_valid_policies_are_untouched_and_only_unreadable_ones_raise(self):
         self.assertEqual(repaired_policy(None), (policy(), []))
-        saved = {**policy(), 'managerStrategy': 0}
+        saved = policy({'maxSwitchesPerDay': 6})
         self.assertEqual(repaired_policy(saved, POLICY_REVISION), (saved, []))
+        # The removed strategy (saved before revision 4) loads as the Manager, not a repair.
+        self.assertEqual(repaired_policy({**saved, 'managerStrategy': 0}, 3), (saved, []))
         for bad in ('corrupt', [1], 3):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 repaired_policy(bad)
@@ -134,9 +129,19 @@ class AppUpdateTests(Restart):
         self.restart(state)
         self.assertEqual(
             self.o.state['demandPolicy'],
-            {**manager_fixture.SAVED, 'managerStrategy': 1, 'managerExcursions': 1},
+            {**manager_fixture.KEPT, 'managerStrategy': 1, 'managerExcursions': 0},  # beta 57
         )
         self.assert_manager_runs()
+
+    def test_a_mac_with_the_network_evidence_switch_on_gets_it_turned_off_and_a_notice(self):
+        # 1.63 retires the switch: a saved 1 loads as 0, and says so once.
+        self.restart(self.saved(demandPolicy={**policy(), 'managerExcursions': 1}, demandPolicyRevision=5))
+        self.assertEqual(self.o.state['demandPolicy']['managerExcursions'], 0)
+        self.assertIn('network evidence” is retired', self.events('manager-notice')[-1])
+        self.assert_manager_runs()
+        self.restart(self.saved())  # the next start has nothing left to say
+        self.assertEqual(self.o.state['demandPolicy']['managerExcursions'], 0)
+        self.assertEqual(sum('is retired' in e for e in self.events('manager-notice')), 1)
 
     def test_policy_saved_by_another_build_keeps_the_manager_on_and_says_so(self):
         rules = {**manager_fixture.SAVED, 'futureKey': 1, 'maxSwitchesPerDay': 100}
@@ -148,8 +153,8 @@ class AppUpdateTests(Restart):
 
     def test_pre_manager_legacy_runs_are_taken_over_by_the_manager(self):
         # Bug 2: a week test, historical optimization or pair test saved by 1.36.59 has a
-        # policy that now upgrades to the Manager; those modes would still pause on a failed
-        # switch, so the Manager takes them over instead of leaving them hidden and running.
+        # policy that now upgrades to the Manager; those modes are gone (beta 58), so the
+        # Manager takes them over.
         for mode in ('week', 'optimize', 'combo'):
             with self.subTest(mode=mode):
                 state = self.saved(
@@ -163,22 +168,38 @@ class AppUpdateTests(Restart):
                 state.pop('manager', None)
                 self.restart(state)
                 self.assertEqual(self.o.state['mode'], 'demand')
-                self.assertEqual(self.o.state['comboPlan']['status'], 'cancelled')
+                self.assertNotIn('comboPlan', self.o.state)
+                self.assertNotIn('endsAt', self.o.state)
                 self.assertIn('Manager', self.events('manager-notice')[-1])
                 self.assert_manager_runs()
 
-    def test_legacy_strategy_runs_are_left_alone(self):
+    def test_legacy_strategy_old_test_runs_are_taken_over_by_the_manager(self):
         legacy = {**policy(), 'managerStrategy': 0}
-        self.restart(self.saved(mode='week', demandPolicy=legacy, endsAt=self.now + 86400))
-        self.assertEqual(self.o.state['mode'], 'week')
-        self.assertFalse(manager.active(self.o.state))
+        for mode in ('week', 'optimize', 'combo'):
+            with self.subTest(mode=mode):
+                self.restart(
+                    self.saved(
+                        mode=mode,
+                        demandPolicy=legacy,
+                        demandPolicyRevision=3,
+                        endsAt=self.now + 86400,
+                    )
+                )
+                self.assertEqual(self.o.state['mode'], 'demand')
+                self.assertNotIn('endsAt', self.o.state)
+                self.assertTrue(manager.active(self.o.state))
+                # Beta 57 too: switching on evidence goes off once; one notice says both.
+                self.assertEqual(self.o.state['demandPolicy'], {**policy(), 'managerExcursions': 0})
+                self.assertIn('Manager', self.events('manager-notice')[-1])
+                self.assertIn('switching is off by default', self.events('manager-notice')[-1])
+                self.assertEqual(self.paused(), [])
 
     def test_unreadable_settings_turn_it_off_and_say_why(self):
         self.restart(self.saved(demandPolicy='corrupt'))
         self.assertEqual(self.o.state['mode'], 'observe')
-        self.assertEqual(self.o.state['demandPolicy'], policy())
+        self.assertEqual(self.o.state['demandPolicy'], {**policy(), 'managerExcursions': 0})  # 1.63
         [reason] = self.paused()
-        self.assertIn('could not read its saved optimizer settings', reason)
+        self.assertIn('could not read its saved Manager settings', reason)
         self.assertEqual(self.o.detail, reason)
         # The Off card reads this event (lib/optimizer-manager.ts lastPause) for this Mac.
         events = self.o.store.summary(
@@ -186,14 +207,17 @@ class AppUpdateTests(Restart):
         )[2]
         self.assertIn(reason, [e['detail'] for e in events if e['kind'] == 'paused'])
 
-    def test_repaired_legacy_rules_turn_it_off_and_say_why(self):
+    def test_repaired_legacy_rules_load_as_the_manager_and_say_both(self):
         legacy = {**manager_fixture.SAVED, 'managerStrategy': 0, 'maxSwitchesPerDay': 100}
-        self.restart(self.saved(demandPolicy=legacy))
-        self.assertEqual(self.o.state['mode'], 'observe')
+        self.restart(self.saved(demandPolicy=legacy, demandPolicyRevision=3))
+        self.assertEqual(self.o.state['mode'], 'demand')
         self.assertEqual(self.o.state['demandPolicy']['maxSwitchesPerDay'], 48)
-        self.assertEqual(self.o.state['demandPolicy']['trialMinutes'], 15)  # kept
-        [reason] = self.paused()
-        self.assertIn('nearest allowed values', reason)
+        self.assertNotIn('trialMinutes', self.o.state['demandPolicy'])  # demand following's
+        self.assertEqual(self.paused(), [])
+        notice = self.events('manager-notice')[-1]
+        self.assertIn('demand-following strategy was removed', notice)
+        self.assertIn('nearest allowed values', notice)
+        self.assert_manager_runs()
 
     def test_update_during_a_darkbloom_update_that_rotated_the_device_key(self):
         # Both updates at once: the app reopens, and Darkbloom came back with a new key.
@@ -277,20 +301,18 @@ class LegacyStartTests(unittest.TestCase):
     setUp = fixtures.ControllerTests.setUp
     tearDown = fixtures.ControllerTests.tearDown
 
-    def test_start_refuses_legacy_tests_under_the_manager(self):
-        # Bug 2: hidden in the UI under the Manager; the backend refuses them too.
+    def test_start_refuses_the_removed_test_modes(self):
+        # Seven-day tests and historical optimization are gone (beta 58), under any strategy.
         self.o.state['mode'] = 'observe'
         self.o.snapshot.return_value.update(controlError=None, identityVerified=True)
-        for mode in ('week', 'optimize'):
-            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, 'legacy strategy'):
-                self.o.action({'action': 'start', 'mode': mode, 'models': ['a', 'b']})
-            self.assertEqual(self.o.state['mode'], 'observe')
         legacy = {**policy(), 'managerStrategy': 0}
-        self.o.action(
-            {'action': 'start', 'mode': 'optimize', 'models': ['a', 'b'], 'demandPolicy': legacy}
-        )
-        self.assertEqual(self.o.state['mode'], 'optimize')
-        self.assertFalse(manager.enabled(self.o.state['demandPolicy']))
+        for mode in ('week', 'optimize', 'combo'):
+            for rules in (policy(), legacy):
+                with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, 'the Manager'):
+                    self.o.action(
+                        {'action': 'start', 'mode': mode, 'models': ['a', 'b'], 'demandPolicy': rules}
+                    )
+                self.assertEqual(self.o.state['mode'], 'observe')
 
 
 if __name__ == '__main__':

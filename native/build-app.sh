@@ -4,8 +4,8 @@ project_dir="$(cd "$(dirname "$0")/.." && pwd)"
 app_dir="${BLOOM_APP_OUTPUT:-$project_dir/.build/BloomGauge.app}"
 channel="${BLOOM_RELEASE_CHANNEL:-local}"
 identity="${BLOOM_SIGN_IDENTITY:--}"
-executable=BloomDashboard
-if [[ "$channel" == beta ]]; then executable=BloomDashboardBeta; fi
+# One app: every channel has the same executable name (release-manifest.py: EXECUTABLE).
+executable=BloomDashboardBeta
 if [[ -L "$app_dir" || "$app_dir" != "$project_dir/.build/"* ]]; then
     echo 'Build only into a non-symlink staging path inside .build.' >&2; exit 1
 fi
@@ -33,13 +33,28 @@ rm -rf "$app_dir/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices"
 rm -f "$app_dir/Contents/Frameworks/Sparkle.framework/XPCServices"
 resources="$app_dir/Contents/Resources"
 /usr/bin/clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -framework Foundation -framework IOKit "$project_dir/native/telemetry.m" -o "$project_dir/.build/telemetry"
-/usr/bin/swiftc -O -target arm64-apple-macos14 -module-cache-path "$project_dir/.build/module-cache" -F "$app_dir/Contents/Frameworks" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks -framework AppKit -framework WebKit -framework ServiceManagement -framework UserNotifications "$project_dir/native/App.swift" "$project_dir/native/Updates.swift" "$project_dir/native/CachePermission.swift" "$project_dir/native/NotificationRelay.swift" -o "$app_dir/Contents/MacOS/$executable"
+/usr/bin/swiftc -O -target arm64-apple-macos14 -module-cache-path "$project_dir/.build/module-cache" -F "$app_dir/Contents/Frameworks" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks -framework AppKit -framework WebKit -framework ServiceManagement -framework UserNotifications "$project_dir/native/App.swift" "$project_dir/native/Updates.swift" "$project_dir/native/CachePermission.swift" "$project_dir/native/NotificationRelay.swift" "$project_dir/native/MenuBarPanel.swift" "$project_dir/native/BloomMark.swift" -o "$app_dir/Contents/MacOS/$executable"
 /usr/bin/swiftc -O -target arm64-apple-macos14 -module-cache-path "$project_dir/.build/module-cache" -framework AppKit -framework CoreImage "$project_dir/native/qr.swift" -o "$project_dir/.build/qr"
+# Guardian's modules (native/guardian_*.py) are private for now. Only the public tree builds
+# without them, and it says so: native/PUBLIC_TREE (the public sync writes it) or
+# BLOOM_PUBLIC_TREE=1. Every other tree must have every one it lists, so a lost or partial
+# checkout can't ship without Guardian; and a tree marked public must have none of them.
+guardian_modules=("$project_dir"/native/guardian_*.py(N))
+public_tree=0
+if [[ "${BLOOM_PUBLIC_TREE:-}" == 1 || -e "$project_dir/native/PUBLIC_TREE" ]]; then public_tree=1; fi
+if (( public_tree && ${#guardian_modules} )); then
+    echo "This tree is marked public (native/PUBLIC_TREE or BLOOM_PUBLIC_TREE=1) but has Guardian's private modules. In the private tree, remove the marker." >&2; exit 1
+fi
 while IFS= read -r resource; do
     case "$resource" in
         ''|'#'*) continue ;;
         telemetry|qr) cp "$project_dir/.build/$resource" "$resources/" ;;
         push_vendor) cp -R "$runtime_dir/push_vendor" "$resources/" ;;
+        guardian_*)
+            [[ "$resource" != */* ]] || exit 1
+            if [[ -f "$project_dir/native/$resource" ]]; then cp "$project_dir/native/$resource" "$resources/"
+            elif (( public_tree )); then echo "Skipping $resource: the public tree has no Guardian (private for now)." >&2
+            else echo "Missing private module native/$resource. Only the public tree (native/PUBLIC_TREE or BLOOM_PUBLIC_TREE=1) builds without Guardian." >&2; exit 1; fi ;;
         *) [[ "$resource" != */* ]] || exit 1; cp "$project_dir/native/$resource" "$resources/" ;;
     esac
 done < "$project_dir/native/bundle-resources.txt"
@@ -51,14 +66,9 @@ cp "$sparkle_root/LICENSE" "$resources/SPARKLE_LICENSE"
 cp "$sparkle_root/provenance.json" "$resources/sparkle-provenance.json"
 cp -R "$project_dir/dist/local/." "$resources/web/"
 chmod +x "$resources/"*.command
-/usr/bin/swiftc -O -module-cache-path "$project_dir/.build/module-cache" -framework AppKit "$project_dir/native/app-icon.swift" -o "$project_dir/.build/app-icon"
-mkdir -p "$project_dir/.build/Bloom.iconset"
-"$project_dir/.build/app-icon" "$project_dir/.build/icon1024.png"
-for size in 16 32 128 256 512; do
-    /usr/bin/sips -z "$size" "$size" "$project_dir/.build/icon1024.png" --out "$project_dir/.build/Bloom.iconset/icon_$size"x"$size.png" >/dev/null
-    double=$((size*2))
-    /usr/bin/sips -z "$double" "$double" "$project_dir/.build/icon1024.png" --out "$project_dir/.build/Bloom.iconset/icon_$size"x"$size@2x.png" >/dev/null
-done
+# The app icon (logo option A, BloomMark.swift): every iconset size drawn at its own pixel size.
+/usr/bin/swiftc -O -module-cache-path "$project_dir/.build/module-cache" -framework AppKit "$project_dir/native/app-icon.swift" "$project_dir/native/BloomMark.swift" -o "$project_dir/.build/app-icon"
+"$project_dir/.build/app-icon" "$project_dir/.build/Bloom.iconset"
 /usr/bin/iconutil -c icns "$project_dir/.build/Bloom.iconset" -o "$resources/Bloom.icns"
 # Save paths relative to the bundle; no developer home paths in the manifest.
 /usr/bin/python3 "$project_dir/native/release-manifest.py" "$app_dir" "$channel"

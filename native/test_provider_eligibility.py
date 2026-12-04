@@ -96,7 +96,7 @@ class EligibilityTests(unittest.TestCase):
 
     def test_gated_target_cannot_dispatch_from_a_saved_automatic_proposal(self):
         self.gate()
-        self.o.state['pending'] = {'kind': 'automatic', 'automaticMode': 'week', 'model': 'b'}
+        self.o.state['pending'] = {'kind': 'demand', 'model': 'b'}
         self.o.command = Mock()
         self.o.switch('a', 'b', 'acct', self.live['device'])
         self.o.command.assert_not_called()
@@ -392,6 +392,14 @@ class EligibilityTests(unittest.TestCase):
                     'expectedControl': self.o.control_version(),
                     'currentModel': 'a',
                 }
+                if fault in ('stopped', 'identity'):
+                    # Oct 24: the Manager turns on over a Darkbloom that runs and serves here, its
+                    # launch agent disabled or the roster match stale (test_mode_confirm
+                    # .OnReadinessTests); the optimizer's own moves still need both.
+                    self.o.state['demandPolicy'] = {
+                        **self.o.state['demandPolicy'],
+                        'managerStrategy': 0,
+                    }
                 if fault == 'stopped':
                     self.o.service_disabled.return_value = True
                 elif fault == 'cold':
@@ -439,11 +447,12 @@ class EligibilityTests(unittest.TestCase):
 
     def test_stopped_provider_resume_status_points_to_controller_without_action(self):
         self.o.state.update(mode='observe', endsAt=None)
+        self.o.state['demandPolicy'] = {**self.o.state['demandPolicy'], 'managerStrategy': 0}
         self.o.service_disabled.return_value = True
         result = self.o.demand_resume_status()
         self.assertTrue(result['hasSavedPlan'])
         self.assertFalse(result['available'])
-        self.assertIn('Optimizer → Overview', result['reason'])
+        self.assertIn('Control → Now', result['reason'])
         self.assertEqual(self.o.state['mode'], 'observe')
         self.o.runner.assert_not_called()
 

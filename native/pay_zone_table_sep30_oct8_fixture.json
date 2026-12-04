@@ -1,0 +1,1014 @@
+{
+ "asOf": "2026-10-08",
+ "range": "Sep 30–Oct 8",
+ "edges": [
+  0,
+  0.1,
+  0.25,
+  0.5,
+  0.75,
+  1,
+  1.5,
+  2
+ ],
+ "classes": {
+  "M1 Max|64": {
+   "typical": 0.021212,
+   "models": {
+    "gemma": {
+     "fair": 0.1,
+     "good": 0.25,
+     "great": 0.25,
+     "top": 1,
+     "usd": [
+      0.00474,
+      0.01185,
+      0.04595,
+      0.08255,
+      0.10397,
+      null,
+      null,
+      null
+     ],
+     "hours": 179.2
+    },
+    "gpt-oss": {
+     "fair": 0.25,
+     "good": 0.25,
+     "great": null,
+     "top": null,
+     "usd": [
+      null,
+      null,
+      0.02897,
+      0.03442,
+      0.02775,
+      0.02682,
+      0.02971,
+      0.02919
+     ],
+     "hours": 179
+    },
+    "qwen3.5-35b": {
+     "fair": 0.25,
+     "good": 0.75,
+     "great": 0.75,
+     "top": 1,
+     "usd": [
+      0.00035,
+      0.00191,
+      0.01436,
+      null,
+      0.09936,
+      null,
+      null,
+      null
+     ],
+     "hours": 126.3
+    },
+    "qwen3.6": {
+     "fair": 0.25,
+     "good": null,
+     "great": null,
+     "top": 0.5,
+     "usd": [
+      0.00166,
+      0.0041,
+      0.01384,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     "hours": 179.2
+    }
+   }
+  },
+  "M1 Ultra|64": {
+   "typical": 0.050399,
+   "models": {
+    "gemma": {
+     "fair": 0.1,
+     "good": 0.25,
+     "great": 0.5,
+     "top": 1,
+     "usd": [
+      0.00904,
+      0.02756,
+      0.08168,
+      0.10816,
+      0.13259,
+      null,
+      null,
+      null
+     ],
+     "hours": 125.2
+    },
+    "gpt-oss": {
+     "fair": null,
+     "good": null,
+     "great": null,
+     "top": null,
+     "usd": [
+      null,
+      null,
+      0.0378,
+      0.03812,
+      0.03464,
+      0.02039,
+      0.01868,
+      0.0201
+     ],
+     "hours": 178
+    },
+    "qwen3.6": {
+     "fair": null,
+     "good": null,
+     "great": null,
+     "top": 0.5,
+     "usd": [
+      0.00014,
+      0.00229,
+      0.01368,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     "hours": 166.5
+    }
+   }
+  },
+  "M2 Max|64": {
+   "typical": 0.056169,
+   "models": {
+    "gemma": {
+     "fair": 0.1,
+     "good": 0.25,
+     "great": 0.5,
+     "top": 1,
+     "usd": [
+      0.00925,
+      0.02968,
+      0.09117,
+      0.1181,
+      0.13911,
+      null,
+      null,
+      null
+     ],
+     "hours": 134.2
+    },
+    "gpt-oss": {
+     "fair": 1.5,
+     "good": null,
+     "great": null,
+     "top": null,
+     "usd": [
+      null,
+      null,
+      0.03539,
+      0.04115,
+      0.03684,
+      0.02794,
+      0.02851,
+      0.03076
+     ],
+     "hours": 178.3
+    },
+    "qwen3.6": {
+     "fair": 0.25,
+     "good": null,
+     "great": null,
+     "top": 0.5,
+     "usd": [
+      0.00433,
+      0.01411,
+      0.03646,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     "hours": 178.7
+    }
+   }
+  },
+  "M2 Ultra|64": {
+   "typical": 0.101804,
+   "models": {
+    "gemma": {
+     "fair": 0.1,
+     "good": 0.25,
+     "great": null,
+     "top": 1,
+     "usd": [
+      0.01867,
+      0.06576,
+      0.12627,
+      0.14667,
+      0.17961,
+      null,
+      null,
+      null
+     ],
+     "hours": 178.5
+    },
+    "gpt-oss": {
+     "fair": null,
+     "good": null,
+     "great": null,
+     "top": null,
+     "usd": [
+      null,
+      null,
+      0.04145,
+      0.04326,
+      0.04009,
+      0.02475,
+      0.02537,
+      0.03118
+     ],
+     "hours": 158.5
+    },
+    "qwen3.6": {
+     "fair": 0.25,
+     "good": null,
+     "great": null,
+     "top": 0.5,
+     "usd": [
+      0.01128,
+      0.03768,
+      0.07667,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     "hours": 173.3
+    }
+   }
+  },
+  "M3 Max|128": {
+   "typical": 0.055304,
+   "models": {
+    "gemma": {
+     "fair": 0.1,
+     "good": 0.25,
+     "great": null,
+     "top": 0.75,
+     "usd": [
+      0.01547,
+      0.04212,
+      0.07539,
+      0.08264,
+      null,
+      null,
+      null,
+      null
+     ],
+     "hours": 133
+    },
+    "qwen3.6": {
+     "fair": 0.25,
+     "good": 0.25,
+     "great": null,
+     "top": 0.5,
+     "usd": [
+      0.00591,
+      0.02165,
+      0.05686,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     "hours": 178.7
+    }
+   }
+  },
+  "M3 Ultra|256": {
+   "typical": 0.193916,
+   "models": {
+    "gemma": {
+     "fair": 0,
+     "good": 0.5,
+     "great": null,
+     "top": 1,
+     "usd": [
+      0.18786,
+      0.19252,
+      0.19061,
+      0.20391,
+      0.25141,
+      null,
+      null,
+      null
+     ],
+     "hours": 179.2
+    },
+    "mimo": {
+     "fair": 1.5,
+     "good": null,
+     "great": null,
+     "top": null,
+     "usd": [
+      null,
+      null,
+      0.00741,
+      0.01797,
+      0.0397,
+      0.08575,
+      0.11078,
+      0.09723
+     ],
+     "hours": 109
+    },
+    "qwen3.6": {
+     "fair": 0.1,
+     "good": null,
+     "great": null,
+     "top": 0.5,
+     "usd": [
+      0.08306,
+      0.11971,
+      0.19292,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     "hours": 178.5
+    }
+   }
+  },
+  "M3 Ultra|512": {
+   "typical": 0.177236,
+   "models": {
+    "gemma": {
+     "fair": 0,
+     "good": 0.25,
+     "great": null,
+     "top": 1,
+     "usd": [
+      0.16258,
+      0.16773,
+      0.18276,
+      0.20067,
+      0.23566,
+      null,
+      null,
+      null
+     ],
+     "hours": 179.2
+    },
+    "mimo": {
+     "fair": 1,
+     "good": null,
+     "great": null,
+     "top": null,
+     "usd": [
+      null,
+      null,
+      0.04408,
+      0.04773,
+      0.0721,
+      0.10781,
+      0.11758,
+      0.11214
+     ],
+     "hours": 127.7
+    },
+    "qwen3.6": {
+     "fair": 0,
+     "good": 0.1,
+     "great": null,
+     "top": 0.5,
+     "usd": [
+      0.16624,
+      0.22001,
+      0.30256,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     "hours": 177.7
+    }
+   }
+  },
+  "M4 Max|128": {
+   "typical": 0.136806,
+   "models": {
+    "gemma": {
+     "fair": 0,
+     "good": 0.25,
+     "great": null,
+     "top": 1,
+     "usd": [
+      0.10034,
+      0.13228,
+      0.14091,
+      0.14487,
+      0.16679,
+      null,
+      null,
+      null
+     ],
+     "hours": 179.2
+    },
+    "qwen3.5-35b": {
+     "fair": 0.1,
+     "good": 0.25,
+     "great": 0.75,
+     "top": 1,
+     "usd": [
+      0.04701,
+      0.09489,
+      0.17335,
+      null,
+      0.32055,
+      null,
+      null,
+      null
+     ],
+     "hours": 97.5
+    },
+    "qwen3.6": {
+     "fair": 0.25,
+     "good": null,
+     "great": null,
+     "top": 0.5,
+     "usd": [
+      0.02494,
+      0.04762,
+      0.08533,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     "hours": 179
+    }
+   }
+  },
+  "M4 Max|64": {
+   "typical": 0.084914,
+   "models": {
+    "gemma": {
+     "fair": 0.1,
+     "good": 0.25,
+     "great": null,
+     "top": 1,
+     "usd": [
+      0.02727,
+      0.05981,
+      0.11016,
+      0.12751,
+      0.14187,
+      null,
+      null,
+      null
+     ],
+     "hours": 179
+    },
+    "qwen3.5-35b": {
+     "fair": 0.1,
+     "good": null,
+     "great": null,
+     "top": 0.5,
+     "usd": [
+      0.0226,
+      0.04883,
+      0.08243,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     "hours": 61.7
+    },
+    "qwen3.5-9b": {
+     "fair": 0.1,
+     "good": null,
+     "great": null,
+     "top": 0.5,
+     "usd": [
+      0.03243,
+      0.04986,
+      0.05314,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     "hours": 37.5
+    },
+    "qwen3.6": {
+     "fair": 0.1,
+     "good": 0.25,
+     "great": null,
+     "top": 0.5,
+     "usd": [
+      0.0171,
+      0.0445,
+      0.08878,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     "hours": 179.2
+    }
+   }
+  },
+  "M4 Pro|48": {
+   "typical": 0.01326,
+   "models": {
+    "bonsai": {
+     "fair": null,
+     "good": null,
+     "great": null,
+     "top": 0.75,
+     "usd": [
+      0.00019,
+      0.00577,
+      0.00636,
+      0.00211,
+      null,
+      null,
+      null,
+      null
+     ],
+     "hours": 157.7
+    },
+    "gemma": {
+     "fair": 0.1,
+     "good": 0.25,
+     "great": 0.25,
+     "top": 1,
+     "usd": [
+      0.00318,
+      0.00768,
+      0.03109,
+      0.06635,
+      0.09229,
+      null,
+      null,
+      null
+     ],
+     "hours": 178.8
+    },
+    "gpt-oss": {
+     "fair": 0.25,
+     "good": 0.25,
+     "great": 0.5,
+     "top": null,
+     "usd": [
+      null,
+      null,
+      0.01553,
+      0.02926,
+      0.0336,
+      0.0287,
+      0.02956,
+      0.03115
+     ],
+     "hours": 179.2
+    },
+    "qwen3.5-9b": {
+     "fair": 0.25,
+     "good": 0.25,
+     "great": null,
+     "top": 1,
+     "usd": [
+      0.00032,
+      0.00419,
+      0.01499,
+      0.03039,
+      0.02515,
+      null,
+      null,
+      null
+     ],
+     "hours": 176.8
+    },
+    "qwen3.6": {
+     "fair": 0.25,
+     "good": 0.25,
+     "great": null,
+     "top": 0.5,
+     "usd": [
+      0.00307,
+      0.00443,
+      0.01545,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     "hours": 157.5
+    }
+   }
+  },
+  "M4 Pro|64": {
+   "typical": 0.037143,
+   "models": {
+    "gemma": {
+     "fair": 0.1,
+     "good": 0.25,
+     "great": 0.5,
+     "top": 1,
+     "usd": [
+      0.00714,
+      0.02045,
+      0.06374,
+      0.09213,
+      0.10914,
+      null,
+      null,
+      null
+     ],
+     "hours": 178.5
+    },
+    "gpt-oss": {
+     "fair": 0.5,
+     "good": null,
+     "great": null,
+     "top": null,
+     "usd": [
+      null,
+      null,
+      0.01584,
+      0.02917,
+      0.03529,
+      0.03072,
+      0.03377,
+      0.03375
+     ],
+     "hours": 178.8
+    },
+    "qwen3.6": {
+     "fair": 0.25,
+     "good": 0.25,
+     "great": null,
+     "top": 0.5,
+     "usd": [
+      0.00316,
+      0.00893,
+      0.03828,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     "hours": 179
+    }
+   }
+  },
+  "M5 Max|128": {
+   "typical": 0.142307,
+   "models": {
+    "gemma": {
+     "fair": 0,
+     "good": 0.25,
+     "great": null,
+     "top": 1,
+     "usd": [
+      0.11643,
+      0.13022,
+      0.15781,
+      0.18402,
+      0.20846,
+      null,
+      null,
+      null
+     ],
+     "hours": 178.8
+    },
+    "qwen3.5-35b": {
+     "fair": 0.1,
+     "good": 0.1,
+     "great": null,
+     "top": 0.5,
+     "usd": [
+      0.07029,
+      0.14651,
+      0.1799,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     "hours": 34.3
+    },
+    "qwen3.6": {
+     "fair": 0.1,
+     "good": null,
+     "great": null,
+     "top": 0.5,
+     "usd": [
+      0.0491,
+      0.07766,
+      0.12992,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     "hours": 158
+    },
+    "qwen3.8": {
+     "fair": 0,
+     "good": 0.25,
+     "great": null,
+     "top": 1.5,
+     "usd": [
+      0.08012,
+      0.12683,
+      0.15036,
+      0.18464,
+      0.21368,
+      0.21575,
+      null,
+      null
+     ],
+     "hours": 179.2
+    }
+   }
+  },
+  "M5 Max|48": {
+   "typical": 0.112794,
+   "models": {
+    "gemma": {
+     "fair": 0.1,
+     "good": 0.25,
+     "great": null,
+     "top": 1,
+     "usd": [
+      0.04299,
+      0.08732,
+      0.14176,
+      0.16463,
+      0.18393,
+      null,
+      null,
+      null
+     ],
+     "hours": 178.5
+    },
+    "qwen3.6": {
+     "fair": null,
+     "good": null,
+     "great": null,
+     "top": 0.25,
+     "usd": [
+      0,
+      0,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     "hours": 24.5
+    },
+    "qwen3.8": {
+     "fair": 0.1,
+     "good": 0.5,
+     "great": null,
+     "top": 1.5,
+     "usd": [
+      0.00926,
+      0.05874,
+      0.05853,
+      0.14532,
+      0.1943,
+      0.17516,
+      null,
+      null
+     ],
+     "hours": 81.8
+    }
+   }
+  },
+  "M5 Max|64": {
+   "typical": 0.168661,
+   "models": {
+    "gemma": {
+     "fair": 0,
+     "good": 0.25,
+     "great": null,
+     "top": 1,
+     "usd": [
+      0.09882,
+      0.14099,
+      0.19071,
+      0.20401,
+      0.21713,
+      null,
+      null,
+      null
+     ],
+     "hours": 174.8
+    },
+    "qwen3.6": {
+     "fair": null,
+     "good": null,
+     "great": null,
+     "top": 0.5,
+     "usd": [
+      0.02727,
+      0.04224,
+      0.07591,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     "hours": 178.3
+    },
+    "qwen3.8": {
+     "fair": 0.1,
+     "good": 0.25,
+     "great": null,
+     "top": 1.5,
+     "usd": [
+      0.05536,
+      0.1199,
+      0.18415,
+      0.20767,
+      0.22903,
+      0.22813,
+      null,
+      null
+     ],
+     "hours": 178.8
+    }
+   }
+  },
+  "M5 Pro|48": {
+   "typical": 0.072882,
+   "models": {
+    "gemma": {
+     "fair": 0.1,
+     "good": 0.25,
+     "great": 0.75,
+     "top": 1,
+     "usd": [
+      0.01333,
+      0.04531,
+      0.10033,
+      0.12756,
+      0.14593,
+      null,
+      null,
+      null
+     ],
+     "hours": 179.2
+    },
+    "gpt-oss": {
+     "fair": null,
+     "good": null,
+     "great": null,
+     "top": null,
+     "usd": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      0.0124,
+      0.01567,
+      0.01802
+     ],
+     "hours": 54.7
+    },
+    "qwen3.6": {
+     "fair": 0.1,
+     "good": 0.25,
+     "great": null,
+     "top": 0.5,
+     "usd": [
+      0.02164,
+      0.04925,
+      0.09726,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     "hours": 179.2
+    },
+    "qwen3.8": {
+     "fair": 0.5,
+     "good": 0.5,
+     "great": 1,
+     "top": 1.5,
+     "usd": [
+      0.00288,
+      0.00911,
+      0.03416,
+      0.11714,
+      0.14199,
+      0.16685,
+      null,
+      null
+     ],
+     "hours": 133
+    }
+   }
+  },
+  "M5 Pro|64": {
+   "typical": 0.118178,
+   "models": {
+    "gemma": {
+     "fair": 0.1,
+     "good": 0.25,
+     "great": null,
+     "top": 1,
+     "usd": [
+      0.05028,
+      0.09686,
+      0.13661,
+      0.15194,
+      0.1736,
+      null,
+      null,
+      null
+     ],
+     "hours": 164.3
+    },
+    "gpt-oss": {
+     "fair": null,
+     "good": null,
+     "great": null,
+     "top": null,
+     "usd": [
+      null,
+      null,
+      0.02421,
+      0.02323,
+      0.01671,
+      0.01711,
+      0.0197,
+      0.01783
+     ],
+     "hours": 83.3
+    },
+    "qwen3.6": {
+     "fair": 0.25,
+     "good": null,
+     "great": null,
+     "top": 0.5,
+     "usd": [
+      0.01751,
+      0.03914,
+      0.06987,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     "hours": 128.7
+    },
+    "qwen3.8": {
+     "fair": 0.5,
+     "good": 1,
+     "great": null,
+     "top": 1.5,
+     "usd": [
+      0.00144,
+      0.01305,
+      0.04762,
+      0.11428,
+      0.11749,
+      0.13835,
+      null,
+      null
+     ],
+     "hours": 177.7
+    }
+   }
+  }
+ }
+}

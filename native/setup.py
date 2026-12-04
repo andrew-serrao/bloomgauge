@@ -5,6 +5,24 @@ import platform
 import time
 
 
+def installed_version():
+    try:
+        from release_notes import snapshot
+
+        return snapshot()['installedVersion']
+    except Exception:
+        return None
+
+
+def memory_gb():
+    """Installed memory in GB, straight from the system (the sensor helper may not run yet)."""
+    try:
+        total = os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES')
+    except (ValueError, OSError, AttributeError, TypeError):
+        return None
+    return total / 2**30 if total > 0 else None
+
+
 def earnings_connection(earnings, login_present, now):
     """Expose actionable, non-sensitive setup states without guessing auth failures."""
     updated = earnings.get('updatedAt')
@@ -32,6 +50,9 @@ def earnings_connection(earnings, login_present, now):
         'status': 'unavailable',
         'detail': 'The earnings connection is not confirmed yet. BloomGauge is retrying automatically; check your internet connection if this continues.',
     }
+
+
+FLOWS = ('existing', 'new', 'viewer')
 
 
 class Setup:
@@ -66,6 +87,14 @@ class Setup:
         )
         login_present = (self.home / '.darkbloom/auth_token').is_file()
         connection = earnings_connection(earnings, login_present, time.time())
+        if connection['status'] in ('stale', 'unavailable'):
+            # Failing on Darkbloom's side (collector.earnings_on_darkbloom): the screen says so
+            # instead of "check your internet connection" (lib/earnings-feed.ts).
+            try:
+                side = collector.earnings_on_darkbloom() is True
+            except Exception:
+                side = False
+            connection = {**connection, 'darkbloomSide': side}
         return {
             **state,
             'localOnly': False,
@@ -73,26 +102,50 @@ class Setup:
             'macOS': version,
             'architecture': platform.machine(),
             'chip': hardware.get('chip'),
-            'memoryGB': hardware.get('memoryTotalGB'),
+            'memoryGB': hardware.get('memoryTotalGB') or memory_gb(),
             'providerInstalled': os.access(self.home / '.darkbloom/bin/darkbloom', os.X_OK),
             'loginPresent': login_present,
             'earningsConnected': connection['status'] == 'connected',
             'earningsConnection': connection,
             'providerOnline': bool(provider.get('online')),
+            # Flow A's status line ("Running Gemma 4 26B."): the served model's id, if any.
+            'providerModel': provider.get('model') if type(provider.get('model')) is str else '',
             'mode': mode,
             'tariff': collector.energy.tariff(),
         }
 
+    def new_install(self, version):
+        """This Mac finished setup on the version now running: no "What's new" for it yet."""
+        state = self.h.cache('setup-v1') or {}
+        return (
+            state.get('completed') is True
+            and isinstance(version, str)
+            and state.get('completedVersion') == version
+        )
+
     def complete(self, data):
+        # 'manager': setup's "Manager on" line (setup_manager.py); optional for older pages.
+        # 'flow': which setup screen finished (lib/setup-flow.ts): 'existing' (a Mac that
+        # already runs Darkbloom: nothing in Darkbloom changes), 'new' or 'viewer'; optional.
         if (
             type(data) is not dict
             or data.get('understood') is not True
-            or data != {'action': 'complete', 'understood': True}
+            or {k: v for k, v in data.items() if k not in ('manager', 'flow')}
+            != {'action': 'complete', 'understood': True}
+            or ('manager' in data and type(data['manager']) is not bool)
+            or ('flow' in data and data['flow'] not in FLOWS)
         ):
-            raise ValueError('Confirm observation mode before opening the dashboard.')
+            raise ValueError('Confirm setup before opening the dashboard.')
         with self.h.lock:
             state = self.h.cache('setup-v1')
             if not state['completed']:
-                state = {**state, 'completed': True, 'completedAt': time.time()}
+                state = {
+                    **state,
+                    'completed': True,
+                    'completedAt': time.time(),
+                    # A brand-new install skips the "What's new" banner for this version.
+                    'completedVersion': installed_version(),
+                    **({'flow': data['flow']} if 'flow' in data else {}),
+                }
                 self.h.cache('setup-v1', state)
         return state

@@ -9,6 +9,7 @@ here ranks, triggers or blocks a switch.
 
 import copy
 import json
+import logging
 import math
 import threading
 from datetime import datetime
@@ -17,7 +18,10 @@ from demand_optimizer import estimate
 from earnings_forecast import read_paid_evidence
 from model_combinations import members
 import demand_curves as curves
+import pay_calibration
 import shared_priors
+
+log = logging.getLogger('bloom.demand_curve_journal')
 
 REFRESH_SECONDS = 300
 HORIZON_SECONDS = 1800
@@ -39,6 +43,9 @@ class CurveJournal:
         self.store, self.enabled = store, enabled
         # 'chip family|memory band' of this Mac, set by the collector; picks matching starting curves.
         self.hardware = lambda: None
+        # (account, device, now) -> this Mac's pay calibration (pay_calibration, R3) for the
+        # Manager's home, set by the collector; None leaves the curve uncalibrated.
+        self.calibration = lambda account, device, now: None
         self.lock = threading.RLock()
         self.next_checkpoint = {}
         self.score_cache = {}
@@ -80,12 +87,26 @@ class CurveJournal:
             evidence = read_paid_evidence(
                 view, account, device, now - curves.LOOKBACK_SECONDS, now, now
             )
+            # The same expectation DemandOptimizer.evidence hands the matched estimator.
+            evidence = curves.rebase_evidence(evidence, now)
             models = sorted(m for m in set(evidence) | set(signals) if len(members(m)) == 1)[:256]
             network = network_minutes(
                 view, models, now - curves.LOOKBACK_SECONDS, now - SETTLEMENT_SECONDS
             )
+        try:
+            calibration = self.calibration(account, device, now)
+        except Exception:
+            log.exception('Pay calibration for the shadow estimator failed')
+            calibration = None
         predictions = curves.build(
-            evidence, network, signals, current, now, shared_priors.load(hardware=self.hardware())
+            evidence,
+            network,
+            signals,
+            current,
+            now,
+            # This Mac's own class's curves only (shared_priors.class_curves).
+            shared_priors.class_curves(self.hardware()),
+            calibration,
         )
         if not predictions:
             return
@@ -122,6 +143,8 @@ class CurveJournal:
             'targetEnd': origin + HORIZON_SECONDS,
             'version': curves.METHOD_VERSION,
             'current': current,
+            # R3: the factors these predictions were scaled by (rows: 'calibration').
+            'calibration': pay_calibration.view(calibration),
             'models': {
                 m: {
                     k: rounded(v) if k != 'matched' else v and {a: rounded(b) for a, b in v.items()}

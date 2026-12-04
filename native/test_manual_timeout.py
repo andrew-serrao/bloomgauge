@@ -115,12 +115,8 @@ class ManualTimeoutTests(unittest.TestCase):
         original = copy.deepcopy(self.o.state)
         self.o.switch = Mock()
         for mode, kind in [
-            ('week', None),
-            ('optimize', None),
             ('observe', 'restore'),
             ('observe', 'manual-recovery'),
-            ('week', 'manual'),
-            ('optimize', 'manual'),
         ]:
             with self.subTest(mode=mode, kind=kind):
                 self.o.state = copy.deepcopy(original)
@@ -173,11 +169,14 @@ class ManualTimeoutTests(unittest.TestCase):
         settings = copy.deepcopy(self.o.state)
         self.o.switch = Mock()
         # Battery power and the 95 °C line don't hold an explicit pick (test_manager_control_path).
+        # Missing temperatures alone don't either (a chip whose sensor keys the helper doesn't
+        # read); with no thermal state or no memory reading, the hardware is not current.
         for guard in [
             'offline',
             'stale',
             'identity',
             'hardware',
+            'hardware-memory',
             'heat',
             'memory',
             'catalog',
@@ -195,7 +194,10 @@ class ManualTimeoutTests(unittest.TestCase):
                 elif guard == 'identity':
                     self.o.identity_ok = False
                 elif guard == 'hardware':
-                    self.o.live['hardware'].pop('cpuTemp')
+                    hardware = self.o.live['hardware']
+                    hardware.update(cpuTemp=None, gpuTemp=None, thermal='Unavailable')
+                elif guard == 'hardware-memory':
+                    self.o.live['hardware'].pop('memoryUsedGB')
                 elif guard == 'heat':
                     self.o.live['hardware']['thermal'] = 'Critical'
                 elif guard == 'memory':
@@ -277,15 +279,25 @@ class ManualTimeoutTests(unittest.TestCase):
     def test_final_hardware_power_memory_and_online_guards_still_block(self):
         self.queue()
         settings = copy.deepcopy(self.o.state)
-        for guard in ['hardware', 'heat', 'memory', 'offline', 'stale-live', 'identity']:
+        for guard in [
+            'hardware',
+            'hardware-memory',
+            'heat',
+            'memory',
+            'offline',
+            'stale-live',
+            'identity',
+        ]:
             with self.subTest(guard=guard):
                 self.o.state = copy.deepcopy(settings)
                 self.o.live = copy.deepcopy(self.live)
                 self.o.on_ac_power.return_value = True
                 self.o.identity_ok = True
                 self.arm()
-                if guard == 'hardware':
-                    self.o.live['hardware']['gpuTemp'] = None
+                if guard == 'hardware':  # no temperature and no thermal state
+                    self.o.live['hardware'].update(gpuTemp=None, cpuTemp=None, thermal=None)
+                elif guard == 'hardware-memory':
+                    self.o.live['hardware']['memoryTotalGB'] = None
                 elif guard == 'heat':
                     self.o.live['hardware']['thermal'] = 'Serious'
                 elif guard == 'memory':

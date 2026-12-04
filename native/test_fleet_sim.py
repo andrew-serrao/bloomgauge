@@ -3,6 +3,7 @@ re-installed and duplicate Macs, checked against My Macs' combined totals."""
 
 import unittest
 
+import machines
 import test_machines
 
 GEMMA, QWEN, PAIR = 'gemma', 'EigenLabs/Qwen3.8-27B-4bit-mtp', ['Qwen3.5-9B', 'gpt-oss-20b']
@@ -132,6 +133,86 @@ class FleetSimulation(unittest.TestCase):
         self.c.pulse_demand.snapshot = broken
         r = self.settled()
         self.assertTrue(all(m['demand'] is None for m in r['models']))
+
+
+class FullFleetSimulation(unittest.TestCase):
+    """The most Macs My Macs shows, the page refreshing every 5 s (my-macs.tsx): every Mac is
+    read in turn and none goes stale. Reads answer at once here, so this checks the turn-taking,
+    not the network; a Mac that is asleep still takes its turn."""
+
+    tearDown = test_machines.MachineTests.tearDown
+    report = test_machines.MachineTests.report
+
+    def setUp(self):
+        test_machines.MachineTests.setUp(self)
+        self.asleep = set()
+
+        def fetch(url, hours):
+            n = int(url.split('//')[1].split('.')[0][1:])
+            if n in self.asleep:
+                raise OSError('asleep')
+            return self.report(
+                hours,
+                installation=f'{n:032x}',
+                device=f'{n:064x}',
+                ratePerHour=0.10,
+                models=[GEMMA],
+                modelCount=1,
+                modelRates=[{'model': GEMMA, 'ratePerHour': 0.10}],
+            )
+
+        self.c.machines.fetcher = fetch
+        for n in range(1, machines.LIMIT):
+            self.c.machines.action(
+                {'action': 'add', 'name': f'Mac {n}', 'url': f'https://m{n}.test.ts.net:8443'}
+            )
+
+    def refresh(self):
+        """One page refresh, 5 s on: this Mac's readings move on, then the reads it began end."""
+        self.now += 5
+        snap = self.c.snapshot
+        snap['at'] = snap['pulse']['updatedAt'] = self.now
+        snap['pulse']['windows']['300'].update(start=self.now - 300, end=self.now)
+        self.c.history.db.execute('UPDATE opt_coverage SET end=?', (self.now,))
+        r = self.c.machines.snapshot(24)
+        for f in list(self.c.machines.pending.values()):
+            f.result(timeout=5)
+        return r
+
+    def test_every_mac_up_to_the_limit_is_read_and_stays_current(self):
+        for _ in range(8):  # two refresh cycles of 20 s
+            self.refresh()
+        for _ in range(40):
+            r = self.refresh()
+            states = {m['status'] for m in r['machines']}
+            self.assertEqual(states, {'connected'})
+        self.assertEqual(len(r['machines']), machines.LIMIT)
+        self.assertEqual(r['rateMacs'], machines.LIMIT)
+        self.assertEqual(r['included'], machines.LIMIT)
+        self.assertAlmostEqual(r['ratePerHour'], 0.15 + 0.10 * (machines.LIMIT - 1))
+
+    def test_sleeping_macs_do_not_starve_the_ones_awake(self):
+        self.asleep = set(range(1, machines.LIMIT, 4))  # about a quarter asleep
+        for _ in range(8):
+            self.refresh()
+        for _ in range(20):
+            r = self.refresh()
+            status = {m['name']: m['status'] for m in r['machines']}
+            for n in range(1, machines.LIMIT):
+                self.assertEqual(
+                    status[f'Mac {n}'], 'unreachable' if n in self.asleep else 'connected'
+                )
+
+    def test_a_mac_added_late_is_read_within_a_cycle(self):
+        last = machines.LIMIT - 1
+        peer = self.c.machines.peers.pop()  # the last Mac of a full list, added back at the end
+        for _ in range(8):
+            self.refresh()
+        self.c.machines.peers.append(peer)
+        for _ in range(5):  # a 20 s cycle plus the refresh that takes the answer in
+            r = self.refresh()
+        status = {m['name']: m['status'] for m in r['machines']}
+        self.assertEqual(status[f'Mac {last}'], 'connected')
 
 
 if __name__ == '__main__':

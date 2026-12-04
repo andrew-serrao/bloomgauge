@@ -88,14 +88,13 @@ def decision(now=NOW):
         'currentModel': 'a',
         'policy': policy(),
         'target': 'd',
-        'kind': 'explore',
+        'kind': 'excursion',
         'sourceAt': now - 30,
         'baseline': baseline,
         'opportunities': rows,
         'reason': 'Historical comparison reason.',
         'planningMinutes': 60,
         'limits': {'nextRunAt': now + 1200},
-        'trial': None,
     }
 
 
@@ -128,21 +127,16 @@ class OptimizerLiveTests(unittest.TestCase):
         self.assertTrue(result['fresh'])  # Observation freshness is not command readiness.
         self.assertIsNone(result['proposalTarget'])
 
-    def test_authoritative_return_target_wins_over_row_order_and_larger_net(self):
-        self.d['explorationTrigger'] = 'baseline_return'
-        self.d['opportunities'][0]['selectionReason'] = 'baseline_learning'
+    def test_the_managers_target_wins_over_row_order_and_larger_net(self):
         self.record()
         result = self.view()
         self.assertEqual(result['comparisonTarget'], 'd')
         self.assertEqual([r['model'] for r in result['candidates']], ['d', 'b', 'c'])
-        self.assertEqual(result['candidates'][0]['selectionReason'], 'baseline_return')
-        self.assertIsNone(result['candidates'][2]['selectionReason'])
+        self.assertTrue(all(r['selectionReason'] is None for r in result['candidates']))
         self.assertIsNone(result['pendingTarget'])
         self.assertIsNone(result['proposalTarget'])
 
     def test_planning_horizon_and_current_paid_guard_values_are_copied(self):
-        self.o.state['demandPolicy']['planningMinutes'] = 120
-        self.d['policy'] = policy(self.o.state['demandPolicy'])
         self.d['planningMinutes'] = 120
         self.record()
         result = self.view()
@@ -203,7 +197,7 @@ class OptimizerLiveTests(unittest.TestCase):
             lambda o: o.raw.update(advertised_models=['b']),
             lambda o: o.state.update(mode='observe'),
             lambda o: o.state.update(models=['a', 'b']),
-            lambda o: o.state['demandPolicy'].update(planningMinutes=120),
+            lambda o: o.state['demandPolicy'].update(maxSwitchesPerDay=6),
             lambda o: o.state.update(startedAt=NOW),
             lambda o: o.state.update(lastSwitchAt=NOW),
         ]
@@ -363,29 +357,6 @@ class OptimizerLiveTests(unittest.TestCase):
         self.assertIsNone(result['confirmation'])
         self.assertEqual(result['earliestEligibleAt'], NOW + 1200)
 
-    def test_measurement_requires_current_bound_running_or_settling_trial(self):
-        for status in ('running', 'settling'):
-            self.d['trial'] = {
-                'model': 'a',
-                'current': True,
-                'status': status,
-                'warmSeconds': 240,
-                'trialMinutes': 20,
-            }
-            self.record()
-            result = self.view()
-            self.assertEqual(result['phase'], 'measuring')
-            self.assertEqual(result['measurement']['warmSeconds'], 240)
-        for changes in (
-            {'current': False},
-            {'model': 'b'},
-            {'status': 'productive'},
-            {'status': 'insufficient_coverage'},
-        ):
-            self.d['trial'].update(changes)
-            self.record()
-            self.assertIsNone(self.view()['measurement'])
-
     def test_off_waiting_pending_and_update_holds_precede_measurement(self):
         for hold in ('off', 'waiting', 'pending', 'update', 'offline'):
             self.setUp()
@@ -416,27 +387,8 @@ class OptimizerLiveTests(unittest.TestCase):
             self.assertIsNone(result['measurement'])
             self.assertNotEqual(result['phase'], 'measuring')
 
-    def test_cold_or_unverified_model_cannot_claim_measurement_from_cached_trial(self):
-        for cold in (True, False):
-            self.setUp()
-            self.d['trial'] = {
-                'model': 'a',
-                'current': True,
-                'status': 'running',
-                'warmSeconds': 240,
-                'trialMinutes': 20,
-            }
-            self.record()
-            if cold:
-                self.o.raw['warm_models'] = []
-            else:
-                self.o.warmup['session'] = 'another-session'
-            result = self.view()
-            self.assertEqual(result['phase'], 'waiting')
-            self.assertIsNone(result['measurement'])
-
     def test_readiness_wait_text_is_not_relabelled_as_measuring(self):
-        self.o.detail = 'Waiting for verified warm readiness before following demand.'
+        self.o.detail = 'Waiting for verified warm readiness before the Manager moves.'
         self.assertEqual(self.view()['phase'], 'waiting')
 
     def pending_on(self):
@@ -572,6 +524,7 @@ class OptimizerLiveTests(unittest.TestCase):
             value['target'] = None
             value['sourceAt'] = None
             value['reason'] = 'Keeping the current model.'
+            value['policy'] = copy.deepcopy(o.state['demandPolicy'])  # beta 57: switching off once
             o.demand_decision = Mock(return_value=value)
             before = copy.deepcopy(value)
             o.tick_demand(

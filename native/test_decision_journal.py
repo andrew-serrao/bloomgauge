@@ -44,7 +44,7 @@ class DecisionHistoryTests(unittest.TestCase):
         )
         self.assertEqual(
             reason_code(
-                'Could not evaluate the optimizer. Keeping the current model and retrying.'
+                'Could not evaluate the Manager. Keeping the current model and retrying.'
             ),
             'freshness',
         )

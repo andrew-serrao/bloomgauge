@@ -37,6 +37,8 @@ retention.py; the known-model list in the cache table). Never provider ids.
 import copy, json, logging, math, re, sqlite3, statistics, threading, time
 from collections import deque
 
+import expected_source
+import network_supply_demand
 from network_evidence import uncalibrated_error
 from provider_reporting import observed_models
 
@@ -173,13 +175,24 @@ def optimizer_sources(optimizer):
 
 class ModelCatalogWatch:
     def __init__(
-        self, history, evidence=None, optimizer=None, notify=None, catalog=None, this_mac=None
+        self,
+        history,
+        evidence=None,
+        optimizer=None,
+        notify=None,
+        catalog=None,
+        this_mac=None,
+        expected=None,
     ):
         """evidence: NetworkEvidence ($/h on Macs like this one); optimizer: for its catalog
         copy, offered and downloaded models (or pass catalog()/this_mac() directly);
-        notify(key, title, body) -> bool sends a phone notice (WebPush.enqueue_notice)."""
+        notify(key, title, body) -> bool sends a phone notice (WebPush.enqueue_notice);
+        expected(models, now) -> {model: estimate or None}: the Manager's expected pay
+        (expected_source.gather). With it the "pays well" notice uses that one figure per model
+        (Andrew Oct 29: every estimate is the Manager's, with its source)."""
         self.h = history
         self.evidence = evidence
+        self.expected = expected
         self.notify = notify
         if optimizer is not None:
             catalog, this_mac = optimizer_sources(optimizer)
@@ -195,6 +208,7 @@ class ModelCatalogWatch:
         self.saved_at = 0
         self.checked_at = None
         self.health = None  # network_health.NetworkHealth (collector): no 'left' during an outage
+        self.builds = None  # model_builds.ModelBuildWatch (collector): 'moved' lines in the view
         with history.lock:
             history.db.execute(
                 'CREATE TABLE IF NOT EXISTS model_catalog_events('
@@ -370,7 +384,7 @@ class ModelCatalogWatch:
                 'since': since,
                 'returned': m in self.state['left'],
             }
-            detail.update(self._estimate(m, at))
+            detail.update(self._estimate(m, at, basis='list'))  # stored and reported: list prices
             events.append((at, 'new', m, detail))
         for m in [m for m in self.pending if m not in counts and m not in stats]:
             del self.pending[m]
@@ -571,6 +585,8 @@ class ModelCatalogWatch:
 
     def pays_well(self, model, now):
         """(True, detail) when `model` earns at least PAYS_WELL_RATIO x the reference."""
+        if self.expected is not None:
+            return self._pays_well_expected(model, now)
         if self.evidence is None:
             return False, None
         try:
@@ -604,6 +620,53 @@ class ModelCatalogWatch:
             'providers': mine.get('providers'),
         }
 
+    def _pays_well_expected(self, model, now):
+        """pays_well on the Manager's expected pay: `model`'s figure at least PAYS_WELL_RATIO x
+        what this Mac's current model is expected to pay (else the median of the other models on
+        the network), with the low edge of its band above that too. A Network-average figure
+        (step 4) never counts: the Manager never switches on one either."""
+        served, _ = self._reference([])
+        with self.lock:
+            others = [m for m in self.capacity if m != model]
+        want = [model] + ([served] if served and served != model else others)
+        try:
+            rows = self.expected(want, now) or {}
+        except Exception:
+            log.exception('Expected pay failed for the model watch')
+            return False, None
+        mine = rows.get(model)
+        if (
+            not isinstance(mine, dict)
+            or mine.get('tier') == 'network'
+            or number(mine.get('usdPerHour')) is None
+            or number(mine.get('low')) is None
+        ):
+            return False, None
+        theirs = rows.get(served) if served and served != model else None
+        if isinstance(theirs, dict) and number(theirs.get('usdPerHour')) is not None:
+            reference, label = theirs['usdPerHour'], served
+        else:
+            pays = [
+                r['usdPerHour']
+                for m, r in rows.items()
+                if m != model and isinstance(r, dict) and number(r.get('usdPerHour')) is not None
+            ]
+            if not pays:
+                return False, None
+            reference, label = statistics.median(pays), None
+        if (
+            reference <= 0
+            or mine['usdPerHour'] < PAYS_WELL_RATIO * reference
+            or mine['low'] <= reference
+        ):
+            return False, None
+        return True, {
+            'usdPerHour': mine['usdPerHour'],
+            'ratio': mine['usdPerHour'] / reference,
+            'against': label,
+            'step': expected_source.step_words(mine),
+        }
+
     def maybe_push(self, now):
         """At most one notice a day, only when turned on and not muted."""
         with self.lock:
@@ -629,15 +692,23 @@ class ModelCatalogWatch:
                 continue
             macs = present[model]['warm']
             than = (
-                f'{detail["ratio"]:.1f}x what {detail["against"]} makes there'
+                f'{detail["ratio"]:.1f}× what {detail["against"]} makes there'
                 if detail['against']
-                else f'{detail["ratio"]:.1f}x the typical model there'
+                else f'{detail["ratio"]:.1f}× the typical model there'
             )
-            body = (
-                f'{model} is new on Darkbloom: {macs} Macs serving it, about '
-                f'${detail["usdPerHour"]:.2f}/h on Macs like yours ({than}). '
-                'An estimate from public network data, not a promise.'
-            )
+            if detail.get('step'):
+                # The Manager's figure, with the source tag's words (lib/estimate-source.ts).
+                body = (
+                    f'{model} is new on Darkbloom: {macs} Macs serving it, about '
+                    f'${detail["usdPerHour"]:.2f}/h here ({than}). '
+                    f'The Manager\'s estimate ({detail["step"]}), not a promise.'
+                )
+            else:
+                body = (
+                    f'{model} is new on Darkbloom: {macs} Macs serving it, about '
+                    f'${detail["usdPerHour"]:.2f}/h on Macs like yours ({than}). '
+                    'An estimate from public network data, not a promise.'
+                )
             try:
                 sent = self.notify(
                     f'catalog-new-{model}-{int(at)}', 'BloomGauge · new model pays well', body
@@ -709,6 +780,37 @@ class ModelCatalogWatch:
                 here = 'offered' if model in offered else 'downloaded' if model in local else None
                 item['here'] = here
             items.append(item)
+        # 1.64: a model this Mac offers that Darkbloom's models file says is short of machines,
+        # persistently (network_supply_demand.needs). Derived each time, never recorded or pushed.
+        try:
+            wanted = network_supply_demand.needs(self.h, offered, now)
+        except Exception:
+            log.exception('Network news: the models file could not be read')
+            wanted = []
+        for r in wanted:
+            items.append(
+                {
+                    'at': r['at'],
+                    'kind': 'need',
+                    'model': r['model'],
+                    'here': None,
+                    'current': False,
+                    'needHours': r['short']['hours'],
+                    'needOf': r['short']['of'],
+                    'turnedAway': r['turnedAway'],
+                    'reason': r['reason'],
+                    'machines': r['machines'],
+                    'busy': r['busy'],
+                }
+            )
+        # A build this Mac offers that Darkbloom moved its model off (model_builds). Derived each
+        # time, never recorded or pushed.
+        if self.builds is not None:
+            try:
+                items.extend(self.builds.items(offered, now))
+            except Exception:
+                log.exception('Network news: the model builds could not be read')
+        items.sort(key=lambda i: -i['at'])
         return {
             'schema': SCHEMA,
             'at': now,

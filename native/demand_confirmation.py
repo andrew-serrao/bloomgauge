@@ -35,6 +35,12 @@ def scope(state, raw, intent=None):
             )
         },
     }
+    rules = state.get('switchRules')
+    if isinstance(rules, dict):
+        # A saved edit of your switch rules (beta 52) restarts any pending confirmation. Without
+        # saved rules the scope is what it was before them.
+        revision = rules.get('revision')
+        values['switchRulesRevision'] = revision if type(revision) is int else None
     return hashlib.sha256(json.dumps(values, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 

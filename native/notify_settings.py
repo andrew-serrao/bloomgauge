@@ -7,19 +7,53 @@ watch's own push setting (/api/network/news), kept in step here.
 """
 
 import copy
+import importlib.util
 import math
 import re
 import time
 
 from web_push import SCREENS
 
+# Power and sleep alerts come from an optional module (guardian_power.py, not in every
+# build); without it there is no 'power' switch. Found, not imported: it imports this file.
+# On by default for a new install; settings saved before it existed start it as the owner's
+# 'problems' switches (NotificationSettings.saved).
+POWER = importlib.util.find_spec('guardian_power') is not None
+
+
+def _offline():
+    """Offline notices (guardian_heartbeat.py, private): only in a build that has them turned
+    on (guardian_heartbeat.available: every build once released; before that personal builds
+    and runs from source). That module imports this one only inside functions: no cycle."""
+    try:
+        import guardian_heartbeat
+
+        return guardian_heartbeat.available() is True
+    except Exception:
+        return False
+
+
+# The 'offline' kind: its phone switch gates the sealed "is offline" notices (off: the Mac
+# seals none, so the website has nothing to send); its Mac switch, the Mac copy of the "back"
+# note. On by default; settings saved before it existed start it as the owner's 'problems'
+# switches, like 'power'. Not urgent: quiet hours hold it like other notices.
+OFFLINE = _offline()
+
 KINDS = (
     'earningsHigh',  # confirmed live pace at or above a threshold for a sustained time
     'switchConsidered',  # the manager starts watching a model, and when it switches to it
     'modelSwitched',  # every confirmed model change (the phone push that already existed)
-    'problems',  # no work arriving, model recovery notices; also sent in quiet hours
+    'problems',  # no work arriving, no model loaded, model recovery notices; also sent in quiet hours
     'demandSpike',  # demand_alerts.py spikes (in-app only before this)
     'networkNews',  # model_catalog_watch.py: a new model that pays well
+    'tinyRequests',  # tiny_jobs.py: a wave of 1-token jobs that pay almost nothing has started
+    'networkLow',  # network_volume.low_demand: paid work across Darkbloom unusually low for 6 h
+) + (
+    # An earning Mac leaves power, its battery at 30% and 15%; also sent in quiet hours.
+    ('power',) if POWER else ()
+) + (
+    # This Mac stopped checking in with the website (phone), and when it's back (Mac, phone).
+    ('offline',) if OFFLINE else ()
 )
 CHANNELS = ('mac', 'phone')
 CACHE_KEY = 'notification-settings'
@@ -32,9 +66,19 @@ DEFAULTS = {
         'problems': {'mac': True, 'phone': True},
         'demandSpike': {'mac': False, 'phone': False},
         'networkNews': {'mac': False, 'phone': False},
+        # Reassurance, not a to-do: the Mac shows it, the phone stays quiet unless turned on.
+        'tinyRequests': {'mac': True, 'phone': False},
+        # Andrew (Oct 27) asked for it: on for both, so a quiet network isn't a surprise.
+        'networkLow': {'mac': True, 'phone': True},
+        **({'power': {'mac': True, 'phone': True}} if POWER else {}),
+        **({'offline': {'mac': True, 'phone': True}} if OFFLINE else {}),
     },
     # Andrew's example (Sep 28): above $0.30/h for a material time. Home pays ~$0.10/ready-h.
     'earnings': {'usdPerHour': 0.30, 'minutes': 30},
+    # Off (Andrew, Sep 30): alerts go out as soon as they can; the phone's own Focus or Sleep
+    # mode silences nights. A window the owner turns on is honored (start/end: the times the
+    # switch suggests). Off since alerts began, and only the owner's switch turns it on, so a
+    # saved 'enabled': True is always their choice: nothing to migrate (NotificationSettings.saved).
     'quietHours': {'enabled': False, 'start': '22:00', 'end': '07:00'},
     # Andrew (Sep 28): amounts on the phone too. Web Push payloads are encrypted end to end
     # (Apple/Google relay them unread); the lock screen is the exposure, so it can be turned off.
@@ -44,7 +88,9 @@ LIMITS = {
     'usdPerHour': {'min': 0.01, 'max': 10, 'step': 0.01},
     'minutes': {'min': 10, 'max': 240, 'step': 5},
 }
-URGENT = frozenset(('problems',))  # still sent during quiet hours
+# Still sent during quiet hours: a dying battery can't wait for the morning. (guardian_power
+# holds "charger not keeping up" until quiet hours end, and drops "back on power" in them.)
+URGENT = frozenset(('problems', 'power') if POWER else ('problems',))
 
 
 def clock_minutes(value):
@@ -144,10 +190,36 @@ class NotificationSettings:
         if isinstance(stored, dict):
             for part in ('kinds', 'earnings', 'quietHours', 'phoneAmounts'):
                 try:
-                    out = merged(out, {part: stored[part]}) if part in stored else out
+                    value = stored[part] if part in stored else None
+                    if part == 'kinds' and isinstance(value, dict):
+                        # A kind saved by a build that has it (power) doesn't reset the others.
+                        value = {k: v for k, v in value.items() if k in KINDS}
+                    out = merged(out, {part: value}) if part in stored else out
                 except (ValueError, TypeError, KeyError, AttributeError):
                     pass  # one bad part (an older or edited file) keeps its default
+            kinds = stored.get('kinds')
+            # Saved before this build had power alerts or offline notices (a silent update):
+            # they start as the owner's own 'problems' switches, the only alerts that already
+            # came in quiet hours. Alerts turned off stay off ("All off" stays all off), and
+            # quiet hours stay quiet for anyone who hadn't let problems through.
+            for kind, present in (('power', POWER), ('offline', OFFLINE)):
+                if present and not (isinstance(kinds, dict) and kind in kinds):
+                    out['kinds'][kind] = dict(out['kinds']['problems'])
+                    self.keep_kind(kind, out['kinds'][kind])
         return out
+
+    def keep_kind(self, kind, switches):
+        """Saves that first choice for a new kind once, so a later change to 'problems' leaves
+        it be."""
+        try:
+            with self.h.lock:
+                stored = self.h.cache(CACHE_KEY)
+                kinds = stored.get('kinds') if isinstance(stored, dict) else None
+                if isinstance(kinds, dict) and kind not in kinds:
+                    kinds[kind] = dict(switches)
+                    self.h.cache(CACHE_KEY, stored)
+        except Exception:
+            pass  # read again next time; the switches above already apply
 
     def get(self):
         out = self.saved()

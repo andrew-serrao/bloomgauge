@@ -1,0 +1,266 @@
+/* Standard cards and rows (std-rows.tsx; 1.62 polish). One title size, one row height, one
+   switch, one button size, so every block on Control reads the same. */
+.std-card {
+  display: grid;
+  gap: 4px;
+}
+.std-card-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 4px;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.2px;
+}
+.std-rows {
+  display: grid;
+}
+.std-rows > * + * {
+  border-top: 1px solid var(--border);
+}
+.std-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  min-height: 56px;
+  padding: 12px 0;
+  text-align: left;
+  color: inherit;
+  background: none;
+  border: 0;
+  font: inherit;
+}
+/* A NavRow or LinkRow sits among its rows unwrapped: its own border reset must not drop the
+   hairline above it. */
+.std-rows > * + .std-row {
+  border-top: 1px solid var(--border);
+}
+.std-row-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.std-row-text strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+.std-row-text small {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted-foreground);
+}
+.std-row-more {
+  padding: 0 0 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted-foreground);
+}
+.std-row-more:empty {
+  display: none;
+}
+.std-row-more > :last-child {
+  margin-bottom: 0;
+}
+.std-row-more > * + * {
+  margin-top: 8px;
+}
+.std-action-row > button {
+  flex: 0 0 auto;
+  min-width: 84px;
+}
+.std-nav-row {
+  cursor: pointer;
+}
+.std-nav-row > svg {
+  flex: 0 0 auto;
+  color: var(--muted-foreground);
+}
+.std-nav-row:hover .std-row-text strong,
+.std-nav-row:focus-visible .std-row-text strong {
+  text-decoration: underline;
+}
+.std-switch-row {
+  cursor: pointer;
+}
+/* The one switch, in the semantic tokens (pass 2): off is a raised track with a muted knob;
+   on is the green "serving" track with a light knob. */
+.std-switch-row input {
+  appearance: none;
+  flex: 0 0 auto;
+  position: relative;
+  width: 44px;
+  height: 26px;
+  margin: 0;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--line-strong);
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.std-switch-row input::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--text-3);
+  transition: transform 0.15s;
+}
+.std-switch-row input:checked {
+  background: var(--zone-good);
+  border-color: var(--zone-good);
+}
+.std-switch-row input:checked::after {
+  transform: translateX(18px);
+  background: var(--text-1);
+}
+:root[data-theme='light'] .std-switch-row input:checked::after {
+  background: var(--surface-1);
+}
+.std-switch-row input:focus-visible {
+  outline: 2px solid var(--info);
+  outline-offset: 3px;
+}
+.std-switch-row input:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+/* FoldRow: the quiet disclosure as a row. Inside a card it draws no box of its own; the
+   chevron turns when it opens. */
+.std-fold-row.quiet-disclosure {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  color: inherit;
+}
+.std-fold-row.quiet-disclosure > summary {
+  min-height: 56px;
+  list-style: none;
+  cursor: pointer;
+}
+.std-fold-row.quiet-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+.std-fold-row.quiet-disclosure[open] > summary {
+  margin-bottom: 0;
+}
+/* Among other rows it keeps the hairline above it (the disclosure's own border is off). */
+.std-rows > * + .std-fold-row.quiet-disclosure {
+  border-top: 1px solid var(--border);
+}
+.std-fold-row > summary > svg {
+  flex: 0 0 auto;
+  color: var(--muted-foreground);
+  transition: transform 0.15s;
+}
+.std-fold-row[open] > summary > svg {
+  transform: rotate(180deg);
+}
+/* A fold under another row (Test my Mac's "Darkbloom API key") sits in that row's muted
+   .std-row-more, but its title is a row title like its neighbours' (pass 3). */
+.std-row-more .std-fold-row > summary .std-row-text strong {
+  color: var(--text-1);
+}
+.std-fold-row > summary:hover .std-row-text strong,
+.std-fold-row > summary:focus-visible .std-row-text strong {
+  text-decoration: underline;
+}
+/* Rows that close a card after a chart or a table: a hairline above them too. */
+.std-rows-foot {
+  margin-top: 12px;
+  border-top: 1px solid var(--border);
+}
+/* No rows to show (the Manager card's before its first check): no stray hairline. */
+.std-rows-foot:empty {
+  display: none;
+}
+/* LinkRow: a NavRow that opens a page outside the app (↗). */
+.std-link-row {
+  text-decoration: none;
+}
+.std-link-row:hover,
+.std-link-row:focus-visible {
+  color: inherit;
+}
+/* A state word in a row's label ("Gemma 4 26B · Serving"): green only for Serving, amber when
+   it needs you, else the label's own colour. */
+.std-state {
+  font-weight: 500;
+}
+.std-state[data-tone='good'] {
+  color: var(--accent);
+}
+.std-state[data-tone='warn'] {
+  color: var(--warn);
+}
+
+/* Stats (spec §3): a label at 12/500, a value at 22/600 and an optional 12 line; several share
+   one card in a row, divided by hairlines, 2×2 on a phone. A stat is never a card of its own. */
+.std-stats {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 0;
+  margin: 0;
+}
+.std-stats > div {
+  display: grid;
+  align-content: start;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: 0 var(--space-4);
+  border: 0;
+  border-left: 1px solid var(--line);
+  border-radius: 0;
+  background: none;
+}
+.std-stats > div:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+.std-stats dt {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+.std-stats dd {
+  margin: 0;
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-1);
+  overflow-wrap: anywhere;
+}
+.std-stats small {
+  display: block;
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-2);
+}
+@media (max-width: 680px) {
+  .std-stats {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .std-stats > div:nth-child(odd) {
+    padding-left: 0;
+    border-left: 0;
+  }
+  .std-stats > div:nth-child(even) {
+    padding-right: 0;
+  }
+  .std-stats > div:nth-child(n + 3) {
+    margin-top: var(--space-3);
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--line);
+  }
+}

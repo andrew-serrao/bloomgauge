@@ -1,0 +1,28 @@
+{
+  "source": "work/reliability/WIRE-FORMAT.md, DAILY-ONLY v1 (BK Release + Strategy Lab, Oct 6 ~12:10; window rules from the DECIDED Oct 6 section): POST /api/reliability/v1, exact keys, unknown keys 400",
+  "endpoint": "https://bloomgauge.io/api/reliability/v1",
+  "keys": ["schema", "day", "dedupe", "appVersion", "class", "mode", "models"],
+  "classKeys": ["chipFamily", "memoryBand"],
+  "modelKeys": ["model", "online", "eligible", "serving"],
+  "forbiddenKeys": ["hours", "installAge", "h"],
+  "schema": 1,
+  "dedupe": "HMAC-SHA256(dailyCode, \"reliability-v1\") as 64 lowercase hex; never the daily code",
+  "modes": ["managed", "unmanaged"],
+  "managedFrom": ["manager", "rules", "autopilot"],
+  "unmanagedFrom": ["manual"],
+  "noneModel": "none",
+  "noneRule": "every online window with nothing loaded: model none, online only (site rejects eligible/serving > 0)",
+  "window": "counts only when the public current_model is the same at both ends; a changed window is dropped from all three counts",
+  "eligibleRule": "public /v1/stats fields only: status online/serving, runtime_verified, trust not untrusted, no rise in failed_challenges or generation_errors_after_output",
+  "exampleModelIds": [
+    "Qwen3.5-9B",
+    "EigenLabs/Qwen3.8-27B-4bit-mtp",
+    "EigenLabs/Ternary-Bonsai-2-9B-MLX-2bit",
+    "gemma-4-26b-qat-4bit"
+  ],
+  "memoryBands": ["up-to-16", "17-32", "33-64", "65-128", "over-128", "unknown"],
+  "maxRows": 11,
+  "maxCount": 144,
+  "maxBodyBytes": 8192,
+  "responses": {"201": "stored", "409": "already received: never retried", "400": "invalid: dropped", "413": "too large: trimmed", "429": "rate limited: later"}
+}

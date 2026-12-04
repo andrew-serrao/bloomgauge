@@ -3,7 +3,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { useAppNavigation, useScreenActive } from './app-navigation';
 import { usePageVisible } from '@/lib/use-page-visibility';
 import { useStudy } from './model-research';
-import { Choice, num, RangePicker, type Range } from './shared';
+import { num, RangePicker, type Range } from './shared';
+import { Segmented } from './lazy-fold';
+import { FoldRow, StdRows } from './std-rows';
 import {
   busiestCell,
   currentWeekHour,
@@ -24,11 +26,17 @@ const days = [
 ];
 const hour = (h: number) => `${h % 12 || 12}${h % 24 < 12 ? 'am' : 'pm'}`;
 const period = (h: number) => `${hour(h)}–${hour((h + 1) % 24)}`;
+// One "k" case across Analysis (Network now's 669k, Activity's 365k).
 const compact = (v: number) =>
   new Intl.NumberFormat('en-US', {
     notation: 'compact',
     maximumFractionDigits: 1,
-  }).format(v);
+  })
+    .format(v)
+    .replace('K', 'k');
+/** Under a week of recorded hours, no hour is named the busiest (the 1.62 review: "Monday,
+ * 9am–10am" from 1.1 days). */
+const WEEK_HOURS = 7 * 24;
 const stamp = (at: number | null, zone: string) =>
   at === null
     ? 'No hourly history yet'
@@ -39,6 +47,10 @@ const stamp = (at: number | null, zone: string) =>
         hour: 'numeric',
         minute: '2-digit',
       });
+const metrics = [
+  { value: 'requestsPerMinute', label: 'Requests / minute' },
+  { value: 'tokensPerSecond', label: 'Network tokens/s' },
+] as const satisfies readonly { value: WeeklyMetric; label: string }[];
 const readClock = () => ({
   at: Date.now(),
   zone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
@@ -96,7 +108,7 @@ export function WeeklyTraffic({ paused }: { paused: boolean }) {
     (_, i) => firstHour + i,
   );
   const unit =
-    metric === 'requestsPerMinute' ? 'requests / min' : 'output tokens / sec';
+    metric === 'requestsPerMinute' ? 'requests / min' : 'network tokens/s';
   const selectionDates =
     selected?.dates.filter((d) => d[metric] !== null) ?? [];
   const min = selectionDates.length
@@ -105,86 +117,69 @@ export function WeeklyTraffic({ paused }: { paused: boolean }) {
   const high = selectionDates.length
     ? Math.max(...selectionDates.map((d) => d[metric]!))
     : null;
-  const dateCount = best?.days ?? 0;
+  const recordedDays = num((data?.observedHours ?? 0) / 24, 1);
+  const daysText = `${recordedDays} ${recordedDays === '1' ? 'day' : 'days'}`;
+  const thin = !!data && data.observedHours < WEEK_HOURS;
+  // A day with no reading in any hour folds into one line under the grid; today's row and a
+  // picked one stay.
+  const empty = (day: number) =>
+    !!data &&
+    day !== current.day &&
+    day !== selected?.day &&
+    data.cells.slice(day * 24, day * 24 + 24).every((c) => c[metric] === null);
+  const shownDays = days.filter((_, day) => !empty(day));
+  const emptyDays = days.filter((_, day) => empty(day));
+  const zone = clock.zone.replaceAll('_', ' ');
   return (
     <section
       className="panel weekly-traffic"
       aria-label="Weekly network traffic"
     >
+      {/* Redesign pass 2: the title with the card's one period picker, the answer, then one
+          segmented metric. The heatmap is blue on a neutral ground: how busy, not pay. */}
       <div className="panel-heading">
         <div>
-          <div className="eyebrow">ACROSS THE WEEK</div>
-          <h2>When is the network busiest?</h2>
+          <h2>Busiest hours of the week</h2>
         </div>
-        <span className="status-pill" title={clock.zone}>
-          Local time
-        </span>
-      </div>
-      <div className="chart-toolbar">
-        <Choice
-          label="Weekly traffic metric"
-          value={metric}
-          onChange={(v) => setMetric(v as WeeklyMetric)}
-          options={[
-            { value: 'requestsPerMinute', label: 'Requests / minute' },
-            { value: 'tokensPerSecond', label: 'Output tokens / second' },
-          ]}
-        />
         <RangePicker
           label="Weekly traffic date range"
           value={range}
           onChange={setRange}
+          presets={['7d', '30d', '90d', 'all']}
         />
       </div>
+      <p className="card-answer">
+        {thin ? (
+          `Busiest hours show after a week of data (${daysText} so far).`
+        ) : best ? (
+          <>
+            <strong>
+              {days[best.day]}, {period(best.hour)}
+            </strong>{' '}
+            is the busiest hour, at {num(max)} {unit}.
+          </>
+        ) : data ? (
+          'Not enough covered hours yet: each needs 80% of it recorded.'
+        ) : error ? (
+          'The weekly pattern isn’t loaded.'
+        ) : (
+          'Reading saved network history…'
+        )}
+      </p>
+      <Segmented
+        label="Weekly traffic metric"
+        value={metric}
+        onChange={setMetric}
+        options={metrics}
+      />
       {error && (
         <p className="notice" role="status">
           {error} {data ? 'Showing the last loaded pattern.' : ''}{' '}
           {paused ? 'Resume to retry.' : 'Retrying automatically.'}
         </p>
       )}
-      {!data && !error && (
-        <p className="muted" role="status">
-          Reading saved network history…
-        </p>
-      )}
       {data && (
         <>
-          <div className="weekly-lead">
-            <span>Highest observed hour</span>
-            <strong>
-              {best
-                ? `${days[best.day]} · ${period(best.hour)}`
-                : 'Not enough covered hours yet'}
-            </strong>
-            <small>
-              {best
-                ? `${num(max)} ${unit} · ${dateCount} recorded ${dateCount === 1 ? 'date' : 'dates'}`
-                : 'Hours need at least 80% recorded coverage.'}
-            </small>
-          </div>
-          <p className="footnote weekly-caution">
-            {data.qualifiedDates < 28 ? 'Early pattern' : 'Observed history'} ·{' '}
-            {num(data.observedHours / 24, 1)} days of hourly coverage. Each cell
-            averages recorded traffic for that weekday and hour; bursts and
-            network growth can outweigh a weekly rhythm.
-          </p>
-          <div className="weekly-now">
-            <span>
-              <i aria-hidden="true" /> Now · {days[current.day].slice(0, 3)}{' '}
-              {period(current.hour)}{' '}
-              <small>{clock.zone.replaceAll('_', ' ')}</small>
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                setClock(readClock());
-                setSelection(null);
-                setPart(null);
-              }}
-            >
-              Current hour
-            </button>
-          </div>
           {mobile && (
             <div
               className="weekly-parts"
@@ -222,44 +217,59 @@ export function WeeklyTraffic({ paused }: { paused: boolean }) {
                 {mobile ? hour(h) : h % 3 === 0 ? hour(h) : ''}
               </span>
             ))}
-            {days.map((name, day) => (
-              <div className="weekly-row" key={name}>
-                <span className="weekly-day">{name.slice(0, 3)}</span>
-                {hours.map((h) => {
-                  const c = data.cells[day * 24 + h],
-                    value = c[metric],
-                    level = heatLevel(value, max),
-                    chosen = selected?.day === day && selected.hour === h,
-                    now = day === current.day && h === current.hour;
-                  const label = `${name}, ${period(h)} ${clock.zone}${now ? ', current hour' : ''}: ${value === null ? 'insufficient coverage' : `${num(value)} ${unit}, ${c.days} recorded dates`}`;
-                  return (
-                    <button
-                      key={h}
-                      type="button"
-                      className={`weekly-cell heat-${level ?? 'missing'}`}
-                      aria-label={label}
-                      title={label}
-                      aria-current={now ? 'time' : undefined}
-                      aria-pressed={chosen}
-                      onClick={() => setSelection(day * 24 + h)}
-                    >
-                      {now && (
-                        <small className="weekly-now-marker" aria-hidden="true">
-                          Now
-                        </small>
-                      )}
-                      <span>
-                        {mobile ? (value === null ? '—' : compact(value)) : ''}
-                      </span>
-                      {c.days === 1 && value !== null && (
-                        <i aria-hidden="true" />
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            ))}
+            {days.map((name, day) =>
+              !shownDays.includes(name) ? null : (
+                <div className="weekly-row" key={name}>
+                  <span className="weekly-day">{name.slice(0, 3)}</span>
+                  {hours.map((h) => {
+                    const c = data.cells[day * 24 + h],
+                      value = c[metric],
+                      level = heatLevel(value, max),
+                      chosen = selected?.day === day && selected.hour === h,
+                      now = day === current.day && h === current.hour;
+                    const label = `${name}, ${period(h)} ${clock.zone}${now ? ', current hour' : ''}: ${value === null ? 'insufficient coverage' : `${num(value)} ${unit}, ${c.days} recorded dates`}`;
+                    return (
+                      <button
+                        key={h}
+                        type="button"
+                        className={`weekly-cell heat-${level ?? 'missing'}`}
+                        aria-label={label}
+                        title={label}
+                        aria-current={now ? 'time' : undefined}
+                        aria-pressed={chosen}
+                        onClick={() => setSelection(day * 24 + h)}
+                      >
+                        {now && (
+                          <small
+                            className="weekly-now-marker"
+                            aria-hidden="true"
+                          >
+                            Now
+                          </small>
+                        )}
+                        <span>
+                          {mobile
+                            ? value === null
+                              ? '—'
+                              : compact(value)
+                            : ''}
+                        </span>
+                        {c.days === 1 && value !== null && (
+                          <i aria-hidden="true" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              ),
+            )}
           </div>
+          {emptyDays.length > 0 && (
+            <p className="weekly-empty-days">
+              {emptyDays.map((d) => d.slice(0, 3)).join(', ')}: not enough data
+              yet
+            </p>
+          )}
           <div className="weekly-legend">
             <span>Quiet</span>
             <div className="weekly-scale" aria-hidden="true">
@@ -277,7 +287,7 @@ export function WeeklyTraffic({ paused }: { paused: boolean }) {
             <div>
               <strong>
                 {selected
-                  ? `${days[selected.day]} · ${period(selected.hour)}`
+                  ? `${days[selected.day]}, ${period(selected.hour)}${selection === null ? ' (now)' : ''}`
                   : 'Select an hour'}
               </strong>
               <span>
@@ -287,16 +297,21 @@ export function WeeklyTraffic({ paused }: { paused: boolean }) {
               </span>
             </div>
             <p>
-              {selected
-                ? `${selected.days} of ${selected.possibleDays} elapsed date-hours qualify · ${num(selected.expectedSeconds ? (selected.observedSeconds / selected.expectedSeconds) * 100 : 0)}% recorded coverage.`
+              {selected && selected.possibleDays
+                ? `${selected.days} of ${selected.possibleDays} past ${days[selected.day]}s recorded, ${num(selected.expectedSeconds ? (selected.observedSeconds / selected.expectedSeconds) * 100 : 0)}% coverage.`
                 : ''}{' '}
               {min !== null && high !== null && selectionDates.length > 1
-                ? `Across dates: ${num(min)}–${num(high)} ${unit}.`
+                ? `Across dates: ${num(min)} to ${num(high)} ${unit}.`
                 : ''}
             </p>
+          </div>
+          <StdRows foot>
             {!!selected?.dates.length && (
-              <details>
-                <summary>See the individual dates</summary>
+              <FoldRow
+                label="Dates behind this hour"
+                line={`${days[selected.day]}, ${period(selected.hour)}`}
+                className="weekly-dates"
+              >
                 <ul>
                   {selected.dates.map((d) => (
                     <li key={d.date}>
@@ -310,36 +325,34 @@ export function WeeklyTraffic({ paused }: { paused: boolean }) {
                     </li>
                   ))}
                 </ul>
-              </details>
+              </FoldRow>
             )}
-          </div>
-          <details className="weekly-method">
-            <summary>Coverage & how to read this</summary>
-            <p className="footnote">
-              Whole Darkbloom network, from the saved official traffic series.
-              These are recorded request and output-token rates, not
-              active/queued concurrency or this Mac’s earnings. Hours with no
-              readings stay unknown; observed zero traffic stays zero.
-            </p>
-            <p className="footnote">
-              Hourly history starts{' '}
-              {stamp(data.hourlyHistoryStart, data.timezone)}. This comparison
-              covers {stamp(data.coverageStart, data.timezone)} through{' '}
-              {stamp(data.coverageEnd, data.timezone)} ({data.timezone}). The
-              current unfinished hour and partial range-boundary hours are
-              excluded. Each date-hour needs at least 80% coverage. Averages are
-              weighted by recorded seconds, so more samples or more repeat
-              weekdays do not inflate the rate.
-            </p>
-            <p className="footnote">
-              {num(data.coarseBuckets)} buckets longer than an hour were
-              excluded; four-hour totals cannot reveal individual hours.{' '}
-              {num(data.boundaryBuckets)} boundary buckets and{' '}
-              {num(data.invalidBuckets)} invalid/overlapping buckets excluded.
-              Repeated daylight-saving hours use their actual duration.
-              Refreshes every five minutes while visible.
-            </p>
-          </details>
+            <FoldRow
+              label="How this is counted"
+              line={`${data.qualifiedDates < 28 ? 'An early pattern' : 'The pattern'} from ${daysText}, ${zone} time`}
+              className="weekly-method-fold"
+            >
+              <p>
+                Each cell averages that weekday and hour, from the whole
+                Darkbloom network’s recorded request and output-token rates, not
+                this Mac’s earnings. Hours with no readings stay unknown; a
+                recorded zero stays zero.
+              </p>
+              <p>
+                Hourly history starts{' '}
+                {stamp(data.hourlyHistoryStart, data.timezone)}; this view
+                covers {stamp(data.coverageStart, data.timezone)} to{' '}
+                {stamp(data.coverageEnd, data.timezone)}. Each date-hour needs
+                80% coverage, and averages are weighted by recorded seconds.
+              </p>
+              <p>
+                Left out: the unfinished hour, {num(data.coarseBuckets)}{' '}
+                readings longer than an hour, {num(data.boundaryBuckets)} at the
+                range’s edges and {num(data.invalidBuckets)} invalid or
+                overlapping. Refreshes every five minutes.
+              </p>
+            </FoldRow>
+          </StdRows>
         </>
       )}
     </section>

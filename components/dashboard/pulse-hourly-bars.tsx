@@ -4,16 +4,26 @@ import {
   Bar,
   CartesianGrid,
   ComposedChart,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
-import { currencyAxisPrecision } from '@/lib/chart-precision';
+import { centsText } from '@/lib/model-pay';
 import { startChartPolling } from '@/lib/chart-polling';
+import {
+  hasRecovered,
+  PARTIAL_TOTAL_DETAIL,
+  partialTotalNote,
+  RECOVERED_TOTAL_DETAIL,
+  recoveredTotalNote,
+  type EarningsCoverage,
+} from '@/lib/earnings-coverage';
 import {
   clockTicks,
   clockTime,
+  hourTooltipTitle,
   isShortWindow,
   overviewHourlyBars,
   overviewHourlyKey,
@@ -33,6 +43,7 @@ import {
   type NetworkContributions,
 } from '@/lib/network-contributions';
 import { TimeBucketBar } from './time-bucket-bar';
+import { InfoTip } from './info-tip';
 import { money, num, shortModel } from './shared';
 import type { Monitor } from './widgets';
 
@@ -42,16 +53,23 @@ const label = (s: { model: string; label?: string }) =>
     ? 'Unattributed / adjustments'
     : shortModel(s.model));
 
+/** AJ's sentence (TRIM-UI), now the tooltip of a small "gap" marker on the bar. */
+export const GAP_SENTENCE =
+  'Rate unavailable for this period: a coverage gap affects its hourly earnings. Confirmed amounts remain included.';
 type BarsView = {
   rows: {
     at: number;
     byModel: Record<string, number | null>;
     projected: number | null;
+    /** false: a coverage gap inside the hour (lib/model-earnings). */
+    rateComplete?: boolean;
   }[];
   series: { model: string; label?: string; key: string; color: string }[];
   domain: [number, number];
   axisMaximum: number;
   total: number;
+  /** Time in the window with no record (lib/earnings-coverage). */
+  coverage?: EarningsCoverage;
   current?: { projected: number } | null;
 };
 type ShortRow = ReturnType<typeof shortEarningsBars>['rows'][number];
@@ -140,6 +158,7 @@ export function PulseHourlyBars({
   active = true,
   connected = true,
   today,
+  extra,
 }: {
   monitor?: Monitor;
   forecast?: HourEndForecast;
@@ -148,6 +167,8 @@ export function PulseHourlyBars({
   active?: boolean;
   connected?: boolean;
   today?: ReactNode;
+  /** Shown under the bars and their legend, in the same column. */
+  extra?: ReactNode;
 }) {
   const [windowHours, setWindowHours] = useState<OverviewHourlyWindow>(() => {
     try {
@@ -184,7 +205,6 @@ export function PulseHourlyBars({
       total: 0,
       current: null,
     };
-  const precision = currencyAxisPrecision(bars.axisMaximum);
   const span = bars.domain[1] - bars.domain[0];
   const hasBars = fine
     ? fine.series.length > 0 && fine.rows.some((r) => r.known)
@@ -207,28 +227,70 @@ export function PulseHourlyBars({
     () => (short ? clockTicks(bars.domain, short === 1 ? 15 : 30) : undefined),
     [short, bars.domain],
   );
+  // Loading states are one word or a dash (TRIM-UI); failures keep their sentence.
   const shortEmpty = !credits.data
     ? credits.failure
       ? credits.failure
       : connected
-        ? 'Reading recorded credits…'
-        : 'Waiting for a connection…'
+        ? '—'
+        : 'Waiting'
     : credits.data.status === 'unavailable'
       ? (credits.data.notes[0] ?? 'Recorded credits are unavailable.')
       : fine?.recorded
         ? 'No credits in this window.'
         : 'No recorded credit readings in this window.';
+  const gaps = short ? [] : bars.rows.filter((r) => r.rateComplete === false);
+  // The total adds up only what was recorded: with time missing it reads "at least".
+  const partial =
+    !!bars.coverage?.partial && !!(short ? fine?.recorded : monitor);
+  const partialNote = partial
+    ? partialTotalNote(
+        bars.coverage!.missingSeconds,
+        `the last ${overviewHourlyLabel(windowHours)}`,
+      )
+    : '';
+  // Money earned while BloomGauge wasn't recording, known only as one amount from Darkbloom's
+  // lifetime total: it joins the total (the bars can't show it) and the note says so.
+  const recovered =
+    !short && !!monitor && !!bars.coverage && hasRecovered(bars.coverage);
+  const shownTotal = bars.total + (recovered ? bars.coverage!.recoveredUsd : 0);
+  const recoveredNote = recovered
+    ? recoveredTotalNote(
+        money(bars.coverage!.recoveredUsd),
+        bars.coverage!.recoveredSeconds,
+      )
+    : '';
+  const note = short
+    ? `${
+        fine && !fine.baseRewards
+          ? '5-minute bars: confirmed inference credits × 12, as dollars per hour · base rewards show in the hourly views · local time.'
+          : '5-minute bars: confirmed dollars × 12, as dollars per hour · all models + base rewards · local time.'
+      }${
+        fine && fine.blanks > 0
+          ? ` ${fine.blanks} blank ${fine.blanks === 1 ? 'bar was' : 'bars were'} not fully recorded and ${fine.blanks === 1 ? 'isn’t' : 'aren’t'} counted.`
+          : ''
+      }${credits.failure && credits.data ? ` ${credits.failure} Showing the last reading.` : ''}`
+    : 'Confirmed dollars per clock hour, all models + base rewards · local time. Same bars and This hour estimate as Earnings detail.';
   return (
     <div
       className="pulse-hourly"
       aria-label={
         short
-          ? 'Dollars per hour, 5-minute bars'
-          : 'Dollars per hour, hourly bars'
+          ? 'Cents per hour, 5-minute bars'
+          : 'Cents per hour, hourly bars'
       }
     >
       <div className="pulse-trend-title">
-        <span>Dollars per hour · last {overviewHourlyLabel(windowHours)}</span>
+        <span>
+          {/* ¢ per hour, as the gauge beside it (QA, Oct 30: one unit for one number). */}
+          ¢ per hour · last {overviewHourlyLabel(windowHours)}
+          <InfoTip label="About these bars" className="align-start">
+            {note}
+            {gaps.length > 0 ? ` ${GAP_SENTENCE}` : ''}
+            {partial ? ` ${PARTIAL_TOTAL_DETAIL}` : ''}
+            {recovered ? ` ${RECOVERED_TOTAL_DETAIL}` : ''}
+          </InfoTip>
+        </span>
         <div
           className="demand-glance-ranges pulse-hourly-ranges"
           role="group"
@@ -248,7 +310,9 @@ export function PulseHourlyBars({
       </div>
       <div className="pulse-hourly-head">
         <strong className="pulse-hourly-total">
-          {(short ? fine?.recorded : monitor) ? money(bars.total) : '—'}
+          {(short ? fine?.recorded : monitor)
+            ? `${partial ? '≥ ' : ''}${money(shownTotal)}${partial ? '*' : ''}`
+            : '—'}
           <small>
             {' '}
             earned in the last {overviewHourlyLabel(windowHours)}
@@ -257,6 +321,22 @@ export function PulseHourlyBars({
         </strong>
         {today}
       </div>
+      {(partial || recovered) && (
+        <p
+          className="pulse-hourly-partial"
+          role="note"
+          title={[
+            partial ? PARTIAL_TOTAL_DETAIL : '',
+            recovered ? RECOVERED_TOTAL_DETAIL : '',
+          ]
+            .filter(Boolean)
+            .join(' ')}
+        >
+          {[partial ? `* ${partialNote}` : '', recoveredNote]
+            .filter(Boolean)
+            .join('. ')}
+        </p>
+      )}
       <div className="pulse-hourly-chart">
         {hasBars ? (
           <ResponsiveContainer
@@ -294,18 +374,18 @@ export function PulseHourlyBars({
                         })
                 }
                 minTickGap={short ? 12 : 40}
-                tick={{ fill: 'var(--muted-foreground)', fontSize: 10 }}
+                tick={{ fill: 'var(--muted-foreground)', fontSize: 11 }}
                 axisLine={false}
                 tickLine={false}
               />
               <YAxis
-                tickFormatter={(v) => money(v, precision)}
+                tickFormatter={(v) => centsText(Number(v) * 100)}
                 width={Math.max(
                   40,
-                  money(bars.axisMaximum, precision).length * 6.5 + 6,
+                  centsText(bars.axisMaximum * 100).length * 6.5 + 6,
                 )}
                 tickCount={3}
-                tick={{ fill: 'var(--muted-foreground)', fontSize: 10 }}
+                tick={{ fill: 'var(--muted-foreground)', fontSize: 11 }}
                 axisLine={false}
                 tickLine={false}
               />
@@ -321,12 +401,16 @@ export function PulseHourlyBars({
                 labelFormatter={(v, payload) => {
                   const row = payload?.[0]?.payload as ShortRow | undefined;
                   if (short && row) return shortBarLabel(row);
-                  return new Date(Number(v) * 1000).toLocaleString([], {
+                  const time = new Date(Number(v) * 1000).toLocaleString([], {
                     month: 'short',
                     day: 'numeric',
                     hour: 'numeric',
                     minute: '2-digit',
                   });
+                  // The hour's total follows the time (the 5-minute bars above keep theirs).
+                  return short
+                    ? time
+                    : hourTooltipTitle(time, payload?.[0]?.payload, now, money);
                 }}
                 formatter={(v, name, item) => {
                   const key = String(item.dataKey ?? '');
@@ -339,7 +423,7 @@ export function PulseHourlyBars({
                   const share = shares && index >= 0 ? shares[index] : null;
                   if (short)
                     return [
-                      `${money(Number(v))}/h · ${money(Number(v) / 12)} earned${share != null ? ` · ${num(share, 1)}%` : ''}`,
+                      `${centsText(Number(v) * 100)}/h · ${money(Number(v) / 12)} earned${share != null ? ` · ${num(share, 1)}%` : ''}`,
                       name,
                     ];
                   return [
@@ -368,6 +452,20 @@ export function PulseHourlyBars({
                   isAnimationActive={false}
                 />
               ))}
+              {gaps.map((row) => (
+                <ReferenceLine
+                  key={`gap-${row.at}`}
+                  x={row.at}
+                  stroke="var(--muted-foreground)"
+                  strokeDasharray="2 3"
+                  label={{
+                    value: 'gap',
+                    position: 'top',
+                    fontSize: 11,
+                    fill: 'var(--muted-foreground)',
+                  }}
+                />
+              ))}
               <Bar
                 dataKey="projected"
                 stackId="earnings"
@@ -385,11 +483,7 @@ export function PulseHourlyBars({
           </ResponsiveContainer>
         ) : (
           <p className="pulse-bars-empty" role={short ? 'status' : undefined}>
-            {short
-              ? shortEmpty
-              : monitor
-                ? 'No tracked earnings in this window.'
-                : 'Reading hourly earnings…'}
+            {short ? shortEmpty : monitor ? 'No earnings in this window' : '—'}
             {short && credits.failure && !credits.data && (
               <>
                 {' '}
@@ -415,29 +509,17 @@ export function PulseHourlyBars({
         {bars.current && (
           <span>
             <i className="faint" />
-            Estimated rest of this hour · hour end ≈
-            {money(bars.current.projected)}
+            This hour → ≈{money(bars.current.projected)}
+          </span>
+        )}
+        {gaps.length > 0 && (
+          <span className="pulse-gap-marker" title={GAP_SENTENCE}>
+            <i className="gap" />
+            gap
           </span>
         )}
       </div>
-      {short ? (
-        <p className="pulse-trend-note">
-          {fine && !fine.baseRewards
-            ? '5-minute bars: confirmed inference credits × 12, as dollars per hour · base rewards show in the hourly views · local time.'
-            : '5-minute bars: confirmed dollars × 12, as dollars per hour · all models + base rewards · local time.'}
-          {fine && fine.blanks > 0
-            ? ` ${fine.blanks} blank ${fine.blanks === 1 ? 'bar was' : 'bars were'} not fully recorded and ${fine.blanks === 1 ? 'isn’t' : 'aren’t'} counted.`
-            : ''}
-          {credits.failure && credits.data
-            ? ` ${credits.failure} Showing the last reading.`
-            : ''}
-        </p>
-      ) : (
-        <p className="pulse-trend-note">
-          Confirmed dollars per clock hour, all models + base rewards · local
-          time. Same bars and hour-end estimate as Charts.
-        </p>
-      )}
+      {extra && <div className="pulse-hourly-extra">{extra}</div>}
     </div>
   );
 }

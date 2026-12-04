@@ -14,9 +14,16 @@ from collections import OrderedDict, defaultdict
 from datetime import datetime, timedelta
 from urllib.parse import parse_qs
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from demand_baselines import read_view, network_minutes, joined_minutes, near
+from demand_baselines import (
+    read_view,
+    network_minutes,
+    joined_minutes,
+    near,
+    latest_observations,
+)
 from model_combinations import members
-from workload import aggregate, credit_measurements
+import expected_pay
+import tiny_jobs
 
 HORIZON = 28800
 LOOKBACK = 28 * 86400
@@ -103,52 +110,91 @@ def historical_hours(start, end, zone):
     }
 
 
-def calendar_load(view, models, start, end, zone, deadline):
+def hour_spans(hours, start, end):
+    """Merged [low, high, start, end) bounds around these local hours, one minute wider on
+    each side. Hour bounds fall on whole minutes, so every observation whose local hour is
+    one of these lies inside a span and each 30-second slot is read whole."""
+    spans = []
+    for item in sorted(hours.values(), key=lambda item: item['from']):
+        low, high = item['from'] - 60, item['to'] + 60
+        if spans and low <= spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], high)
+        else:
+            spans.append([low, high])
+    return [(low, high, start, end) for low, high in spans]
+
+
+def calendar_load(view, models, start, end, zone, deadline, wanted=None):
+    """Per model, network load for each complete local (date, hour) in the range.
+
+    `wanted` (optional): the local clock hours the caller reads (the next eight hours'
+    hours). Only those hours' observations are read; their groups are unchanged.
+    """
     hours = historical_hours(start, end, zone)
-    placeholders = ','.join('?' for _ in models)
-    rows = view.h.db.execute(
-        """WITH latest AS (
-        SELECT model,CAST(at/30 AS INTEGER) slot,MAX(at) at FROM opt_network
-        WHERE model IN ("""
-        + placeholders
-        + """) AND at>=? AND at<? GROUP BY model,slot)
-        SELECT n.model,n.at,n.active,n.queued,n.warm FROM latest l
-        JOIN opt_network n ON n.model=l.model AND n.at=l.at ORDER BY n.model,n.at""",
-        (*models, start, end),
-    )
+    if wanted is None:
+        spans = [(start, end, start, end)]
+    else:
+        hours = {key: item for key, item in hours.items() if key[1] in wanted}
+        spans = hour_spans(hours, start, end)
+    # Every model's network poll shares one timestamp, so convert each instant once.
+    local_hours = {}
     groups = {}
-    for index, row in enumerate(rows):
-        if index % 1024 == 0:
-            check_time(deadline)
-        if not all(finite(row[k]) and row[k] >= 0 for k in ('at', 'active', 'queued', 'warm')):
-            continue
-        local = datetime.fromtimestamp(row['at'], zone)
-        key = (local.date().isoformat(), local.hour)
-        hour = hours.get(key)
-        if hour is None:
-            continue
-        g = groups.setdefault(
-            (row['model'], key),
-            {
-                **hour,
-                'key': key,
-                'samples': 0,
-                'activeSum': 0,
-                'loadSum': 0,
-                'warmSum': 0,
-                'pressureSum': 0,
-                'positiveWarmSamples': 0,
-                'asOf': None,
-            },
-        )
-        g['samples'] += 1
-        g['activeSum'] += row['active']
-        g['loadSum'] += row['active'] + row['queued']
-        g['warmSum'] += row['warm']
-        if row['warm'] > 0:
-            g['pressureSum'] += (row['active'] + row['queued']) / row['warm']
-            g['positiveWarmSamples'] += 1
-        g['asOf'] = row['at']
+    index = 0
+    # Model by model, oldest first: the order (and so every float sum) of ORDER BY model,at.
+    for model in sorted(set(models)):
+        check_time(deadline)
+        group = None
+        group_key = None
+        for _, at, active, queued, warm in latest_observations(view.h.db, model, spans):
+            index += 1
+            if index % 1024 == 0:
+                check_time(deadline)
+            if not (
+                finite(at)
+                and finite(active)
+                and finite(queued)
+                and finite(warm)
+                and at >= 0
+                and active >= 0
+                and queued >= 0
+                and warm >= 0
+            ):
+                continue
+            key = local_hours.get(at)
+            if key is None:
+                local = datetime.fromtimestamp(at, zone)
+                key = local_hours[at] = (local.date().isoformat(), local.hour)
+            if key != group_key:
+                group_key = key
+                hour = hours.get(key)
+                group = (
+                    None
+                    if hour is None
+                    else groups.setdefault(
+                        (model, key),
+                        {
+                            **hour,
+                            'key': key,
+                            'samples': 0,
+                            'activeSum': 0,
+                            'loadSum': 0,
+                            'warmSum': 0,
+                            'pressureSum': 0,
+                            'positiveWarmSamples': 0,
+                            'asOf': None,
+                        },
+                    )
+                )
+            if group is None:
+                continue
+            group['samples'] += 1
+            group['activeSum'] += active
+            group['loadSum'] += active + queued
+            group['warmSum'] += warm
+            if warm > 0:
+                group['pressureSum'] += (active + queued) / warm
+                group['positiveWarmSamples'] += 1
+            group['asOf'] = at
     result = defaultdict(list)
     for (model, _), item in groups.items():
         if item['samples'] * 30 >= item['seconds'] * 0.8:
@@ -184,13 +230,72 @@ def demand_part(hours, part, now):
     return None
 
 
-def warm_evidence(view, account, device, models, start, end, now, deadline):
+# This Mac's settled inference credits, one row per model and minute, in one pass:
+#   paid_at, usd, paidJobs, tinyJobs, whole: warm_evidence's paid minutes (SQL minute
+#     CAST(at/60 AS INT)*60, every credit row; whole = every amount is an integer, so the sum is
+#     exact in any order);
+#   minute + jobs, adjustments, outputs, output_tokens, output_at: credit_rows' request
+#     measurements, in Python's int(at // 60) * 60 minute (exact floor, not the rounded division),
+#     counting only finite amounts, with workload.credit_measurements' output-token rule.
+# One GROUP BY instead of two credit scans and ~300k Python rows on a 28-day history.
+CREDIT_MINUTES = """
+WITH c AS (
+  SELECT c.model,c.at,c.micro_usd AS usd,CAST(c.at/60 AS INT) AS k,
+    typeof(c.micro_usd) IN ('integer','real') AND abs(c.micro_usd)<9e999 AS counted,
+    CASE WHEN t.id IS NOT NULL THEN
+      CASE WHEN typeof(t.output_tokens)='integer'
+        AND t.output_tokens BETWEEN 0 AND 9007199254740991 THEN t.output_tokens END
+    ELSE
+      CASE WHEN typeof(c.tokens)='integer'
+        AND c.tokens BETWEEN 1 AND 9007199254740991 THEN c.tokens END
+    END AS output
+  FROM opt_credits c LEFT JOIN workload_tokens t ON t.account=c.account AND t.id=c.id
+  WHERE c.account=? AND c.at>=? AND c.at<? AND c.model!='base_reward' AND c.model IN ({models})
+    AND EXISTS(SELECT 1 FROM opt_identity i WHERE i.device=? AND i.provider=c.provider))
+SELECT model,k*60 AS paid_at,
+  (CASE WHEN k*60>at THEN k-1 WHEN (k+1)*60<=at THEN k+1 ELSE k END)*60 AS minute,
+  SUM(usd)/1000000.0 AS usd,COUNT(*)-COALESCE(SUM(usd>=0 AND usd<={tiny}),0) AS paidJobs,
+  COALESCE(SUM(usd>=0 AND usd<={tiny}),0) AS tinyJobs,MIN(typeof(usd)='integer') AS whole,
+  SUM(counted AND usd>=0) AS jobs,SUM(counted AND usd<0) AS adjustments,
+  SUM(counted AND usd>=0 AND output IS NOT NULL) AS outputs,
+  SUM(CASE WHEN counted AND usd>=0 THEN output END) AS output_tokens,
+  MAX(CASE WHEN counted AND usd>=0 AND output IS NOT NULL THEN at END) AS output_at
+FROM c GROUP BY model,k,minute"""
+
+
+def credit_minutes(view, account, device, models, start, end):
+    """CREDIT_MINUTES for these solo models over [start, end) (end = the settled time)."""
+    models = [m for m in models if len(members(m)) == 1]
+    if not models:
+        return []
+    return view.h.db.execute(
+        CREDIT_MINUTES.format(models=','.join('?' for _ in models), tiny=tiny_jobs.TINY_MICRO_USD),
+        (account, start, end, *models, device),
+    ).fetchall()
+
+
+def paid_minutes(groups):
+    """warm_evidence's {(SQL minute, model): usd, paidJobs} from CREDIT_MINUTES rows, or None
+    when an amount isn't an integer or a SQL minute splits across two exact minutes (then
+    the sums could differ in the last bit; the caller runs its own query)."""
+    paid = {}
+    for row in groups:
+        key = (row['paid_at'], row['model'])
+        if not row['whole'] or key in paid:
+            return None
+        paid[key] = {'usd': row['usd'], 'paidJobs': row['paidJobs'], 'tinyJobs': row['tinyJobs']}
+    return paid
+
+
+def warm_evidence(view, account, device, models, start, end, now, deadline, credits=None):
     """Only the solo paid-minute fields this report consumes.
 
     Preserve OptimizerStore.evidence's exact minute, identity and settlement
     predicates. A prefix maximum of individual poll interval ends implements
     its correlated EXISTS without rescanning coverage for every warm minute.
     Adjacent/overlapping intervals are never merged to qualify a minute.
+
+    `credits` (optional): credit_minutes() rows for the same models and settled range.
     """
     models = [m for m in models if len(members(m)) == 1]
     if not models:
@@ -204,21 +309,25 @@ def warm_evidence(view, account, device, models, start, end, now, deadline):
         WHERE account=? AND start<=? AND end>=? ORDER BY start""",
         (account, end, start + 60),
     ).fetchall()
-    paid = {
-        (r['at'], r['model']): r
-        for r in db.execute(
-            """
-        SELECT CAST(c.at/60 AS INT)*60 AS at,c.model,SUM(c.micro_usd)/1000000.0 AS usd,COUNT(*) AS paidJobs
-        FROM opt_credits c
-        WHERE c.account=? AND c.at>=? AND c.at<? AND c.model!='base_reward'
-          AND c.model IN ("""
-            + placeholders
-            + """)
-          AND EXISTS(SELECT 1 FROM opt_identity i WHERE i.device=? AND i.provider=c.provider)
-        GROUP BY CAST(c.at/60 AS INT),c.model""",
-            (account, start, end, *models, device),
-        )
-    }
+    paid = None if credits is None else paid_minutes(credits)
+    if paid is None:
+        paid = {
+            (r['at'], r['model']): r
+            for r in db.execute(
+                """
+            SELECT CAST(c.at/60 AS INT)*60 AS at,c.model,SUM(c.micro_usd)/1000000.0 AS usd,
+              COUNT(*)-COALESCE(SUM(c.micro_usd>=0 AND c.micro_usd<=?),0) AS paidJobs,
+              COALESCE(SUM(c.micro_usd>=0 AND c.micro_usd<=?),0) AS tinyJobs
+            FROM opt_credits c
+            WHERE c.account=? AND c.at>=? AND c.at<? AND c.model!='base_reward'
+              AND c.model IN ("""
+                + placeholders
+                + """)
+              AND EXISTS(SELECT 1 FROM opt_identity i WHERE i.device=? AND i.provider=c.provider)
+            GROUP BY CAST(c.at/60 AS INT),c.model""",
+                (tiny_jobs.TINY_MICRO_USD, tiny_jobs.TINY_MICRO_USD, account, start, end, *models, device),
+            )
+        }
     rows = db.execute(
         """SELECT at,model,seconds,jobs,tokens,busy FROM opt_ready_minutes
         WHERE account=? AND device=? AND at>=? AND at+60<=?
@@ -239,7 +348,7 @@ def warm_evidence(view, account, device, models, start, end, now, deadline):
             index += 1
         if covered_end < row['at'] + 60:
             continue
-        credit = paid.get((row['at'], row['model']), {'usd': 0, 'paidJobs': 0})
+        credit = paid.get((row['at'], row['model']), {'usd': 0, 'paidJobs': 0, 'tinyJobs': 0})
         group = groups.setdefault(row['model'], {'seconds': 0, 'usd': 0, 'jobs': 0, 'minutes': []})
         group['seconds'] += row['seconds']
         group['usd'] += credit['usd']
@@ -250,6 +359,7 @@ def warm_evidence(view, account, device, models, start, end, now, deadline):
                 'usd': credit['usd'],
                 'seconds': row['seconds'],
                 'paidJobs': credit['paidJobs'],
+                'tinyJobs': credit['tinyJobs'],
                 'requests': row['jobs'],
                 'tokens': row['tokens'],
                 'busy': row['busy'],
@@ -268,45 +378,64 @@ def warm_evidence(view, account, device, models, start, end, now, deadline):
     }
 
 
-def credit_rows(view, account, device, models, start, end, evidence, deadline):
+def credit_rows(view, account, device, models, start, end, evidence, deadline, credits=None):
+    """Per model, the credited requests in this Mac's evidence minutes: request counts,
+    output-token samples and paid jobs per minute (what model_row reads of
+    workload.aggregate over credit_measurements rows, summed per minute in SQL).
+
+    `credits` (optional): credit_minutes() rows for the same models and range."""
     ready = {
         model: {m['at'] for m in evidence.get(model, {}).get('minutes', [])}
         for model in models
         if len(members(model)) == 1
     }
-    placeholders = ','.join('?' for _ in models)
-    rows = view.h.db.execute(
-        """SELECT c.at,c.model,c.micro_usd,c.tokens,
-        t.prompt_tokens,t.output_tokens,t.id AS detail_id FROM opt_credits c
-        LEFT JOIN workload_tokens t ON t.account=c.account AND t.id=c.id
-        WHERE c.account=? AND c.at>=? AND c.at<? AND c.model IN ("""
-        + placeholders
-        + """)
-        AND c.model!='base_reward' AND EXISTS(SELECT 1 FROM opt_identity i WHERE i.device=? AND i.provider=c.provider)
-        ORDER BY c.at,c.id""",
-        (account, start, end, *models, device),
-    )
-    result = defaultdict(list)
-    for index, row in enumerate(rows):
-        if index % 1024 == 0:
-            check_time(deadline)
-        if (
-            finite(row['at'])
-            and finite(row['micro_usd'])
-            and int(row['at'] // 60) * 60 in ready.get(row['model'], set())
+    if credits is None:
+        credits = credit_minutes(view, account, device, models, start, end)
+    check_time(deadline)
+    result = {}
+    for row in credits:
+        if row['minute'] not in ready.get(row['model'], ()):
+            continue
+        item = result.get(row['model'])
+        if item is None:
+            item = result[row['model']] = {
+                'requests': 0,
+                'adjustments': 0,
+                'outputSamples': 0,
+                'outputTokens': 0,
+                'outputAsOf': None,
+                'paidCounts': defaultdict(int),
+            }
+        item['requests'] += row['jobs']
+        item['adjustments'] += row['adjustments']
+        item['outputSamples'] += row['outputs']
+        item['outputTokens'] += row['output_tokens'] or 0
+        if row['output_at'] is not None and (
+            item['outputAsOf'] is None or row['output_at'] > item['outputAsOf']
         ):
-            result[row['model']].append(credit_measurements(row))
+            item['outputAsOf'] = row['output_at']
+        if row['jobs']:
+            item['paidCounts'][row['minute']] += row['jobs']
     return result
+
+
+NO_CREDITS = {
+    'requests': 0,
+    'adjustments': 0,
+    'outputSamples': 0,
+    'outputTokens': 0,
+    'outputAsOf': None,
+    'paidCounts': {},
+}
 
 
 def local_dates(rows, zone):
     return {datetime.fromtimestamp(r['at'], zone).date() for r in rows}
 
 
-def income_part(evidence, network, target, part, now, zone, paid_counts):
-    empty = {'supported': False, 'rows': [], 'coverage': None, 'basis': None, 'rate': None}
-    if target is None or target['pressure'] is None or target['warm'] < 1:
-        return empty
+def income_context(evidence, network, now, zone):
+    """The parts of income_part that are the same for every future part of one model:
+    demand coverage per half hour, the covered joined minutes and their local clock."""
     exposure, overlap = defaultdict(float), defaultdict(float)
     for m in evidence.get('minutes', []):
         key = int(m['at'] // 1800)
@@ -314,14 +443,30 @@ def income_part(evidence, network, target, part, now, zone, paid_counts):
         if m['at'] in network:
             overlap[key] += m['seconds']
     covered = {k for k, seconds in exposure.items() if overlap[k] >= 0.8 * seconds}
+    joined = [m for m in joined_minutes(evidence, network, now) if int(m['at'] // 1800) in covered]
+    clock = {}
+    for m in joined:
+        local = datetime.fromtimestamp(m['at'], zone)
+        clock[m['at']] = (local.weekday(), local.hour, local.date())
+    return {'exposure': exposure, 'overlap': overlap, 'joined': joined, 'clock': clock}
+
+
+def income_part(evidence, network, target, part, now, zone, paid_counts, context=None):
+    """`context` (optional): income_context() for this model, shared by its parts."""
+    empty = {'supported': False, 'rows': [], 'coverage': None, 'basis': None, 'rate': None}
+    if target is None or target['pressure'] is None or target['warm'] < 1:
+        return empty
+    if context is None:
+        context = income_context(evidence, network, now, zone)
+    exposure, overlap, clock_of = context['exposure'], context['overlap'], context['clock']
+    pressure, active, warm, load = (target[k] for k in ('pressure', 'active', 'warm', 'load'))
     joined = [
         m
-        for m in joined_minutes(evidence, network, now)
-        if int(m['at'] // 1800) in covered
-        and all(
-            near(m[k], target[k], k in ('active', 'load'))
-            for k in ('pressure', 'active', 'warm', 'load')
-        )
+        for m in context['joined']
+        if near(m['pressure'], pressure, False)
+        and near(m['active'], active, True)
+        and near(m['warm'], warm, False)
+        and near(m['load'], load, True)
     ]
     clock = datetime.fromtimestamp((part['from'] + part['to']) / 2, zone).replace(
         tzinfo=None, minute=0, second=0, microsecond=0
@@ -332,8 +477,8 @@ def income_part(evidence, network, target, part, now, zone, paid_counts):
         labels = {(d.weekday() if exact else d.weekday() >= 5, d.hour) for d in neighborhood}
         rows = []
         for m in joined:
-            local = datetime.fromtimestamp(m['at'], zone)
-            if (local.weekday() if exact else local.weekday() >= 5, local.hour) in labels:
+            weekday, hour, _ = clock_of[m['at']]
+            if (weekday if exact else weekday >= 5, hour) in labels:
                 rows.append(m)
         periods = defaultdict(float)
         for m in rows:
@@ -345,7 +490,7 @@ def income_part(evidence, network, target, part, now, zone, paid_counts):
         jobs = sum(paid_counts.get(m['at'], 0) for m in rows)
         supported = bool(
             seconds >= 14400
-            and len(local_dates(rows, zone)) >= 3
+            and len({clock_of[m['at']][2] for m in rows}) >= 3
             and len(substantial) >= 8
             and jobs >= 200
             and now - max((m['at'] + 60 for m in rows), default=0) <= RECENT
@@ -370,7 +515,16 @@ def combined_basis(values):
 
 def model_row(model, evidence, credits, hours, network, parts, now, zone, deadline, scope_ok):
     earned = evidence.get(model, {}) if len(members(model)) == 1 else {}
-    stats = aggregate(credits)
+    # credit_rows' per-model counts: the fields of workload.aggregate this row shows.
+    credits = credits or NO_CREDITS
+    stats = {
+        'requests': credits['requests'],
+        'adjustments': credits['adjustments'],
+        'outputSamples': credits['outputSamples'],
+        'meanOutput': credits['outputTokens'] / credits['outputSamples']
+        if credits['outputSamples']
+        else None,
+    }
     minutes = earned.get('minutes', [])
     warm_hours = earned.get('hours', 0)
     observed = {
@@ -382,6 +536,10 @@ def model_row(model, evidence, credits, hours, network, parts, now, zone, deadli
         'creditedRequests': stats['requests'],
         'adjustments': stats['adjustments'],
         'asOf': max((m['at'] + 60 for m in minutes), default=None),
+        # When this Mac last earned on this model (the end of its last paid warm minute in
+        # the lookback; None if none was paid). The picker shows it as "last Sep 12", and
+        # a retired model that isn't downloaded is hidden when this is over 14 days old.
+        'lastPaidAt': max((m['at'] + 60 for m in minutes if m['usd'] > 0), default=None),
         'reason': 'Settled solo inference USD per verified warm hour; warm idle included, cold time and base rewards excluded.'
         if warm_hours
         else 'No complete, settled, credit-covered solo warm minutes for this Mac in the selected history.',
@@ -392,18 +550,13 @@ def model_row(model, evidence, credits, hours, network, parts, now, zone, deadli
         'outputSamples': stats['outputSamples'],
         'creditedRequests': stats['requests'],
         'outputCoverage': stats['outputSamples'] / stats['requests'] if stats['requests'] else None,
-        'asOf': max(
-            (r['at'] for r in credits if r['micro_usd'] >= 0 and r['output'] is not None),
-            default=None,
-        ),
+        'asOf': credits['outputAsOf'],
         'reason': 'Measured output tokens per qualifying credited request; missing values and adjustment records are excluded.'
         if stats['outputSamples']
         else 'No reported output-token samples from qualifying solo credited requests.',
     }
-    paid_counts = defaultdict(int)
-    for row in credits:
-        if row['micro_usd'] >= 0:
-            paid_counts[int(row['at'] // 60) * 60] += 1
+    paid_counts = defaultdict(int, credits['paidCounts'])
+    context = None
     demand_seconds = income_seconds = demand_sum = income_sum = 0
     demand_rows, income_rows = {}, {}
     demand_bases, income_bases, coverages, date_counts = [], [], [], []
@@ -417,7 +570,9 @@ def model_row(model, evidence, credits, hours, network, parts, now, zone, deadli
             demand_rows.update({r['key']: r for r in target['rows']})
             demand_bases.append(target['basis'])
             date_counts.append(len({r['date'] for r in target['rows']}))
-        value = income_part(earned, network, target, part, now, zone, paid_counts)
+        if context is None and target is not None:
+            context = income_context(earned, network, now, zone)
+        value = income_part(earned, network, target, part, now, zone, paid_counts, context)
         income_rows.update({r['at']: r for r in value['rows']})
         if value['rows']:
             income_bases.append(value['basis'])
@@ -457,7 +612,7 @@ def model_row(model, evidence, credits, hours, network, parts, now, zone, deadli
         'minimumSlotCoverage': min(coverages, default=None),
         'basis': combined_basis(income_bases),
         'asOf': max((r['at'] + 60 for r in matched), default=None),
-        'reason': 'Conditional inference USD per verified warm hour if this Mac stays warm and comparable demand and supply recur throughout the next eight elapsed hours. Not a guaranteed or calibrated forecast.'
+        'reason': 'Conditional inference USD per verified warm hour if this Mac stays warm and comparable demand and supply recur throughout the next eight elapsed hours. Not a guaranteed or calibrated estimate.'
         if full_income
         else 'Each slot needs four comparable warm hours, three dates, eight substantial periods, 200 credited requests, covered demand and recent nonnegative earnings. Unsupported time is not extrapolated.',
     }
@@ -475,28 +630,99 @@ def model_row(model, evidence, credits, hours, network, parts, now, zone, deadli
     }
 
 
-def report(store, account, device, models, zone, now, deadline=None):
+def expected_rows(db, account, device, models, evidence, settled, network):
+    """expected_pay's estimate per model (None: nothing to stand on). A failure there or a value
+    JSON cannot carry leaves the rest of the report as it was."""
+    pricing, view = network
+    try:
+        rows = expected_pay.gather(db, account, device, models, evidence, settled, pricing, view)
+    except sqlite3.OperationalError:
+        raise
+    except Exception:
+        return {}
+    out = {}
+    for m, value in rows.items():
+        try:
+            json.dumps(value, allow_nan=False)
+            out[m] = value
+        except (TypeError, ValueError):
+            out[m] = None
+    return out
+
+
+def typical_rows(typical, now):
+    """{model: the typical Mac's range} from `typical`, or {}: none, a failure, or a value JSON
+    cannot carry (the rows then keep their own ranges)."""
+    if not callable(typical):
+        return {}
+    try:
+        value = typical(now)
+        json.dumps(value, allow_nan=False)
+    except Exception:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def report(store, account, device, models, zone, now, deadline=None, network=None, typical=None):
+    """network: a callable giving (Darkbloom's /v1/pricing, network_view's view) for the
+    expected pay rows (expected_pay); without it they stand on this Mac's own pay alone. typical:
+    a callable giving typical_mac.typical_band for this Mac's class at `now` (display only: each
+    row's `typical`, which Pays now draws where this Mac has too few hours of its own)."""
     if not finite(now) or not 0 <= now <= 4102416000:
         raise ValueError('Choose a valid analysis time.')
     start = max(0, now - LOOKBACK)
     settled = max(0, now - 120)
     parts = segments(now, now + HORIZON, zone)
-    evidence, credits, loads, network = {}, {}, {}, {}
+    evidence, credits, loads, networks, expected = {}, {}, {}, {}, {}
     scope_ok = bool(account and device)
+    inputs = (None, None)
+    if scope_ok and network:
+        try:
+            inputs = network()
+        except Exception:
+            pass
     if scope_ok:
         with read_view(store) as view:
             if deadline is not None:
                 view.h.db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
             try:
-                evidence = warm_evidence(view, account, device, models, start, now, now, deadline)
+                # One pass over the settled credits feeds both the paid minutes and the
+                # request counts (warm_evidence settles at now - 120 too).
+                groups = credit_minutes(view, account, device, models, start, settled)
+                evidence = warm_evidence(
+                    view,
+                    account,
+                    device,
+                    models,
+                    start,
+                    now,
+                    now,
+                    deadline,
+                    credits=groups if settled == now - 120 else None,
+                )
                 check_time(deadline)
                 credits = credit_rows(
-                    view, account, device, models, start, settled, evidence, deadline
+                    view, account, device, models, start, settled, evidence, deadline, groups
                 )
-                loads = calendar_load(view, models, start, now, zone, deadline)
-                network = network_minutes(
-                    view, [m for m in models if evidence.get(m)], start, settled
+                # Only the next eight hours' clock hours are ever compared (demand_part).
+                loads = calendar_load(
+                    view, models, start, now, zone, deadline, {p['hour'] for p in parts}
                 )
+                # Network readings are only joined to this Mac's own evidence minutes.
+                earning = [m for m in models if evidence.get(m)]
+                networks = network_minutes(
+                    view,
+                    earning,
+                    start,
+                    settled,
+                    {m: [x['at'] for x in evidence[m]['minutes']] for m in earning},
+                )
+                check_time(deadline)
+                expected = expected_rows(
+                    view.h.db, account, device, models, evidence, settled, inputs
+                )
+                # expected_pay reads past a missing table, so it would also swallow the interrupt.
+                check_time(deadline)
             finally:
                 if deadline is not None:
                     view.h.db.set_progress_handler(None, 0)
@@ -504,9 +730,9 @@ def report(store, account, device, models, zone, now, deadline=None):
         model_row(
             m,
             evidence,
-            credits.get(m, []),
+            credits.get(m),
             loads.get(m, []),
-            network.get(m, {}),
+            networks.get(m, {}),
             parts,
             now,
             zone,
@@ -515,6 +741,13 @@ def report(store, account, device, models, zone, now, deadline=None):
         )
         for m in models
     ]
+    for row in rows:
+        # The one expected pay per hour (expected_pay): the chooser and the Manager read it.
+        row['expected'] = expected.get(row['id'])
+    bands = typical_rows(typical, now)
+    for row in rows:
+        # Display only: the Manager never reads it.
+        row['typical'] = bands.get(row['id'])
     value = {
         'schemaVersion': 1,
         'at': now,
@@ -532,8 +765,10 @@ def report(store, account, device, models, zone, now, deadline=None):
 class ModelInsights:
     """Small scope-bound cache; concurrent duplicate work fails independently."""
 
-    def __init__(self, store, identity, timeout=5):
+    def __init__(self, store, identity, timeout=5, network=None, typical=None):
         self.store, self.identity, self.timeout = store, identity, timeout
+        self.network = network
+        self.typical = typical
         self.lock = threading.Lock()
         self.cache = OrderedDict()
         self.inflight = set()
@@ -565,7 +800,14 @@ class ModelInsights:
         if value is None:
             try:
                 value = report(
-                    self.store, *scope, models, zone, now, time.monotonic() + self.timeout
+                    self.store,
+                    *scope,
+                    models,
+                    zone,
+                    now,
+                    time.monotonic() + self.timeout,
+                    self.network,
+                    self.typical,
                 )
                 if tuple(self.identity()) != scope:
                     raise InsightsUnavailable(

@@ -89,43 +89,17 @@ class SwitchAlertTests(unittest.TestCase):
         self.alerts.send_pending('owner', 'mac', push, 200)
         self.assertEqual(self.rows()[0]['queued'], 1)
 
-    def test_justifications_do_not_promote_trials_to_proven_upgrades(self):
-        for trigger, expected in [
-            ('earnings_target', 'paid_trial'),
-            ('idle', 'idle_trial'),
-            ('demand_spike', 'spike_trial'),
-            ('failed_trial', 'failed_trial'),
-            ('spike_return', 'trial_return'),
-        ]:
-            self.assertEqual(
-                switch_reason(
-                    'demand', decision={'kind': 'explore', 'explorationTrigger': trigger}
-                ),
-                expected,
-            )
+    def test_manager_moves_name_their_reason(self):
+        self.assertEqual(switch_reason('demand', decision={'kind': 'home'}), 'home_return')
+        self.assertEqual(switch_reason('demand', decision={'kind': 'excursion'}), 'excursion')
+        # Demand following's kinds are gone (beta 58); anything else is plainly automatic.
         self.assertEqual(
-            switch_reason(
-                'demand', decision={'kind': 'earnings', 'explorationTrigger': 'earnings_target'}
-            ),
-            'paid_upgrade',
-        )
-        self.assertEqual(
-            switch_reason(
-                'demand',
-                decision={'kind': 'explore', 'preferredReturn': {'selection': 'preferred_return'}},
-            ),
-            'preferred_return',
-        )
-        self.assertEqual(
-            switch_reason(
-                'demand', decision={'kind': 'explore', 'fallback': {'selection': 'fallback'}}
-            ),
-            'fallback',
+            switch_reason('demand', decision={'kind': 'explore', 'explorationTrigger': 'idle'}),
+            'automatic',
         )
         self.assertEqual(switch_reason('manual'), 'manual')
         self.assertEqual(switch_reason('manual-recovery'), 'recovery')
-        for mode in ('week', 'combo'):
-            self.assertEqual(switch_reason('automatic', mode), 'scheduled')
+        self.assertEqual(switch_reason('restore'), 'recovery')
 
 
 class ControllerNotificationTests(unittest.TestCase):
@@ -138,7 +112,7 @@ class ControllerNotificationTests(unittest.TestCase):
         self.o.state['pending'] = {'model': 'b', 'kind': 'demand'}
         self.o.command = Mock()
 
-        def verified(*args):
+        def verified(*args, **kwargs):
             self.assertEqual(
                 self.h.db.execute('SELECT COUNT(*) FROM model_switch_alerts').fetchone()[0], 0
             )

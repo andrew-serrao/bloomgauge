@@ -1,11 +1,24 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
+import { InfoTip } from './info-tip';
 import type { CacheAuthorization } from '@/lib/manual-control';
 import {
+  cachePermissionOpenKey,
   cachePermissionResult,
   cachePermissionMessage,
 } from '@/lib/cache-permission';
+
+/** Tells the menu bar panel (it shares this page's storage) that the macOS dialog is open, so
+ * its Stop waits as this window's does (lib/cache-permission.ts). Optional storage. */
+function markOpen(open: boolean) {
+  try {
+    if (open) localStorage.setItem(cachePermissionOpenKey, String(Date.now()));
+    else localStorage.removeItem(cachePermissionOpenKey);
+  } catch {
+    /* Optional storage. */
+  }
+}
 
 export function CacheRecoveryPermission({
   authorization,
@@ -48,20 +61,23 @@ export function CacheRecoveryPermission({
       pending.current = '';
       setBusy(false);
       notify.current(false);
+      markOpen(false);
       setMessage(cachePermissionMessage(result.status));
       refresh.current();
     }
     window.addEventListener('bloom-cache-permission-result', receive);
-    return () =>
+    return () => {
       window.removeEventListener('bloom-cache-permission-result', receive);
+      if (pending.current) markOpen(false);
+    };
   }, []);
   useEffect(() => {
     if (message.startsWith('Setup finished.') && authorization) {
       setMessage(
         authorization.status === 'ready'
-          ? 'Password-free cleanup is verified. Start your selected model when you’re ready.'
+          ? 'Cache cleanup is on.'
           : authorization.status === 'required'
-            ? 'BloomGauge’s permission is not enabled. Model controls are unchanged.'
+            ? 'Not enabled. Nothing else changed.'
             : authorization.detail,
       );
     }
@@ -83,24 +99,22 @@ export function CacheRecoveryPermission({
       }
     ).webkit?.messageHandlers?.bloomAccount;
     if (!bridge) {
-      setMessage(
-        'Open the installed BloomGauge app on your Mac to change cache cleanup permission.',
-      );
+      setMessage('Open BloomGauge on your Mac to change this.');
       return;
     }
     const requestId = crypto.randomUUID();
     pending.current = requestId;
     setBusy(true);
     notify.current(true);
-    setMessage(
-      'Finish or cancel the macOS permission dialog. This does not start a model.',
-    );
+    markOpen(true);
+    setMessage('Finish or cancel the macOS dialog. No model starts.');
     try {
       bridge.postMessage({ action, requestId });
     } catch {
       pending.current = '';
       setBusy(false);
       notify.current(false);
+      markOpen(false);
       setMessage(
         'Could not open the permission dialog. Reopen BloomGauge and try again.',
       );
@@ -110,24 +124,21 @@ export function CacheRecoveryPermission({
   return (
     <details className="cache-recovery-permission" open={!ready}>
       <summary>
-        Optional cache cleanup ·{' '}
+        Cache cleanup ·{' '}
         {!fresh
           ? 'Checking'
           : ready
-            ? 'Enabled'
+            ? 'On'
             : authorization?.status === 'required'
-              ? 'Not enabled'
-              : 'Status unavailable'}
+              ? 'Off'
+              : 'Unknown'}
       </summary>
-      <p>
-        {authorization?.detail ||
-          'Refresh status to check cache cleanup permission on this Mac.'}
-      </p>
-      <p className="footnote">
-        One-time administrator approval allows the cache cleanup command to run
-        without another password prompt. Cleanup is used only when eligible;
-        BloomGauge rechecks available memory before loading.
-      </p>
+      {/* The Mac's own reading only when it isn't a plain On or Off (it says what to do). */}
+      {fresh &&
+        authorization?.detail &&
+        !['ready', 'required'].includes(authorization.status) && (
+          <p>{authorization.detail}</p>
+        )}
       <div className="provider-actions">
         {!remote && native && (
           <Button
@@ -142,15 +153,19 @@ export function CacheRecoveryPermission({
                 : 'Enable cache cleanup'}
           </Button>
         )}
-        <Button variant="ghost" disabled={locked || busy} onClick={onRefresh}>
-          Check permission
-        </Button>
+        {/* No Check permission: the answer from the macOS dialog is read right away (receive) and
+            the status is read again every 2 s, so Refresh status below says the same (Oct 24). */}
+        {/* The how and why, one tap away (Andrew, Oct 8: fewer words). Not in <summary>: a
+            tap on the open text would fold the section. */}
+        <InfoTip label="About cache cleanup">
+          Optional. One administrator approval lets BloomGauge clear macOS’s
+          file cache (purge, no arguments) without a password when a model
+          needs more memory to load. It’s used only when eligible, and memory is
+          checked again before loading.
+        </InfoTip>
       </div>
       {(remote || !native) && (
-        <p className="footnote">
-          Open the installed BloomGauge app on your Mac to enable or remove this
-          permission.
-        </p>
+        <p className="footnote">Change this in BloomGauge on your Mac.</p>
       )}
       {message && <p role="status">{message}</p>}
     </details>

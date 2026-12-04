@@ -221,3 +221,38 @@ test('verified quiet zero remains an estimate of zero, not missing data', () => 
   assert.equal(out.status, 'ready');
   assert.equal(out.total, 0);
 });
+
+test('macOS 27 (lib/macos27): with no base reward ahead, the estimate adds none', () => {
+  const { history, projection } = fixture();
+  const out = dayOutlook(history, projection, now, true, false, true);
+  assert.equal(out.status, 'ready');
+  near(out.additionalBase, 0);
+  near(out.total, 3.05 + 0.9); // confirmed (base already credited stays) + inference only
+  assert.equal(out.baseStopped, true);
+  assert.equal(out.baseDays, 0);
+  // Off (the default): as before.
+  const before = dayOutlook(history, projection, now);
+  assert.equal(before.baseStopped, false);
+  near(before.additionalBase, 0.0825);
+  // A filter without base rewards says that, not macOS.
+  const filtered = dayOutlook({ ...history, includesBase: false }, projection, now, true, false, true);
+  assert.equal(filtered.baseStopped, false);
+});
+
+test('EOD from Macs like yours: one model with no own hours yet, labeled as the group', () => {
+  const { history, projection } = fixture();
+  const group = { ...projection, source: 'group', hours: 0.1, days: 1 };
+  const out = dayOutlook(history, group, now);
+  assert.equal(out.status, 'ready');
+  assert.equal(out.group, true);
+  assert.match(out.detail, /Macs like yours.*15¢\/h/);
+  assert.equal(dayOutlook(history, { ...group, hours: 0, days: 0 }, now).status, 'ready');
+  assert.equal(
+    dayOutlook(history, { ...group, models: ['gemma', 'qwen'] }, now).status,
+    'learning',
+  );
+  // An own projection still needs half an hour and a day of history.
+  const own = dayOutlook(history, { ...projection, hours: 0.1 }, now);
+  assert.equal(own.status, 'learning');
+  assert.equal(dayOutlook(history, projection, now).group, false);
+});

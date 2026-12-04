@@ -1,0 +1,918 @@
+{
+  "note": "browser_view.py mirrors of lib/my-macs.ts macState and lib/pulse-ruler.ts pulseZone(pulseRuler): test_browser_view.py and lib/browser-view.test.mjs run both copies on these cases. Expected values come from the TypeScript originals.",
+  "states": [
+    {
+      "status": "stale",
+      "report": {
+        "ready": true,
+        "switching": false,
+        "ratePerHour": null,
+        "models": ["gemma"],
+        "recentPaidJobs": null,
+        "reason": null
+      },
+      "state": "Offline",
+      "site": "Offline"
+    },
+    {
+      "status": "unreachable",
+      "report": {
+        "ready": true,
+        "switching": false,
+        "ratePerHour": null,
+        "models": [],
+        "recentPaidJobs": null,
+        "reason": null
+      },
+      "state": "Can't reach",
+      "site": "Offline"
+    },
+    {
+      "status": "connecting",
+      "report": null,
+      "state": null,
+      "site": null
+    },
+    {
+      "status": "identity-changed",
+      "report": {
+        "ready": true,
+        "switching": false,
+        "ratePerHour": null,
+        "models": [],
+        "recentPaidJobs": null,
+        "reason": null
+      },
+      "state": null,
+      "site": null
+    },
+    {
+      "status": "connected",
+      "report": null,
+      "state": null,
+      "site": null
+    },
+    {
+      "status": "connected",
+      "report": {
+        "ready": true,
+        "switching": true,
+        "ratePerHour": null,
+        "models": ["a"],
+        "recentPaidJobs": null,
+        "reason": null
+      },
+      "state": "Switching",
+      "site": "Starting"
+    },
+    {
+      "status": "connected",
+      "report": {
+        "ready": true,
+        "switching": false,
+        "ratePerHour": null,
+        "models": [],
+        "recentPaidJobs": 2,
+        "reason": "by-you"
+      },
+      "state": "Stopped",
+      "site": "Offline"
+    },
+    {
+      "status": "connected",
+      "report": {
+        "ready": false,
+        "switching": false,
+        "ratePerHour": null,
+        "models": ["a"],
+        "recentPaidJobs": null,
+        "reason": "by-bloomgauge"
+      },
+      "state": "Stopped",
+      "site": "Starting"
+    },
+    {
+      "status": "connected",
+      "report": {
+        "ready": false,
+        "switching": false,
+        "ratePerHour": null,
+        "models": [],
+        "recentPaidJobs": null,
+        "reason": "update"
+      },
+      "state": "Stopped",
+      "site": "Starting"
+    },
+    {
+      "status": "connected",
+      "report": {
+        "ready": false,
+        "switching": false,
+        "ratePerHour": null,
+        "models": [],
+        "recentPaidJobs": null,
+        "reason": "not-running"
+      },
+      "state": "Not earning",
+      "site": "Offline"
+    },
+    {
+      "status": "connected",
+      "report": {
+        "ready": true,
+        "switching": false,
+        "ratePerHour": 0,
+        "models": [],
+        "recentPaidJobs": 3,
+        "reason": null
+      },
+      "state": "Serving",
+      "site": "Serving"
+    },
+    {
+      "status": "connected",
+      "report": {
+        "ready": true,
+        "switching": false,
+        "ratePerHour": 0.2,
+        "models": [],
+        "recentPaidJobs": 0,
+        "reason": null
+      },
+      "state": "Idle",
+      "site": "Idle"
+    },
+    {
+      "status": "connected",
+      "report": {
+        "ready": true,
+        "switching": false,
+        "ratePerHour": 0,
+        "models": [],
+        "recentPaidJobs": null,
+        "reason": null
+      },
+      "state": "Idle",
+      "site": "Idle"
+    },
+    {
+      "status": "connected",
+      "report": {
+        "ready": true,
+        "switching": false,
+        "ratePerHour": 0.12,
+        "models": [],
+        "recentPaidJobs": null,
+        "reason": null
+      },
+      "state": "Serving",
+      "site": "Serving"
+    },
+    {
+      "status": "connected",
+      "report": {
+        "ready": true,
+        "switching": false,
+        "ratePerHour": null,
+        "models": [],
+        "recentPaidJobs": null,
+        "reason": null
+      },
+      "state": "Serving",
+      "site": "Serving"
+    },
+    {
+      "status": "connected",
+      "report": {
+        "ready": true,
+        "switching": false,
+        "ratePerHour": null,
+        "models": [],
+        "recentPaidJobs": 0,
+        "reason": "not-routed"
+      },
+      "state": "Idle",
+      "site": "Idle"
+    },
+    {
+      "status": "connected",
+      "report": {
+        "ready": false,
+        "switching": false,
+        "ratePerHour": null,
+        "models": ["a"],
+        "recentPaidJobs": null,
+        "reason": "load-failed"
+      },
+      "state": "Loading",
+      "site": "Starting"
+    },
+    {
+      "status": "connected",
+      "report": {
+        "ready": false,
+        "switching": false,
+        "ratePerHour": null,
+        "models": ["a"],
+        "recentPaidJobs": null,
+        "reason": null
+      },
+      "state": "Loading",
+      "site": "Starting"
+    },
+    {
+      "status": "connected",
+      "report": {
+        "ready": false,
+        "switching": false,
+        "ratePerHour": null,
+        "models": [],
+        "recentPaidJobs": null,
+        "reason": null
+      },
+      "state": "Stopped",
+      "site": "Offline"
+    }
+  ],
+  "zones": [
+    {
+      "ruler": {
+        "hours": 30,
+        "models": 2,
+        "p50": 0.05,
+        "p75": 0.1,
+        "p90": 0.2,
+        "p99Hour": 0.3,
+        "avg": 0.07,
+        "p99Minute": 0.4,
+        "normal": null,
+        "gemma": {
+          "hours": 72,
+          "usdPerHour": 0.08,
+          "p25": 0.04,
+          "p75": 0.12
+        },
+        "cell": "M5 Pro|48"
+      },
+      "rate": 0.04,
+      "zone": "Quiet"
+    },
+    {
+      "ruler": {
+        "hours": 30,
+        "models": 2,
+        "p50": 0.05,
+        "p75": 0.1,
+        "p90": 0.2,
+        "p99Hour": 0.3,
+        "avg": 0.07,
+        "p99Minute": 0.4,
+        "normal": null,
+        "gemma": {
+          "hours": 72,
+          "usdPerHour": 0.08,
+          "p25": 0.04,
+          "p75": 0.12
+        },
+        "cell": "M5 Pro|48"
+      },
+      "rate": 0.05,
+      "zone": "Fair"
+    },
+    {
+      "ruler": {
+        "hours": 30,
+        "models": 2,
+        "p50": 0.05,
+        "p75": 0.1,
+        "p90": 0.2,
+        "p99Hour": 0.3,
+        "avg": 0.07,
+        "p99Minute": 0.4,
+        "normal": null,
+        "gemma": {
+          "hours": 72,
+          "usdPerHour": 0.08,
+          "p25": 0.04,
+          "p75": 0.12
+        },
+        "cell": "M5 Pro|48"
+      },
+      "rate": 0.1,
+      "zone": "Good"
+    },
+    {
+      "ruler": {
+        "hours": 30,
+        "models": 2,
+        "p50": 0.05,
+        "p75": 0.1,
+        "p90": 0.2,
+        "p99Hour": 0.3,
+        "avg": 0.07,
+        "p99Minute": 0.4,
+        "normal": null,
+        "gemma": {
+          "hours": 72,
+          "usdPerHour": 0.08,
+          "p25": 0.04,
+          "p75": 0.12
+        },
+        "cell": "M5 Pro|48"
+      },
+      "rate": 0.2,
+      "zone": "Great"
+    },
+    {
+      "ruler": {
+        "hours": 30,
+        "models": 2,
+        "p50": 0.05,
+        "p75": 0.1,
+        "p90": 0.2,
+        "p99Hour": 0.3,
+        "avg": 0.07,
+        "p99Minute": 0.4,
+        "normal": null,
+        "gemma": {
+          "hours": 72,
+          "usdPerHour": 0.08,
+          "p25": 0.04,
+          "p75": 0.12
+        },
+        "cell": "M5 Pro|48"
+      },
+      "rate": 0.25,
+      "zone": "Great"
+    },
+    {
+      "ruler": {
+        "hours": 30,
+        "models": 2,
+        "p50": 0.05,
+        "p75": 0.1,
+        "p90": 0.2,
+        "p99Hour": 0.3,
+        "avg": 0.07,
+        "p99Minute": 0.4,
+        "normal": null,
+        "gemma": {
+          "hours": 72,
+          "usdPerHour": 0.08,
+          "p25": 0.04,
+          "p75": 0.12
+        },
+        "cell": "M5 Pro|48"
+      },
+      "rate": 0.3,
+      "zone": "On fire"
+    },
+    {
+      "ruler": {
+        "hours": 30,
+        "models": 2,
+        "p50": 0.05,
+        "p75": 0.1,
+        "p90": 0.2,
+        "p99Hour": 0.3,
+        "avg": 0.07,
+        "p99Minute": 0.4,
+        "normal": null,
+        "gemma": {
+          "hours": 72,
+          "usdPerHour": 0.08,
+          "p25": 0.04,
+          "p75": 0.12
+        },
+        "cell": "M5 Pro|48"
+      },
+      "rate": -0.01,
+      "zone": "Quiet"
+    },
+    {
+      "ruler": {
+        "hours": 30,
+        "models": 2,
+        "p50": 0.05,
+        "p75": 0.1,
+        "p90": 0.2,
+        "p99Hour": 0.3,
+        "avg": 0.07,
+        "p99Minute": 0.4,
+        "normal": null,
+        "gemma": {
+          "hours": 72,
+          "usdPerHour": 0.08,
+          "p25": 0.04,
+          "p75": 0.12
+        },
+        "cell": "M5 Pro|48"
+      },
+      "rate": null,
+      "zone": null
+    },
+    {
+      "ruler": {
+        "hours": 30,
+        "models": 2,
+        "p50": 0.05,
+        "p75": 0.1,
+        "p90": 0.2,
+        "p99Hour": 0.2,
+        "avg": 0.07,
+        "p99Minute": 0.4,
+        "normal": null,
+        "gemma": {
+          "hours": 72,
+          "usdPerHour": 0.08,
+          "p25": 0.04,
+          "p75": 0.12
+        },
+        "cell": "M5 Pro|48"
+      },
+      "rate": 1.0,
+      "zone": "Great"
+    },
+    {
+      "ruler": {
+        "hours": 30,
+        "models": 2,
+        "p50": 0,
+        "p75": 0.1,
+        "p90": 0.2,
+        "p99Hour": 0.3,
+        "avg": 0.07,
+        "p99Minute": 0.4,
+        "normal": null,
+        "gemma": {
+          "hours": 72,
+          "usdPerHour": 0.08,
+          "p25": 0.04,
+          "p75": 0.12
+        },
+        "cell": "M5 Pro|48"
+      },
+      "rate": 0.1,
+      "zone": "Good"
+    },
+    {
+      "ruler": {
+        "hours": 10,
+        "models": 2,
+        "p50": 0.05,
+        "p75": 0.1,
+        "p90": 0.2,
+        "p99Hour": 0.3,
+        "avg": 0.07,
+        "p99Minute": 0.4,
+        "normal": null,
+        "gemma": {
+          "hours": 72,
+          "usdPerHour": 0.08,
+          "p25": 0.04,
+          "p75": 0.12
+        },
+        "cell": "M5 Pro|48"
+      },
+      "rate": 0.1,
+      "zone": "Good"
+    },
+    {
+      "ruler": {
+        "hours": 10,
+        "models": 2,
+        "p50": 0.05,
+        "p75": 0.1,
+        "p90": 0.2,
+        "p99Hour": 0.3,
+        "avg": 0.07,
+        "p99Minute": 0.4,
+        "normal": null,
+        "gemma": {
+          "hours": 72,
+          "usdPerHour": 0.08,
+          "p25": 0.04,
+          "p75": 0.12
+        },
+        "cell": "M5 Pro|48"
+      },
+      "rate": 0.02,
+      "zone": "Quiet"
+    },
+    {
+      "ruler": {
+        "hours": 10,
+        "models": 2,
+        "p50": 0.05,
+        "p75": 0.1,
+        "p90": 0.2,
+        "p99Hour": 0.3,
+        "avg": 0.07,
+        "p99Minute": 0.4,
+        "normal": null,
+        "gemma": {
+          "hours": 72,
+          "usdPerHour": 0.08,
+          "p25": 0.04,
+          "p75": 0.12
+        },
+        "cell": "M5 Pro|48"
+      },
+      "rate": 0.2,
+      "zone": "Great"
+    },
+    {
+      "ruler": {
+        "hours": 10,
+        "models": 2,
+        "p50": 0.05,
+        "p75": 0.1,
+        "p90": 0.2,
+        "p99Hour": 0.3,
+        "avg": 0.07,
+        "p99Minute": 0.4,
+        "normal": null,
+        "gemma": null,
+        "cell": "M5 Pro|48"
+      },
+      "rate": 0.008,
+      "zone": "Good"
+    },
+    {
+      "ruler": {
+        "hours": 10,
+        "models": 2,
+        "p50": 0.05,
+        "p75": 0.1,
+        "p90": 0.2,
+        "p99Hour": 0.3,
+        "avg": 0.07,
+        "p99Minute": 0.4,
+        "normal": null,
+        "gemma": null,
+        "cell": "M5 Pro|48"
+      },
+      "rate": 0.002,
+      "zone": "Quiet"
+    },
+    {
+      "ruler": {
+        "hours": 10,
+        "models": 2,
+        "p50": 0.05,
+        "p75": 0.1,
+        "p90": 0.2,
+        "p99Hour": 0.3,
+        "avg": 0.07,
+        "p99Minute": 0.4,
+        "normal": null,
+        "gemma": null,
+        "cell": "M3 Max|48"
+      },
+      "rate": 0.07,
+      "zone": "Good"
+    },
+    {
+      "ruler": {
+        "hours": 10,
+        "models": 2,
+        "p50": 0.05,
+        "p75": 0.1,
+        "p90": 0.2,
+        "p99Hour": 0.3,
+        "avg": 0.07,
+        "p99Minute": 0.4,
+        "normal": null,
+        "gemma": null,
+        "cell": "M5 Max|36"
+      },
+      "rate": 0.2,
+      "zone": null
+    },
+    {
+      "ruler": {
+        "hours": 10,
+        "models": 2,
+        "p50": 0.05,
+        "p75": 0.1,
+        "p90": 0.2,
+        "p99Hour": 0.3,
+        "avg": 0.07,
+        "p99Minute": 0.4,
+        "normal": null,
+        "gemma": null,
+        "cell": null
+      },
+      "rate": 0.2,
+      "zone": null
+    },
+    {
+      "ruler": {
+        "hours": 10,
+        "models": 2,
+        "p50": 0.05,
+        "p75": 0.1,
+        "p90": 0.2,
+        "p99Hour": 0.3,
+        "avg": 0.07,
+        "p99Minute": 0.4,
+        "normal": null,
+        "gemma": null,
+        "cell": "M5 Pro|48",
+        "classTypicals": {
+          "M5 Pro|48": {
+            "typical": 0.0947466,
+            "typicalWindows": 400
+          }
+        }
+      },
+      "rate": 0.08,
+      "zone": "Fair"
+    },
+    {
+      "ruler": {
+        "hours": 10,
+        "models": 2,
+        "p50": 0.05,
+        "p75": 0.1,
+        "p90": 0.2,
+        "p99Hour": 0.3,
+        "avg": 0.07,
+        "p99Minute": 0.4,
+        "normal": null,
+        "gemma": null,
+        "cell": "M5 Pro|48",
+        "classTypicals": {
+          "M5 Pro|48": {
+            "typical": 0.0947466,
+            "typicalWindows": 100
+          }
+        }
+      },
+      "rate": 0.008,
+      "zone": "Good"
+    },
+    {
+      "ruler": {
+        "hours": 10,
+        "models": 2,
+        "p50": 0.05,
+        "p75": 0.1,
+        "p90": 0.2,
+        "p99Hour": 0.3,
+        "avg": 0.07,
+        "p99Minute": 0.4,
+        "normal": null,
+        "gemma": null,
+        "cell": "M3 Max|48",
+        "classTypicals": {
+          "M3 Max|48": {
+            "typical": 0.25,
+            "typicalWindows": 288
+          }
+        }
+      },
+      "rate": 0.2,
+      "zone": "Fair"
+    },
+    {
+      "ruler": {
+        "hours": 10,
+        "models": 2,
+        "p50": 0.05,
+        "p75": 0.1,
+        "p90": 0.2,
+        "p99Hour": 0.3,
+        "avg": 0.07,
+        "p99Minute": 0.4,
+        "normal": null,
+        "gemma": null,
+        "cell": "M5 Pro|48",
+        "classTypicals": {
+          "M5 Pro|64": {
+            "typical": 0.5,
+            "typicalWindows": 400
+          }
+        }
+      },
+      "rate": 0.008,
+      "zone": "Good"
+    },
+    {
+      "ruler": null,
+      "rate": 0.2,
+      "zone": null
+    },
+    {
+      "ruler": {
+        "hours": "x"
+      },
+      "rate": 0.2,
+      "zone": null
+    }
+  ],
+  "models": [
+    {
+      "models": ["gemma-4-26b-qat-4bit"],
+      "count": 1,
+      "text": "Gemma 4 26B"
+    },
+    {
+      "models": ["gemma-4-26b-qat-4bit", "qwen3.5-9b"],
+      "count": 5,
+      "text": "Gemma 4 26B + Qwen 3.5 9B and 3 more"
+    },
+    {
+      "models": ["odd-1b"],
+      "count": 1,
+      "text": "Odd 1B"
+    },
+    {
+      "models": ["mail-2b", "gemma-4-26b-qat-4bit"],
+      "count": 2,
+      "text": "Mail 2B + Gemma 4 26B"
+    },
+    {
+      "models": ["quote-3b"],
+      "count": 1,
+      "text": "Quote 3B"
+    },
+    {
+      "models": ["host-4b"],
+      "count": 1,
+      "text": "Host 4B"
+    },
+    {
+      "models": ["mix-5b"],
+      "count": 1,
+      "text": "Qwen 3.5 35B A3B (MoE) × 2"
+    },
+    {
+      "models": [
+        "qwen3.5-35b-a3b-instruct-extended-context-preview",
+        "gemma-4-26b-it-long-context-research-preview-build",
+        "gpt-oss-20b"
+      ],
+      "count": 3,
+      "text": "Qwen 3.5 35B A3B Instruct Extended Context Preview and 2 more"
+    },
+    {
+      "models": [
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx-1b"
+      ],
+      "count": 1,
+      "text": null
+    },
+    {
+      "models": [],
+      "count": 0,
+      "text": null
+    },
+    {
+      "models": ["Ünïcödé-7b"],
+      "count": 1,
+      "text": "Ünïcödé 7B"
+    }
+  ],
+  "catalog": [
+    {
+      "id": "gemma-4-26b-qat-4bit",
+      "display_name": "Gemma 4 26B"
+    },
+    {
+      "id": "odd-1b",
+      "display_name": "See https://spam.example"
+    },
+    {
+      "id": "mail-2b",
+      "display_name": "me@host"
+    },
+    {
+      "id": "quote-3b",
+      "display_name": "Andrew’s model"
+    },
+    {
+      "id": "host-4b",
+      "display_name": "studio.local"
+    },
+    {
+      "id": "mix-5b",
+      "display_name": "Qwen 3.5 35B A3B (MoE) × 2"
+    }
+  ],
+  "chars": [
+    {
+      "char": "A",
+      "ok": true
+    },
+    {
+      "char": "é",
+      "ok": true
+    },
+    {
+      "char": "9",
+      "ok": true
+    },
+    {
+      "char": "٣",
+      "ok": true
+    },
+    {
+      "char": "²",
+      "ok": true
+    },
+    {
+      "char": " ",
+      "ok": true
+    },
+    {
+      "char": "·",
+      "ok": true
+    },
+    {
+      "char": ".",
+      "ok": true
+    },
+    {
+      "char": ",",
+      "ok": true
+    },
+    {
+      "char": ":",
+      "ok": true
+    },
+    {
+      "char": "(",
+      "ok": true
+    },
+    {
+      "char": ")",
+      "ok": true
+    },
+    {
+      "char": "+",
+      "ok": true
+    },
+    {
+      "char": "-",
+      "ok": true
+    },
+    {
+      "char": "/",
+      "ok": true
+    },
+    {
+      "char": "×",
+      "ok": true
+    },
+    {
+      "char": "_",
+      "ok": true
+    },
+    {
+      "char": "’",
+      "ok": false
+    },
+    {
+      "char": "@",
+      "ok": false
+    },
+    {
+      "char": "&",
+      "ok": false
+    },
+    {
+      "char": "…",
+      "ok": false
+    },
+    {
+      "char": "\t",
+      "ok": false
+    },
+    {
+      "char": "#",
+      "ok": false
+    },
+    {
+      "char": "!",
+      "ok": false
+    },
+    {
+      "char": "|",
+      "ok": false
+    },
+    {
+      "char": "•",
+      "ok": false
+    },
+    {
+      "char": "—",
+      "ok": false
+    },
+    {
+      "char": "·",
+      "ok": true
+    }
+  ]
+}

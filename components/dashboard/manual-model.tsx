@@ -1,78 +1,123 @@
 'use client';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  ArrowRightLeft,
+  CircleAlert,
+  CircleCheck,
   LoaderCircle,
   RefreshCw,
-  Play,
-  Square,
   X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { recordSupportIssue } from '@/lib/support-issues';
+import {
+  actionFailure,
+  recordActionFailure,
+  type ActionReply,
+} from '@/lib/support-issues';
 import {
   ResponseValidationError,
   startChartPolling,
 } from '@/lib/chart-polling';
 import { usePageVisible } from '@/lib/use-page-visibility';
+import { liveStatus } from '@/lib/live-status';
+import { StatusLight } from './status-light';
 import { readStatusJSON } from '@/lib/connection-status';
 import {
   validManualControl,
   manualControlFresh,
   currentManualWarmup,
   manualBlocker,
-  manualRequest,
   manualRequestObserved,
   manualRequestKey,
   readManualRequest,
+  readRefusal,
+  serviceNotes,
   type ManualControl,
   type ManualRequest,
+  pickResultStillTrue,
 } from '@/lib/manual-control';
+import { modelActivity } from '@/lib/model-activity';
 import { useScreenActive, useAppNavigation } from './app-navigation';
 import { shortModel, num } from './shared';
+import { labelIds, rememberModelNames } from '@/lib/model-label';
+import { macStateFromPace } from '@/lib/glossary';
 import { ModelWarmup } from './model-warmup';
+import { useSwitchReadout } from '@/lib/switch-readout-store';
+import { pillView } from '@/lib/switch-readout-view';
+import './switch-readout.css';
+import { ModelLines } from './model-lines';
 import { CacheRecoveryPermission } from './cache-recovery-permission';
-import { ManualModelPicker, memoryFit } from './manual-model-picker';
-import { withoutCircularHint } from '@/lib/optimizer-manager';
+import { withoutCircularHint, type ManagerView } from '@/lib/optimizer-manager';
+import { SetupStepsLink } from './darkbloom-setup';
+import { servingSet } from './manual-models-menu';
+import { ActionRow, FoldRow } from './std-rows';
+import { AutopilotRefusalNotice } from './autopilot-card';
+import {
+  autopilotRefusal,
+  keepRefusal,
+  modelControlsRefusal,
+  refusalKept,
+  type AutopilotRefusal,
+} from '@/lib/autopilot';
 
 export function ManualModelControl({
-  paused = false,
-  embedded = false,
   connectionError = '',
-  pickerRequest = 0,
-  managed = false,
-  homeModel,
-  pinned = false,
-  holdReason = '',
+  managed: managedProp = false,
+  nowRate = null,
+  recentPaidJobs = null,
+  serving = null,
+  at,
+  manager = null,
+  activity: activityShown = 'always',
+  onRefresh,
+  refreshBusy = false,
+  children = null,
 }: {
-  paused?: boolean;
-  embedded?: boolean;
   connectionError?: string;
-  pickerRequest?: number;
   /** The manager is on: a pick becomes the pinned model and automatic control continues. */
   managed?: boolean;
-  homeModel?: string | null;
-  pinned?: boolean;
+  /** This Mac's Now ¢/h (30 min; null: no live reading), for Serving vs Idle. */
+  nowRate?: number | null;
+  /** This Mac's paid jobs in the last 10 min (null: unknown): decides Serving vs Idle when
+   * known (lib/glossary macStateFromPace). */
+  recentPaidJobs?: number | null;
+  /** The snapshot's provider.servingNow (a request in flight) and its clock: an Idle Mac that
+   * works on a request says so instead of "Waiting for paid jobs" (lib/working-line). */
+  serving?: unknown;
+  at?: number;
   /** Why a pick must wait (e.g. the manager is still turning on). */
-  holdReason?: string;
+  /** The Manager's view, for the line at the top saying what it is doing (null: none). */
+  manager?: ManagerView | null;
+  /**
+   * The line at the top: 'always', or only while a change is running ('busy': the Manager's
+   * own card above already says what it is doing).
+   */
+  activity?: 'always' | 'busy' | 'none';
+  /** Refresh status also asks this (the mode card's own refresh, OptimizerControl): one
+   * button for the card, the same two requests as before (polish 1.62, 14). */
+  onRefresh?: () => void;
+  /** That refresh, or another request of the mode card, is running: Refresh status waits. */
+  refreshBusy?: boolean;
+  /** The Models card's own lines that apply now (its notices, Models held at once), shown
+   * above Model & service details, which stays last. */
+  children?: ReactNode;
 }) {
   const navigation = useAppNavigation(),
     visible = usePageVisible(),
     active = useScreenActive();
-  const explanationId = useId();
   const [data, setData] = useState<ManualControl | null>(null),
     [model, setModel] = useState('');
   const [busy, setBusy] = useState(false),
     [uncertain, setUncertain] = useState(false);
   const [loadError, setLoadError] = useState(''),
     [actionError, setActionError] = useState('');
+  // Refused because of Darkbloom Autopilot (nothing sent): a banner with the choice.
+  const [refusal, setRefusal] = useState<AutopilotRefusal | null>(null);
+  const [, setKept] = useState(0); // "Keep Autopilot" re-renders without the banner
   const [revision, setRevision] = useState(0),
     [clock, setClock] = useState(Date.now() / 1000);
   const [stopConfirmation, setStopConfirmation] =
     useState<ManualRequest | null>(null);
   const [ownRequestId, setOwnRequestId] = useState('');
-  // A model change is confirmed before it is sent.
-  const [confirming, setConfirming] = useState(false);
   const [permissionBusy, setPermissionBusy] = useState(false);
   const pending = useRef(false),
     epoch = useRef(0),
@@ -93,7 +138,7 @@ export function ManualModelControl({
   }
   function accept(value: ManualControl) {
     if (!manualControlFresh(value)) {
-      setLoadError('Waiting for fresh model status. Retrying automatically.');
+      setLoadError('Waiting for fresh status…');
       return;
     }
     if (value.at < lastReading.current) return;
@@ -117,7 +162,6 @@ export function ManualModelControl({
       remember(null);
       setActionError('');
       setStopConfirmation(null);
-      setConfirming(false);
     }
   }
   useEffect(() => {
@@ -166,7 +210,7 @@ export function ManualModelControl({
         if (!validManualControl(value))
           throw new ResponseValidationError(
             'model-controls',
-            'Waiting for a complete model status. Retrying automatically.',
+            'Waiting for fresh status…',
           );
         return { own, value };
       },
@@ -177,7 +221,7 @@ export function ManualModelControl({
         if (!pending.current)
           setLoadError(
             error instanceof TypeError
-              ? 'Model status is delayed. Retrying automatically.'
+              ? 'Status delayed · retrying'
               : error.message,
           );
       },
@@ -185,14 +229,16 @@ export function ManualModelControl({
   }, [active, visible, revision]);
 
   async function send(
-    request: ManualRequest | { action: 'cancel'; requestId: string },
+    request: ManualRequest | { action: 'cancel' | 'anyway'; requestId: string },
   ) {
     if (pending.current) return;
     pending.current = true;
     epoch.current++;
     setBusy(true);
     setActionError('');
-    if (request.action !== 'cancel') {
+    setRefusal(null);
+    let reply: ActionReply | undefined;
+    if ('expectedProvider' in request) {
       remember(request);
       setOwnRequestId(request.requestId);
     }
@@ -206,7 +252,9 @@ export function ManualModelControl({
         },
         body: JSON.stringify(request),
       });
+      reply = { status: response.status };
       const value: unknown = await response.json();
+      reply.body = value;
       if (!response.ok) {
         // A structured client rejection is definitive. Server/transport failures
         // can happen after admission, so retain the exact UUID and target.
@@ -214,33 +262,46 @@ export function ManualModelControl({
           remember(null);
           setStopConfirmation(null);
         }
+        // Darkbloom Autopilot owns the models (or 0.9.15 can't take commands): not a
+        // problem to report; the banner says why and offers the choice.
+        const autopilot = autopilotRefusal(response.status, value);
+        if (autopilot) {
+          setRefusal(autopilot);
+          return;
+        }
+        const refusal = readRefusal(
+          response.status,
+          value,
+          'Couldn’t complete that. Checking status…',
+        );
+        // Another change started first (a Manager move between readings): say what to
+        // wait for. Expected, like any refusal in the Mac app's words (actionFailure), so
+        // it is not reported as a problem.
         throw Error(
-          value &&
-            typeof value === 'object' &&
-            'error' in value &&
-            typeof value.error === 'string'
-            ? value.error
-            : 'Could not complete the model command. Checking its status.',
+          refusal.busy && request.action === 'select'
+            ? `Your pick didn’t go through. ${refusal.message}`
+            : refusal.message,
         );
       }
       if (!validManualControl(value))
-        throw Error(
-          'The reply was incomplete. Checking whether your request was accepted…',
-        );
+        throw Error('Checking whether it went through…');
       accept(value);
     } catch (error) {
-      recordSupportIssue('action', 'models');
+      const failure = recordActionFailure(
+        'models',
+        actionFailure(error, reply),
+      );
       setActionError(
-        error instanceof Error &&
+        failure.message ??
+          (error instanceof Error &&
           !['AbortError', 'TimeoutError'].includes(error.name)
-          ? withoutCircularHint(error.message)
-          : 'The reply was interrupted. Checking the original request before another command.',
+            ? withoutCircularHint(error.message)
+            : 'Interrupted · checking…'),
       );
     } finally {
       pending.current = false;
       epoch.current++;
       setBusy(false);
-      setConfirming(false);
       setRevision((n) => n + 1);
     }
   }
@@ -273,7 +334,7 @@ export function ManualModelControl({
       const value: unknown = await response.json();
       if (!response.ok || !validManualControl(value))
         throw Error(
-          'Waiting for a complete model status. Retrying automatically.',
+          'Waiting for fresh status…',
         );
       accept(value);
       setActionError('');
@@ -281,7 +342,7 @@ export function ManualModelControl({
       setLoadError(
         error instanceof Error
           ? error.message
-          : 'Model status is delayed. Retrying automatically.',
+          : 'Status delayed · retrying',
       );
     } finally {
       pending.current = false;
@@ -290,9 +351,31 @@ export function ManualModelControl({
       setRevision((n) => n + 1);
     }
   }
+  /** Refresh status: this control's refresh, then the mode card's (onRefresh). */
+  function refreshBoth() {
+    void refreshStatus();
+    onRefresh?.();
+  }
   const provider = data?.providerControl,
     stopped = provider?.status === 'stopped';
   const fresh = !loadError && manualControlFresh(data, clock);
+  // Enrolled in Darkbloom Autopilot (or 0.9.15): picks and Start are off, so the banner shows
+  // before any pick, from the status itself; a refused POST shows it too (`refusal`).
+  const refusedNow = fresh ? modelControlsRefusal(data) : null;
+  const enrolled = refusedNow?.code === 'autopilot';
+  const banner =
+    refusal ??
+    (refusedNow &&
+    !refusalKept(refusedNow) &&
+    !(
+      enrolled &&
+      data &&
+      data.models.some((m) => m.afterAutopilot)
+    )
+      ? refusedNow
+      : null);
+  // A pick made under the Manager reads Off in the backend until it lands; it is still managed.
+  const managed = managedProp || (fresh && !!data?.managerPick);
   const operating =
     !!provider?.operationPending ||
     !!data?.queuedModel ||
@@ -300,34 +383,43 @@ export function ManualModelControl({
     (!!data?.selectionResult &&
       ['queued', 'working'].includes(data.selectionResult.status));
   const warmup = fresh ? currentManualWarmup(data) : undefined;
+  // Paid in the last 10 min: Serving, whatever the warm-up check says (lib/optimizer-manager
+  // readiness); BloomGauge's own load still says Loading. Only without a switch readout.
+  const paid =
+    recentPaidJobs != null && recentPaidJobs > 0 && warmup?.status !== 'warming';
+  // 1.61: while the collector sends a fresh switch readout, the MODEL pill is its word:
+  // Serving needs the model in memory, and a payment alone turns nothing green. Stopped and
+  // Not set up are the person's own state and stay.
+  const readout = useSwitchReadout('card', active && visible)?.readout;
+  const readoutPill =
+    fresh && readout && !stopped && provider?.status !== 'unavailable'
+      ? pillView(
+          readout,
+          macStateFromPace(true, nowRate, recentPaidJobs) === 'Idle',
+        )
+      : null;
   const target = data?.models.find((m) => m.id === model);
-  const blocker = holdReason || manualBlocker(data, model, clock);
+  const blocker = manualBlocker(data, model, clock);
   const locked = busy || uncertain || operating || permissionBusy;
-  // Catalog display names when known ("Qwen 3.8 27B"), else the short id.
-  const nameOf = (id: string) =>
-    data?.models.find((m) => m.id === id)?.name || shortModel(id);
-  const label = nameOf(model);
+  // One name per model (lib/model-label.ts): Darkbloom's catalog name when known
+  // ("Qwen 3.8 27B"), else the name made from the id.
+  rememberModelNames(data?.models);
+  const nameOf = shortModel;
+  // What is happening right now, in one line, and whether a pick has to wait.
+  const activity = modelActivity({
+    control: fresh && visible ? data : null,
+    manager: managed ? manager : null,
+    label: nameOf,
+    now: clock,
+  });
+  const activityLine =
+    activity.line &&
+    activityShown !== 'none' &&
+    (activityShown === 'always' || activity.busy)
+      ? activity.line
+      : '';
   const operationTarget =
     data?.switchingModel || data?.queuedModel || data?.selectionResult?.model;
-  const description = !visible
-    ? 'View in background'
-    : !fresh
-      ? data
-        ? 'Last confirmed state'
-        : loadError
-          ? 'Status unavailable'
-          : 'Connecting to this Mac'
-      : operating
-        ? operationTarget
-          ? `${stopped ? 'Starting' : operationTarget === data?.currentModel ? 'Getting ready:' : 'Changing to'} ${nameOf(operationTarget)}`
-          : 'Updating Darkbloom…'
-        : stopped
-          ? 'Ready to start a model'
-          : provider?.status === 'unavailable'
-            ? 'Darkbloom needs setup'
-            : data?.currentModel
-              ? nameOf(data.currentModel)
-              : 'Choose your model';
   const queue = data?.queue;
   const pauseSeconds =
     queue?.pauseInSeconds != null
@@ -340,203 +432,179 @@ export function ManualModelControl({
       (clock - lastSelection.at >= 0 && clock - lastSelection.at < 3600))
       ? lastSelection
       : null;
-  const choices = (data?.models ?? []).map((m) => ({
-    ...m,
-    available: stopped ? m.canStart : m.canSwitch,
-    reason: (stopped ? m.startReason : m.switchReason) || undefined,
-  }));
-  const sameRunning = !stopped && model === data?.currentModel;
-  const startOrSwitch = stopped
-    ? 'Start'
-    : sameRunning && provider?.endpointSetupRequired
-      ? 'Prepare'
-      : 'Switch to';
-  const actionLabel =
-    sameRunning && !provider?.endpointSetupRequired
-      ? managed
-        ? pinned && homeModel === model
-          ? `${label} is your pick`
-          : `Pin ${label}`
-        : data?.mode === 'observe'
-          ? 'Already running'
-          : `Keep ${label}, stop auto-switching`
-      : `${startOrSwitch} ${label}`;
-  // Nothing to do: the running model is already the pick (or Manual is already on it).
-  const nothingToDo =
-    sameRunning &&
-    !provider?.endpointSetupRequired &&
-    (managed ? pinned && homeModel === model : data?.mode === 'observe');
-  const current = data?.currentModel ? nameOf(data.currentModel) : '';
-  const fit = target ? memoryFit(target, !stopped) : '';
-  const consequence = stopped
-    ? `Starts Darkbloom with ${label} and checks that it is warm and ready.${fit ? ` ${fit}.` : ''}`
-    : sameRunning && !provider?.endpointSetupRequired
-      ? managed
-        ? `Nothing restarts. BloomGauge keeps ${label} running, restores it if it fails and never switches away from it.`
-        : `Nothing restarts. Automatic switching turns off and ${label} keeps serving.`
-      : sameRunning
-        ? `Sets up pre-warming for ${label}. Darkbloom restarts once and accepted requests finish first.`
-        : `Darkbloom restarts with ${label}${current ? ` instead of ${current}` : ''}; with Darkbloom 0.9.9 or later, accepted requests finish first.${fit ? ` ${fit}.` : ''} ${managed ? `${label} becomes your pick: BloomGauge keeps it running and never switches away from it.` : 'Automatic switching stays off.'}`;
+  // The one line for what's serving (1.62 polish, Andrew Oct 19; pass 2: one line, the name
+  // once): "Gemma 4 26B · Serving", its state in the glossary words, and Stop.
+  const servingNames = (
+    stopped ? [provider?.model || data?.currentModel || ''] : servingSet(data)
+  )
+    .filter(Boolean)
+    .map(nameOf);
+  // Plain words, no third status pill beside the header's and the readout's (DESIGN.md §4).
+  // Glossary state words (Andrew, Oct 6): Serving · Loading · Switching · Stopped · Not earning.
+  const stateWord = readoutPill
+    ? readoutPill.text
+    : !fresh
+      ? 'Checking status'
+      : operating
+        ? operationTarget && !stopped && operationTarget !== data?.currentModel
+          ? 'Switching'
+          : 'Loading'
+        : stopped
+          ? 'Stopped'
+          : provider?.status === 'unavailable'
+            ? 'Not set up'
+            : warmup?.status === 'ready'
+              ? // The one Idle test (lib/glossary): no paid job in 10 min.
+                (macStateFromPace(true, nowRate, recentPaidJobs) ?? 'Serving')
+              : warmup?.status === 'warming'
+                ? 'Loading'
+                : paid
+                  ? 'Serving'
+                  : warmup
+                    ? 'Not earning'
+                    : 'Waiting for readiness';
+  // Serving or Idle by the glossary's one test above; the one live status then says whether a
+  // request is running (lib/live-status): the word, its dot and its hover.
+  const status =
+    (stateWord === 'Serving' || stateWord === 'Idle') && at != null
+      ? liveStatus({ base: stateWord, working: serving, now: at })
+      : null;
   return (
     <section
-      className={`${embedded ? 'manual-model-embedded' : 'panel'} manual-model-control`}
+      className="manual-model-embedded manual-model-control"
       aria-label="Manual model controls"
     >
-      <div className="manual-model-heading">
-        <div>
-          {!embedded && <div className="eyebrow">MANUAL · THIS MAC</div>}
-          <h2>{description}</h2>
-        </div>
-        <span
-          role="status"
-          className={`status-pill ${fresh && warmup?.status === 'ready' ? 'good' : 'warn'}`}
-        >
-          <i />
-          {!fresh
-            ? 'Checking status'
-            : operating
-              ? 'In progress'
-              : stopped
-                ? 'Stopped'
-                : provider?.status === 'unavailable'
-                  ? 'Not set up'
-                  : warmup?.status === 'ready'
-                    ? 'Running · ready'
-                    : warmup?.status === 'warming'
-                      ? 'Warming up'
-                      : warmup
-                        ? 'Not ready yet'
-                        : 'Waiting for readiness'}
-        </span>
-      </div>
-      <p className="manual-model-intro">
-        {managed
-          ? 'Choose the model BloomGauge should hold. It keeps your pick running and restores it if it fails.'
-          : stopped
-            ? 'Choose a model, then start it here. BloomGauge starts Darkbloom in the background.'
-            : 'Choose a model and switch here. BloomGauge handles the change and checks that the model is ready.'}
-      </p>
-      <div className="manual-model-form">
-        <div className="manual-model-choice">
-          <span>Model to run</span>
-          <ManualModelPicker
-            models={choices}
-            currentModel={
-              !stopped ? (data?.currentModel ?? undefined) : undefined
-            }
-            homeModel={homeModel}
-            pinned={pinned}
-            scope={data?.session ?? ''}
-            openRequest={pickerRequest}
-            value={model}
-            disabled={locked}
-            actionLabel={stopped ? 'Start' : 'Switch'}
-            onChange={(value) => {
-              if (locked) return;
-              setModel(value);
-              chosen.current = true;
-              setActionError('');
-              setStopConfirmation(null);
-              setConfirming(false);
-            }}
-          />
-        </div>
-        <Button
-          className="manual-model-primary"
-          disabled={locked || !fresh || !!blocker || !model || nothingToDo}
-          aria-describedby={explanationId}
-          aria-expanded={confirming}
-          onClick={() => {
-            if (data && !blocker && model) setConfirming(true);
-          }}
-        >
-          {busy || operating ? (
-            <LoaderCircle className="spin" />
-          ) : stopped ? (
-            <Play />
+      <ActionRow
+        label={
+          !data ? (
+            'Checking…'
           ) : (
-            <ArrowRightLeft />
-          )}
-          {uncertain
-            ? 'Checking your request'
-            : operating
-              ? 'Change in progress'
-              : !model
-                ? 'Choose a model'
-                : actionLabel}
-        </Button>
-      </div>
-      {confirming && data && !locked && fresh && !blocker && (
-        <div
-          className="notice provider-confirm manual-confirm"
-          role="group"
-          aria-label="Confirm model change"
-        >
-          <strong>
-            {stopped
-              ? `Start ${label}?`
-              : sameRunning && !provider?.endpointSetupRequired
-                ? managed
-                  ? `Pin ${label}?`
-                  : `Keep ${label} and stop auto-switching?`
-                : sameRunning
-                  ? `Prepare ${label}?`
-                  : `Switch to ${label}?`}
-          </strong>
-          <p>{consequence}</p>
-          <div className="provider-actions">
-            <Button
-              onClick={() =>
-                void send(manualRequest(data, model, crypto.randomUUID()))
-              }
-            >
-              {stopped
-                ? 'Start'
-                : sameRunning && !provider?.endpointSetupRequired
-                  ? managed
-                    ? 'Pin'
-                    : 'Keep it'
-                  : sameRunning
-                    ? 'Prepare'
-                    : 'Switch'}
-            </Button>
-            <Button variant="outline" onClick={() => setConfirming(false)}>
-              Cancel
-            </Button>
-          </div>
-        </div>
-      )}
-      <p
-        id={explanationId}
-        className={
-          blocker && model && fresh && !operating
-            ? 'manual-blocker'
-            : 'footnote'
+            <>
+              {servingNames.length
+                ? servingNames.join(' + ')
+                : 'No model running'}
+              {' · '}
+              {/* Green only for Serving (DESIGN.md §2 rule 7); amber when it needs you. */}
+              <span
+                role="status"
+                className="std-state"
+                data-tone={
+                  stateWord === 'Serving'
+                    ? 'good'
+                    : stateWord === 'Not earning'
+                      ? 'warn'
+                      : undefined
+                }
+              >
+                {/* Idle reads as the app's quiet words, in neutral (pass 3); while a request runs
+                    it says that instead, with the same light as the Pulse tile (1.62.2). */}
+                {status ? (
+                  <StatusLight status={status} />
+                ) : stateWord === 'Idle' ? (
+                  'Waiting for paid jobs'
+                ) : (
+                  stateWord
+                )}
+              </span>
+            </>
+          )
+        }
+        // Stop Darkbloom, in every mode (1.59 review), asks first.
+        action={provider?.status === 'running' ? 'Stop' : undefined}
+        actionLabel="Stop Darkbloom"
+        disabled={locked || !fresh || !provider?.canStop}
+        onAction={() =>
+          provider &&
+          setStopConfirmation({
+            action: 'provider-stop',
+            expectedProvider: provider.version ?? '',
+            requestId: crypto.randomUUID(),
+          })
         }
       >
-        {uncertain
-          ? 'Your original selection is held while BloomGauge checks the command receipt.'
-          : blocker && fresh && !operating
-            ? withoutCircularHint(blocker)
-            : managed
-              ? 'Your pick becomes the model BloomGauge holds: it is restored after a failure and never switched away. Choose Manager on to let BloomGauge choose again.'
-              : stopped
-                ? 'Starts the selected model. Automatic switching stays off until you turn the optimizer on.'
-                : 'A manual switch pauses automation. With Darkbloom 0.9.9 or later it starts right away and accepted requests finish first. Older versions wait for an idle gap, then switch after five minutes if still busy, which may interrupt requests.'}
-      </p>
+        {stopConfirmation && (
+          <div
+            className="notice provider-confirm"
+            role="group"
+            aria-label="Confirm stop"
+          >
+            <strong>Stop earning on this Mac?</strong>
+            <p>
+              Stops Darkbloom and pauses automatic switching. Active requests
+              may be interrupted.
+            </p>
+            <div className="provider-actions">
+              <Button
+                variant="outline"
+                disabled={locked || !fresh}
+                onClick={() => send(stopConfirmation)}
+              >
+                Stop now
+              </Button>
+              <Button
+                variant="ghost"
+                disabled={busy}
+                onClick={() => setStopConfirmation(null)}
+              >
+                Keep running
+              </Button>
+            </div>
+          </div>
+        )}
+      </ActionRow>
+      {activityLine && (
+        <output
+          className={`manager-status model-activity tone-${activity.tone}`}
+          aria-live="polite"
+        >
+          <span className="manager-status-head">
+            {activity.tone === 'working' ? (
+              <LoaderCircle size={18} aria-hidden="true" className="spin" />
+            ) : activity.tone === 'good' ? (
+              <CircleCheck size={18} aria-hidden="true" />
+            ) : (
+              <CircleAlert size={18} aria-hidden="true" />
+            )}
+            <strong>{activityLine}</strong>
+          </span>
+        </output>
+      )}
+      {/* "Darkbloom needs setup" says how: the checklist on Earnings → Overview. The Models
+          card says the same line in place of its controls (optimizer-control.tsx notSetUp). */}
+      {fresh && provider?.status === 'unavailable' && (
+        <p className="manual-model-intro manual-model-setup">
+          Available once Darkbloom is set up. <SetupStepsLink />
+        </p>
+      )}
+      {(() => {
+        // A state line while something is happening or in the way of a switch.
+        const live = uncertain
+          ? 'Checking your request…'
+          : fresh && activityShown !== 'none' && activity.busy && activity.hint
+            ? activity.hint
+            : blocker && fresh && !operating
+              ? withoutCircularHint(blocker)
+              : null;
+        if (!live) return null;
+        return (
+          <p
+            className={
+              blocker && model && fresh && !operating
+                ? 'manual-blocker'
+                : 'footnote'
+            }
+          >
+            {live}
+          </p>
+        );
+      })()}
       {!locked &&
         fresh &&
         target?.loadBudget &&
         target.loadBudget.afterUnloadGB < target.loadBudget.requiredGB && (
           <p className="footnote manual-memory-shortfall">
-            Memory check: {num(target.loadBudget.afterUnloadGB, 1)} GB available
-            · {num(target.loadBudget.requiredGB, 1)} GB needed
-            {' · '}
-            {num(
-              target.loadBudget.requiredGB - target.loadBudget.afterUnloadGB,
-              1,
-            )}{' '}
-            GB more needed.
+            Memory: {num(target.loadBudget.afterUnloadGB, 1)} GB free ·{' '}
+            {num(target.loadBudget.requiredGB, 1)} GB needed
           </p>
         )}
       {fresh && target?.cacheRecovery?.needed && !operating && (
@@ -548,14 +616,14 @@ export function ManualModelControl({
           </strong>
           <p>
             {target.cacheRecovery.canAttempt
-              ? `Start ${label} will try one eligible cleanup, then measure memory again. The model starts only if enough memory is available.`
+              ? 'BloomGauge tries one cache cleanup before it starts this model, then rechecks memory.'
               : target.cacheRecovery.detail}
           </p>
           {target.cacheRecovery.retryAt != null &&
             target.cacheRecovery.retryAt > clock && (
               <p>
-                Cleanup can be checked again in{' '}
-                {Math.ceil((target.cacheRecovery.retryAt - clock) / 60)} min.
+                Cleanup retry in{' '}
+                {Math.ceil((target.cacheRecovery.retryAt - clock) / 60)} min
               </p>
             )}
           <CacheRecoveryPermission
@@ -568,14 +636,15 @@ export function ManualModelControl({
           />
         </div>
       )}
-      {target?.requiresRuntimeVerification && !locked && fresh && !blocker && (
-        <p className="notice manual-verification" role="note">
-          {startOrSwitch} {label} will also verify runtime support, network
-          eligibility and warm readiness.
-          {stopped
-            ? ' If verification fails, BloomGauge shows the reason here.'
-            : ' If verification fails, BloomGauge attempts to restore the previous ready model when safe.'}
-        </p>
+      {banner && (
+        <AutopilotRefusalNotice
+          refusal={banner}
+          onClose={() => {
+            keepRefusal(banner);
+            setRefusal(null);
+            setKept((n) => n + 1);
+          }}
+        />
       )}
       {((loadError && !connectionError) ||
         actionError ||
@@ -583,17 +652,15 @@ export function ManualModelControl({
         <p className="notice" role="alert">
           {actionError ||
             loadError ||
-            'Waiting for fresh model status. Retrying automatically.'}
+            'Waiting for fresh status…'}
         </p>
       )}
+      {/* One Refresh status (DESIGN.md §4): it re-reads an unconfirmed request too
+          (refreshStatus), and the status is read again every 2 s anyway. */}
       {uncertain && !busy && (
         <div className="provider-actions">
-          <Button variant="outline" onClick={() => setRevision((n) => n + 1)}>
-            <RefreshCw size={16} />
-            Check request status
-          </Button>
           <Button
-            variant="ghost"
+            variant="outline"
             onClick={() => {
               if (retry.current) void send(retry.current);
             }}
@@ -616,7 +683,7 @@ export function ManualModelControl({
             <>
               <p>
                 {!queue.fresh
-                  ? 'Waiting for fresh activity readings'
+                  ? 'Waiting for readings…'
                   : queue.activity === 'busy'
                     ? 'Finishing active requests'
                     : `${Math.floor(queue.idleSeconds)} / ${queue.requiredIdleSeconds}s idle`}
@@ -634,8 +701,27 @@ export function ManualModelControl({
                 <p>
                   {pauseSeconds > 0
                     ? `Switch in ${Math.floor(pauseSeconds / 60)}:${String(pauseSeconds % 60).padStart(2, '0')} if still busy.`
-                    : 'Checking the provider and available memory before switching.'}
+                    : 'Checking before switching…'}
                 </p>
+              )}
+              {data.memoryShort && !data.memoryOverride && (
+                <>
+                  <p className="footnote">
+                    May not fit. Switch anyway to try; a failed load goes back.
+                  </p>
+                  <Button
+                    variant="outline"
+                    disabled={busy || uncertain}
+                    onClick={() =>
+                      send({
+                        action: 'anyway',
+                        requestId: data.requestId ?? '',
+                      })
+                    }
+                  >
+                    Switch anyway
+                  </Button>
+                </>
               )}
               {data.canCancel && (
                 <Button
@@ -655,128 +741,58 @@ export function ManualModelControl({
       )}
       {fresh &&
         !operating &&
-        result &&
-        ['failed', 'cancelled'].includes(result.status) && (
+        pickResultStillTrue(result, stopped ? [] : servingSet(data)) && (
           <p className="notice" role="status">
-            <strong>Last attempt · {shortModel(result.model)}</strong>
+            <strong>
+              {result.recovered
+                ? `Went back to ${nameOf(result.model)}`
+                : `Last attempt · ${nameOf(result.model)}`}
+            </strong>
             <br />
             {withoutCircularHint(result.detail)}
           </p>
         )}
-      {warmup && <ModelWarmup value={warmup} />}
-      {fresh && provider?.status === 'running' && !operating && !warmup && (
-        <p className="footnote" role="status">
-          Darkbloom is running. Waiting for fresh readiness checks for this
-          model.
-        </p>
+      {/* Polish 1.62: with a switch readout, its card above says what the switch is doing
+          (rd-now), so this line shows only without one. */}
+      {warmup && !readout && <ModelWarmup value={warmup} />}
+      {fresh && (
+        <ModelLines tracking={data?.readings} serving={servingSet(data)} />
       )}
-      <div className="provider-actions manual-secondary-actions">
-        {provider?.status === 'running' && (
-          <Button
-            variant="outline"
-            disabled={locked || !fresh || !provider.canStop}
-            onClick={() =>
-              setStopConfirmation({
-                action: 'provider-stop',
-                expectedProvider: provider.version ?? '',
-                requestId: crypto.randomUUID(),
-              })
-            }
-          >
-            <Square size={16} />
-            Stop Darkbloom
-          </Button>
-        )}
-        <Button variant="ghost" disabled={busy} onClick={refreshStatus}>
-          <RefreshCw size={16} />
-          Refresh status
-        </Button>
-      </div>
-      {stopConfirmation && (
-        <div
-          className="notice provider-confirm"
-          role="group"
-          aria-label="Confirm stop"
-        >
-          <strong>Stop earning on this Mac?</strong>
-          <p>
-            Stops Darkbloom and pauses automatic switching. Active requests may
-            be interrupted.
-          </p>
-          <div className="provider-actions">
-            <Button
-              disabled={locked || !fresh}
-              onClick={() => send(stopConfirmation)}
-            >
-              Stop now
-            </Button>
-            <Button
-              variant="outline"
-              disabled={busy}
-              onClick={() => setStopConfirmation(null)}
-            >
-              Keep running
-            </Button>
-          </div>
-        </div>
-      )}
-      {!embedded && (
-        <p className="footnote">
-          {data?.mode === 'observe'
-            ? 'Manual mode · you choose when to change models.'
-            : 'Choosing a model here will pause automatic switching.'}{' '}
-          <button
-            type="button"
-            className="text-link"
-            onClick={() => navigation.navigate('test')}
-          >
-            Open optimizer →
-          </button>
-        </p>
-      )}
-      <details className="footnote manual-service-details">
-        <summary>Model & service details</summary>
+      {children}
+      <FoldRow
+        className="manual-service-details"
+        label="Model & service details"
+        line="Memory, pre-warming, cache cleanup"
+      >
         <p>
           {stopped ? 'Saved model' : 'Reported model'}:{' '}
           {shortModel(provider?.model || data?.currentModel || '') || 'Unknown'}
         </p>
         {target?.memoryGB != null && (
           <p>
-            {num(target.memoryGB, 1)} GB estimated model memory.
+            Memory: {num(target.memoryGB, 1)} GB model
             {target.loadBudget
-              ? ` ${num(target.loadBudget.afterUnloadGB, 1)} GB available${stopped ? '' : ' after unloading'}; ${num(target.loadBudget.requiredGB, 1)} GB required with headroom.`
+              ? ` · ${num(target.loadBudget.requiredGB, 1)} GB needed · ${num(target.loadBudget.afterUnloadGB, 1)} GB free${stopped ? '' : ' after unloading'}`
               : ''}
           </p>
         )}
-        {provider?.endpointSetupRequired && (
-          <p>
-            {data?.remote
-              ? 'Set up pre-warming once in Optimizer → Overview on the Mac using the manual model controls.'
-              : 'Use Prepare for the current model, or Start or Switch for your selected model, to set up authenticated local pre-warming. Stop pauses automatic switching; with the manager on, Prepare and Start keep it running.'}
-          </p>
-        )}
-        {!stopped && provider?.endpoint !== 'ready' && (
-          <p>
-            {provider?.endpointDetail ||
-              'Waiting for the local pre-warming endpoint.'}
-          </p>
-        )}
-        {provider?.configurationIssue && <p>{provider.configurationIssue}</p>}
-        {data?.controlError && provider?.status === 'running' && (
-          <p>{data.controlError}</p>
-        )}
-        {data?.selectionResult && (
-          <p>
-            Last selection · {shortModel(data.selectionResult.model)} ·{' '}
-            {data.selectionResult.status}: {data.selectionResult.detail}
-          </p>
-        )}
-        {provider?.lastResult && (
-          <p>
-            Last service command · {provider.lastResult.status}:{' '}
-            {provider.lastResult.detail}
-          </p>
-        )}
+        {serviceNotes(data, stopped).map((note) => (
+          <p key={note}>{note}</p>
+        ))}
+        {/* Only a command that didn't complete (a completed one is the state shown above);
+            its words without a pointer back to this page (withoutCircularHint). */}
+        {provider?.lastResult &&
+          !['completed', 'working'].includes(provider.lastResult.status) && (
+            <p>
+              Last command · {provider.lastResult.status}:{' '}
+              {withoutCircularHint(
+                labelIds(
+                  provider.lastResult.detail,
+                  (data?.models ?? []).map((m) => m.id),
+                ),
+              )}
+            </p>
+          )}
         {!target?.cacheRecovery?.needed && (
           <CacheRecoveryPermission
             authorization={provider?.cacheRecoveryAuthorization}
@@ -787,23 +803,24 @@ export function ManualModelControl({
             onBusy={setPermissionBusy}
           />
         )}
-        <p>
-          BloomGauge checks provider identity, memory, power and temperature before
-          changing models. You can cancel a queued switch before it starts.
-        </p>
-        <button
-          type="button"
-          className="text-link"
-          onClick={() => navigation.navigate('support')}
-        >
-          Help & feedback →
-        </button>
-      </details>
-      {paused && (
-        <p className="footnote">
-          Model controls stay live while charts are paused.
-        </p>
-      )}
+        <div className="provider-actions">
+          <Button
+            variant="ghost"
+            disabled={busy || refreshBusy}
+            onClick={refreshBoth}
+          >
+            <RefreshCw size={16} />
+            Refresh status
+          </Button>
+          <button
+            type="button"
+            className="text-link"
+            onClick={() => navigation.navigate('help#feedback')}
+          >
+            Help & feedback →
+          </button>
+        </div>
+      </FoldRow>
     </section>
   );
 }

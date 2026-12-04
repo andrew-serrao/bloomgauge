@@ -1,4 +1,5 @@
 import copy, json, pathlib, plistlib, tempfile, threading, time, unittest, uuid
+import model_combinations
 from datetime import datetime, timezone
 from unittest.mock import Mock, patch
 from history import History
@@ -6,16 +7,16 @@ from optimizer import (
     Optimizer,
     ExternalChange,
     launch_options,
-    planned_model,
-    best_candidate,
     memory_budget,
     session_key,
     activity_counters,
     same_activity,
     launch_signature,
     graceful_drain,
+    spaced_catalog,
 )
 from optimizer_store import OptimizerStore, device_id
+from prewarm import WarmupError
 from demand_optimizer import policy
 
 AT = 1788739200  # A fixed, minute-aligned instant.
@@ -30,6 +31,36 @@ def entry(i, at=AT + 20, model='a', provider='p', amount=1000000):
         'amount_micro_usd': amount,
         'completion_tokens': 12,
     }
+
+
+class CatalogNameTests(unittest.TestCase):
+    def test_one_spelling_per_family_and_nothing_else_moves(self):
+        # Darkbloom's catalog (Oct 6) wrote "Qwen 3.5 9B" and "Qwen3.5 35B A3B" for one family.
+        rows = [
+            {'id': 'qwen3.5-35b-a3b', 'display_name': 'Qwen3.5 35B A3B', 'size_gb': 20.9},
+            {'id': 'Qwen3.5-9B', 'display_name': 'Qwen 3.5 9B'},
+            {'id': 'gemma-3n', 'display_name': 'Gemma3n E4B'},
+            {'id': 'mimo', 'display_name': 'Xiaomi: MiMo-V2.6-Flash'},
+            {'id': 'r1', 'display_name': 'R1 Distill'},
+            {'id': 'none'},
+            'not a row',
+        ]
+        before = copy.deepcopy(rows)
+        out = spaced_catalog(rows)
+        self.assertEqual(
+            [r.get('display_name') if isinstance(r, dict) else r for r in out],
+            [
+                'Qwen 3.5 35B A3B',
+                'Qwen 3.5 9B',
+                'Gemma3n E4B',
+                'Xiaomi: MiMo-V2.6-Flash',
+                'R1 Distill',
+                None,
+                'not a row',
+            ],
+        )
+        self.assertEqual(out[0]['size_gb'], 20.9)
+        self.assertEqual(rows, before)  # the catalog as read is not changed in place
 
 
 class StoreTests(unittest.TestCase):
@@ -185,18 +216,6 @@ class PolicyTests(unittest.TestCase):
         gpt = memory_budget(h, {'memoryGB': 14}, 'gpt-oss-20b', 13.5)
         self.assertEqual(a['requiredGB'] - gpt['requiredGB'], 2)
 
-    def test_week_rotation_covers_each_time_slot_for_six_models(self):
-        models = list('abcdef')
-        slots = {m: set() for m in models}
-        for day in range(7):
-            counts = {m: 0 for m in models}
-            for slot in range(12):
-                m, end = planned_model(models, AT, AT + (day * 12 + slot) * 7200, 2)
-                slots[m].add(slot)
-                counts[m] += 1
-            self.assertTrue(all(n == 2 for n in counts.values()))
-        self.assertTrue(all(len(s) == 12 for s in slots.values()))
-
     def test_preserves_endpoint_and_idle_arguments(self):
         p = {
             'ProgramArguments': [
@@ -232,49 +251,6 @@ class PolicyTests(unittest.TestCase):
         ]:
             with self.assertRaises(ValueError):
                 launch_options({'ProgramArguments': ['binary', *a]})
-
-    def row(self, model, rate, ready=True):
-        return {
-            'id': model,
-            'selected': True,
-            'available': True,
-            'evidence': {'score': rate, 'eligible': ready, 'tested': ready},
-            'demand': {
-                'pressure': 1,
-                'recentPressure': 1,
-                'recentLoad': 5,
-                'recentSamples': 50,
-                'recentSpan': 1470,
-            },
-        }
-
-    def test_network_popularity_cannot_override_device_earnings(self):
-        a = self.row('a', 0.2)
-        b = self.row('b', 0.1)
-        b['demand'].update(pressure=1000, recentPressure=1000)
-        self.assertIsNone(best_candidate([a, b], 'a')[0])
-
-    def test_missing_or_zero_recent_network_demand_blocks_a_candidate(self):
-        for change in [{'recentSamples': 1}, {'recentSpan': 100}, {'recentLoad': 0}]:
-            b = self.row('b', 1)
-            b['demand'].update(change)
-            self.assertIsNone(best_candidate([self.row('a', 0.1), b], 'a')[0])
-
-    def test_demand_adjustment_is_bounded(self):
-        a = self.row('a', 0.2)
-        b = self.row('b', 0.1)
-        b['demand']['recentPressure'] = 100000
-        self.assertIsNone(best_candidate([a, b], 'a')[0])
-
-    def test_improvement_and_evidence_required(self):
-        for b in [self.row('b', 0.21), self.row('b', 0.4, False)]:
-            self.assertIsNone(best_candidate([self.row('a', 0.2), b], 'a')[0])
-        self.assertEqual(best_candidate([self.row('a', 0.2), self.row('b', 0.3)], 'a')[0], 'b')
-
-    def test_quiet_model_can_be_replaced_once_its_idle_time_is_measured(self):
-        a = self.row('a', 0)
-        a['evidence']['eligible'] = False
-        self.assertEqual(best_candidate([a, self.row('b', 0.1)], 'a')[0], 'b')
 
 
 class ControllerTests(unittest.TestCase):
@@ -324,10 +300,9 @@ class ControllerTests(unittest.TestCase):
         self.o.discovery_at = self.now
         self.o.on_ac_power = Mock(return_value=True)
         self.o.state.update(
-            mode='week',
+            mode='observe',
             models=['a', 'b'],
             startedAt=self.now - 7300,
-            endsAt=self.now + 604800,
             expectedModel='a',
             lastSwitchAt=self.now - 7300,
             account='acct',
@@ -392,20 +367,18 @@ class ControllerTests(unittest.TestCase):
         self.h.close()
         self.tmp.cleanup()
 
-    def test_phone_can_start_and_pause_test_without_immediate_provider_restart(self):
-        self.o.state.update(mode='observe', demandPolicy={**policy(), 'managerStrategy': 0})
+    def test_phone_can_start_and_pause_the_manager_without_immediate_provider_restart(self):
         self.o.snapshot.return_value.update(controlError=None, identityVerified=True)
         payload = {
             'action': 'start',
-            'mode': 'week',
+            'mode': 'demand',
             'models': ['a', 'b'],
-            'blockHours': 2,
             'expectedControl': self.o.control_version(),
         }
         self.o.control_action(payload, 'phone')
-        self.assertEqual(self.o.state['mode'], 'week')
+        self.assertEqual(self.o.state['mode'], 'demand')
         self.assertEqual(self.o.state['models'], ['a', 'b'])
-        self.assertEqual(self.o.state['endsAt'] - self.o.state['startedAt'], 604800)
+        self.assertNotIn('endsAt', self.o.state)
         self.assertNotEqual(payload['expectedControl'], self.o.control_version())
         with self.assertRaises(ValueError):
             self.o.control_action(payload, 'phone')
@@ -421,7 +394,7 @@ class ControllerTests(unittest.TestCase):
             {'models': ['a', 'c']},
             {'requestedModel': 'b', 'requestedKind': 'manual'},
             {'pending': {'model': 'b'}},
-            {'mode': 'observe'},
+            {'mode': 'demand'},
         ):
             state = copy.deepcopy(self.o.state)
             self.o.state.update(change)
@@ -442,9 +415,8 @@ class ControllerTests(unittest.TestCase):
             self.o.control_action(
                 {
                     'action': 'start',
-                    'mode': 'week',
+                    'mode': 'demand',
                     'models': ['a', 'b'],
-                    'blockHours': 2,
                     'expectedControl': self.o.control_version(),
                 },
                 'phone',
@@ -452,78 +424,35 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.o.state['mode'], 'observe')
         self.o.runner.assert_not_called()
 
-    def test_manual_change_pauses(self):
-        self.o.read_options.return_value = ('manual', [], {})
-        self.o.tick(self.now)
-        self.assertEqual(self.o.state['mode'], 'observe')
-        self.o.runner.assert_not_called()
-
-    def test_schedule_dispatches_one_switch_after_minimum_run_and_idle(self):
-        self.o.idle_since = self.now - 30
-        self.o.switch = Mock()
-        self.o.tick(self.now)
-        self.o.worker.join(timeout=2)
-        self.o.switch.assert_called_once_with('a', 'b', 'acct', self.live['device'])
-        self.assertEqual(self.o.state['pending']['model'], 'b')
-        self.o.tick(self.now + 1)
-        self.o.switch.assert_called_once()
-
     def test_start_validates_candidates_and_saves_plan(self):
-        # Seven-day tests are a legacy strategy (test_start_refuses_legacy_tests_under_the_manager).
-        self.o.state.update(mode='observe', demandPolicy={**policy(), 'managerStrategy': 0})
         self.o.snapshot.return_value.update(controlError=None, identityVerified=True)
         for payload in [
-            dict(mode='week', models=['a', 'bad']),
-            dict(mode='week', models=['a', 'a']),
-            dict(mode='week', models=['b']),
+            dict(mode='demand', models=['a', 'bad']),
+            dict(mode='demand', models=['a', 'a']),
+            dict(mode='demand', models=['b']),
             dict(mode='bad', models=['a', 'b']),
-            dict(mode='week', models=['a', 'b'], blockHours=True),
+            # Seven-day tests, historical optimization and pair tests are gone (beta 58).
+            dict(mode='week', models=['a', 'b']),
+            dict(mode='optimize', models=['a', 'b']),
         ]:
             with self.assertRaises(ValueError):
                 self.o.action({'action': 'start', **payload})
             self.assertEqual(self.o.state['mode'], 'observe')
-        self.o.action({'action': 'start', 'mode': 'week', 'models': ['b', 'a'], 'blockHours': 2})
+        self.o.action({'action': 'start', 'mode': 'demand', 'models': ['b', 'a']})
         self.assertEqual(self.o.state['models'], ['a', 'b'])
-        self.assertEqual(self.o.state['endsAt'] - self.o.state['startedAt'], 604800)
         loaded = Optimizer(self.h, self.net, self.tmp.name, threading.Event(), Mock())
-        self.assertEqual(loaded.state['mode'], 'week')
+        self.assertEqual(loaded.state['mode'], 'demand')
         self.assertEqual(loaded.state['models'], ['a', 'b'])
 
-    def test_offline_and_stale_feeds_never_restart(self):
+    def test_offline_and_stale_feeds_hold_a_voluntary_move(self):
         self.o.live['provider']['online'] = False
-        self.o.tick(self.now)
-        self.assertIn('offline', self.o.detail)
-        self.o.runner.assert_not_called()
+        self.assertIn('offline', self.o.wait_reason(self.o.live, self.now))
         self.o.live = copy.deepcopy(self.live)
         self.net.snapshot.return_value = {'capacity': {'status': 'stale', 'updatedAt': self.now}}
-        self.o.tick(self.now)
-        self.assertIn('stale', self.o.detail)
+        self.assertIn('stale', self.o.wait_reason(self.o.live, self.now))
+        # An explicit pick skips the network feed.
+        self.assertIsNone(self.o.wait_reason(self.o.live, self.now, True, move='manual'))
         self.o.runner.assert_not_called()
-
-    def test_minimum_run_holds_but_busy_automatic_rotation_does_not(self):
-        self.o.switch = Mock()
-        self.o.idle_since = None
-        self.o.raw['inference_active'] = True
-        self.o.state['lastSwitchAt'] = self.now - 10
-        self.o.tick(self.now)
-        self.assertIn('minimum', self.o.detail)
-        self.o.switch.assert_not_called()
-        self.o.state['lastSwitchAt'] = self.now - 7300
-        self.o.tick(self.now)
-        self.o.worker.join(2)
-        self.o.switch.assert_called_once()
-        self.assertEqual(self.o.state['pending']['kind'], 'automatic')
-
-    def test_busy_week_switch_retains_plan_and_verifies_new_model(self):
-        self.o.state['pending'] = {'model': 'b', 'kind': 'automatic', 'automaticMode': 'week'}
-        self.o.read_state.return_value['inference_active'] = True
-        self.o.command = Mock()
-        self.o.verify_started = Mock(return_value=True)
-        self.o.switch('a', 'b', 'acct', self.live['device'])
-        self.o.command.assert_called_once()
-        self.o.verify_started.assert_called_once()
-        self.assertEqual(self.o.state['mode'], 'week')
-        self.assertEqual(self.o.state['expectedModel'], 'b')
 
     def test_paused_automatic_rotation_cannot_dispatch_while_busy(self):
         self.o.state.update(
@@ -534,37 +463,13 @@ class ControllerTests(unittest.TestCase):
         self.o.switch('a', 'b', 'acct', self.live['device'])
         self.o.command.assert_not_called()
 
-    def test_week_finishes_without_unrequested_restart(self):
-        self.o.state['endsAt'] = self.now - 1
-        self.o.tick(self.now)
-        self.assertEqual(self.o.state['mode'], 'observe')
-        self.o.runner.assert_not_called()
-
-    def test_battery_heat_and_memory_hold(self):
+    def test_battery_and_heat_hold_a_voluntary_move(self):
+        self.assertIsNone(self.o.wait_reason(self.o.live, self.now))
         self.o.on_ac_power.return_value = False
-        self.o.tick(self.now)
-        self.assertIn('battery', self.o.detail)
+        self.assertIn('battery', self.o.wait_reason(self.o.live, self.now))
         self.o.on_ac_power.return_value = True
         self.o.live['hardware']['gpuTemp'] = 96
-        self.o.tick(self.now)
-        self.assertIn('hot', self.o.detail)
-        self.o.live['hardware']['gpuTemp'] = 65
-        self.o.live['hardware']['memoryAvailableGB'] = 1
-        self.o.tick(self.now)
-        self.assertIn('memory', self.o.detail)
-
-    def test_delayed_model_load_failure_pauses_and_queues_restore(self):
-        self.o.state.update(rollbackModel='b', lastSwitchAt=self.now - 60)
-        self.o.raw['last_model_load_error'] = {
-            'model': 'a',
-            'at': self.now - 5,
-            'message': 'Insufficient memory',
-        }
-        self.o.raw['warm_models'] = []
-        self.o.tick(self.now)
-        self.assertEqual(self.o.state['mode'], 'observe')
-        self.assertEqual(self.o.state['requestedModel'], 'b')
-        self.o.runner.assert_not_called()
+        self.assertIn('hot', self.o.wait_reason(self.o.live, self.now))
 
     def test_model_switch_uses_cli_and_preserves_flags(self):
         self.o.state['pending'] = {'model': 'b'}
@@ -582,6 +487,42 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in self.o.command.call_args_list], ['b', 'a'])
         self.assertEqual(self.o.state['mode'], 'observe')
         self.assertIn('Restored', self.o.detail)
+
+    def test_unclassified_switch_failure_logs_its_type_and_traceback(self):
+        # 7e52d454 (Oct 7): failure 'unknown', recovery 'none', nothing in bloom.log.
+        self.o.command = Mock()
+        self.o.purge_before_load = Mock(side_effect=AttributeError('synthetic bug'))
+        with self.assertLogs('bloom.optimizer', 'WARNING') as logs:
+            self.o.switch('a', 'b', 'acct', self.live['device'])
+        self.o.command.assert_not_called()
+        failure = self.o.state['lastSwitchFailure']
+        self.assertEqual((failure['code'], failure['recoveryCode']), ('unknown', 'none'))
+        self.assertEqual(failure['stage'], 'preflight')
+        (record,) = [r for r in logs.records if 'unclassified' in r.getMessage()]
+        self.assertIn('at preflight', record.getMessage())
+        self.assertIn('(AttributeError, code unknown)', record.getMessage())
+        self.assertIs(record.exc_info[0], AttributeError)
+        self.assertIn('synthetic bug', logs.output[logs.records.index(record)])
+
+    def test_classified_switch_failure_logs_no_unclassified_line(self):
+        self.o.command = Mock()
+        self.o.verify_started = Mock(side_effect=[False, True])
+        with patch('optimizer.log') as log:
+            self.o.switch('a', 'b', 'acct', self.live['device'])
+        self.assertEqual(self.o.state['lastSwitchFailure']['code'], 'readiness-timeout')
+        self.assertFalse(
+            [c for c in log.warning.call_args_list if 'unclassified' in str(c.args[0])]
+        )
+
+    def test_unclassified_warmup_failure_logs_its_type_and_traceback(self):
+        self.o.read_state = Mock(side_effect=OSError('synthetic read'))
+        with self.assertLogs('bloom.optimizer', 'WARNING') as logs:
+            with self.assertRaises(WarmupError):
+                self.o.perform_prewarm('a', self.raw, ['--local-endpoint'])
+        self.assertEqual(self.o.warmup['failureCode'], 'unknown')
+        (record,) = [r for r in logs.records if 'unclassified' in r.getMessage()]
+        self.assertIn('(OSError)', record.getMessage())
+        self.assertIs(record.exc_info[0], OSError)
 
     def test_manual_stop_during_switch_is_not_undone(self):
         self.o.command = Mock()
@@ -695,9 +636,16 @@ class ControllerTests(unittest.TestCase):
             self.o.tick(self.now + dt)
         self.o.command.assert_called_once()
         self.assertEqual(self.o.state['lastSwitchFailure']['recovery'], 'blocked')
-        self.assertIn('darkbloom restart', self.o.detail)
-        (kind,) = self.h.db.execute('SELECT kind FROM opt_events ORDER BY id DESC').fetchone()
+        (kind, detail) = self.h.db.execute(
+            'SELECT kind, detail FROM opt_events ORDER BY id DESC'
+        ).fetchone()
         self.assertEqual(kind, 'failed')
+        self.assertIn('Pick a model in the model controls', detail)  # no Terminal (Andrew, Oct 1)
+        if self.o.guardian is not None:
+            # Keep this Mac earning (private Guardian, Manual mode): its watchdog restores it.
+            self.assertIn('BloomGauge restores a', self.o.detail)
+        else:  # the public build: the failure's own advice stays on screen
+            self.assertIn('Pick a model in the model controls', self.o.detail)
 
     def test_drained_provider_needs_a_recent_unrestored_start_failure(self):
         self.o.state['mode'] = 'observe'
@@ -841,10 +789,11 @@ class ControllerTests(unittest.TestCase):
         )
 
     def test_manual_current_model_is_noop_and_preserves_automation(self):
+        self.o.state['mode'] = 'demand'
         p = self.manual_payload('a')
         r = self.o.manual_action(p)
         self.assertEqual(r['lastResult']['status'], 'unchanged')
-        self.assertEqual(self.o.state['mode'], 'week')
+        self.assertEqual(self.o.state['mode'], 'demand')
         self.assertFalse(r['switching'])
         self.assertEqual(
             [
@@ -856,6 +805,7 @@ class ControllerTests(unittest.TestCase):
         )
 
     def test_manual_switch_rejects_stale_session_invalid_model_and_stopped_service(self):
+        self.o.state['mode'] = 'demand'
         p = self.manual_payload()
         for changed in (
             {'expectedSession': 'old'},
@@ -867,7 +817,7 @@ class ControllerTests(unittest.TestCase):
         self.o.service_disabled.return_value = True
         with self.assertRaises(ValueError):
             self.o.manual_action(p)
-        self.assertEqual(self.o.state['mode'], 'week')
+        self.assertEqual(self.o.state['mode'], 'demand')
         self.assertEqual(
             [
                 c.args[0]
@@ -906,6 +856,61 @@ class ControllerTests(unittest.TestCase):
         self.o.switch.assert_not_called()
         self.assertEqual(self.o.state['requestedModel'], 'b')
 
+    def test_switch_anyway_lets_darkbloom_decide_a_memory_short_pick(self):
+        """Andrew, Oct 4: a pick BloomGauge's memory estimate holds can go ahead on request
+        ("Switch anyway"); Darkbloom's own load check decides. Only for that queued pick."""
+        p = self.manual_payload()
+        self.o.manual_action(p)
+        self.o.switch = Mock()
+        self.o.idle_since = self.now - 30
+        self.o.live['hardware']['memoryAvailableGB'] = 1
+        self.o.tick(self.now)
+        self.assertIn('Not enough available memory', self.o.detail)
+        snap = self.o.manual_snapshot()
+        self.assertEqual((snap['memoryShort'], snap['memoryOverride']), (True, False))
+        self.o.switch.assert_not_called()
+        with self.assertRaises(ValueError):  # another request's id
+            self.o.manual_action({'action': 'anyway', 'requestId': str(uuid.uuid4())})
+        r = self.o.manual_action({'action': 'anyway', 'requestId': p['requestId']})
+        self.assertTrue(r['memoryOverride'])
+        self.o.tick(self.now)
+        self.o.switch.assert_called()
+        # The override belongs to that request only: a later pick doesn't inherit it.
+        self.assertEqual(self.o.state['requestedMemoryOverride'], p['requestId'])
+        self.o.state['requestId'] = str(uuid.uuid4())
+        self.assertFalse(self.o.manual_snapshot()['memoryOverride'])
+
+    def test_missing_temperatures_use_the_thermal_state_as_the_heat_guard(self):
+        """Sep 30: a Mac whose SMC temperature keys the helper doesn't read sends null CPU and
+        GPU temperatures, and Manager on waited for them forever. Memory stays required;
+        macOS's thermal state guards heat; only no temperatures and no thermal state wait."""
+        waiting = 'Waiting for current hardware readings.'
+
+        def reason(move=None, **hardware):
+            live = copy.deepcopy(self.live)
+            live['hardware'].update(hardware)
+            manual = move is not None
+            return self.o.environment_reason(live, self.now, manual=manual, move=move)
+
+        blank = dict(cpuTemp=None, gpuTemp=None)
+        self.assertIsNone(reason())
+        self.assertIsNone(reason(**blank))  # thermal Nominal
+        self.assertIsNone(reason(thermal='Fair', **blank))
+        for state in ('Serious', 'Critical'):
+            self.assertIn('The Mac is hot', reason(thermal=state, **blank))
+            self.assertIn('The Mac is hot', reason(move='manual', thermal=state, **blank))
+        for state in ('Unavailable', 'Unknown', None):
+            self.assertEqual(reason(thermal=state, **blank), waiting)
+        for key in ('memoryUsedGB', 'memoryTotalGB', 'memoryAvailableGB'):
+            self.assertEqual(reason(**{key: None}), waiting)
+            self.assertEqual(reason(**{key: None, **blank}), waiting)
+        # With temperatures, the 95 °C line still holds voluntary moves; one sensor is enough.
+        self.assertIn('The Mac is hot', reason(gpuTemp=96))
+        self.assertIn('The Mac is hot', reason(cpuTemp=None, gpuTemp=96))
+        self.assertIsNone(reason(move='manual', gpuTemp=96))
+        self.assertIsNone(reason(cpuTemp=None, thermal='Unavailable'))
+        self.assertEqual(reason(cpuTemp=float('nan'), gpuTemp=None, thermal=None), waiting)
+
     def test_manual_cancel_is_scoped_to_request_and_cannot_interrupt_restart(self):
         p = self.manual_payload()
         self.o.manual_action(p)
@@ -926,6 +931,30 @@ class ControllerTests(unittest.TestCase):
             ],
             [],
         )
+
+    def test_the_restore_model_shows_only_where_restore_can_use_it(self):
+        """B34: originalModel is the saved plan's Restore target (the model serving when
+        automatic switching was first turned on), never a trip's origin. The API shows it only
+        in Manual, where Restore works, so a weeks-old model doesn't sit in the status while
+        automatic switching runs; the plan always keeps it (restarts, resume, policy updates,
+        test_demand_controller and test_provider_eligibility)."""
+        self.o.state.update(mode='demand', originalModel='b')
+        self.o.state.setdefault('manager', {})['lastExcursion'] = {'target': 'c', 'from': 'a'}
+        for mode in ('demand', 'week', 'optimize'):
+            with self.subTest(mode=mode):
+                self.o.state['mode'] = mode
+                self.assertIsNone(Optimizer.snapshot(self.o)['originalModel'])
+                self.assertEqual(self.o.state['originalModel'], 'b')
+        self.o.state['mode'] = 'observe'
+        self.assertEqual(Optimizer.snapshot(self.o)['originalModel'], 'b')
+        # Restore still reads the saved plan.
+        self.o.snapshot.return_value = {
+            **self.o.snapshot.return_value,
+            'controlError': None,
+            'identityVerified': True,
+        }
+        self.o.action({'action': 'restore'})
+        self.assertEqual((self.o.state['requestedModel'], self.o.state['requestedKind']), ('b', 'restore'))
 
     def test_conflicting_actions_cannot_override_queued_manual_selection(self):
         p = self.manual_payload()
@@ -1184,6 +1213,59 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(r['queue']['idleSeconds'], 0)
         self.assertEqual(r['queue']['activity'], 'unknown')
         self.assertTrue(r['cacheCleanup']['lastAttempt']['currentSession'])
+
+
+
+class RestartSameTests(unittest.TestCase):
+    """Optimizer.restart_same (B52, Oct 3): an automatic restart on the models Darkbloom serves
+    by its own "every downloaded model" setting (enabled_models = []) is a plain `darkbloom
+    restart`; anything else is `start --model` as before."""
+
+    setUp = ControllerTests.setUp
+    tearDown = ControllerTests.tearDown
+
+    def toml(self, text):
+        path = self.o.home / '.config/darkbloom/provider.toml'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def send(self, target, raw=None):
+        self.o.command = Mock()
+        self.o.restart_service = Mock()
+        sent = self.o.restart_same(target, ['--port', '8000'], {}, 'test', 'why', raw=raw)
+        return sent, self.o.command.call_count, self.o.restart_service.call_count
+
+    def test_every_downloaded_model_is_restarted_as_it_is(self):
+        path = self.toml('[backend]\nenabled_models = []\n')
+        before = path.read_bytes()
+        self.assertEqual(self.send('a', {'advertised_models': ['a']}), ('restart', 0, 1))
+        self.o.local = [{'id': 'a'}, {'id': 'b'}]
+        pair = model_combinations.selection_key(['a', 'b'])
+        self.assertEqual(self.send(pair, {'advertised_models': ['b', 'a']}), ('restart', 0, 1))
+        # stopped (nothing advertised): the downloaded models
+        self.assertEqual(self.send(pair, {}), ('restart', 0, 1))
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_a_named_list_or_another_model_is_started_by_name(self):
+        self.toml('[backend]\nenabled_models = []\n')
+        # a model other than what Darkbloom serves by itself: a model change
+        self.assertEqual(self.send('b', {'advertised_models': ['a']}), ('start', 1, 0))
+        self.toml('[backend]\nenabled_models = [ "a" ]\n')
+        self.assertEqual(self.send('a', {'advertised_models': ['a']}), ('start', 1, 0))
+
+    def test_the_start_pickers_list_left_in_the_launch_agent_is_restarted_as_it_is(self):
+        # JMe, Oct 3: four --model flags left after `darkbloom switch` to a pair; provider.toml's
+        # pair is what Darkbloom serves. `start --model` would rewrite the launch agent.
+        self.toml('[backend]\nenabled_models = [ "a", "b" ]\n')
+        pair = model_combinations.selection_key(['a', 'b'])
+        four = ['darkbloom', 'serve'] + [x for m in 'abcd' for x in ('--model', m)]
+        self.o.read_agent = Mock(return_value={'ProgramArguments': four})
+        self.assertEqual(self.send(pair, {'advertised_models': ['a', 'b']}), ('restart', 0, 1))
+        self.o.read_agent = Mock(return_value={'ProgramArguments': four[:6]})
+        self.assertEqual(self.send(pair, {'advertised_models': ['a', 'b']}), ('start', 1, 0))
+        self.o.read_agent = Mock(side_effect=OSError('unreadable'))
+        self.assertEqual(self.send(pair, {'advertised_models': ['a', 'b']}), ('start', 1, 0))
 
 
 if __name__ == '__main__':

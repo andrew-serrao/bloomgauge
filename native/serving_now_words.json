@@ -1,0 +1,10 @@
+[
+  {"basis": "exact", "seconds": 15, "line": "Working on a request now · paid when it finishes"},
+  {"basis": "exact", "seconds": 299, "line": "Working on a request now · paid when it finishes"},
+  {"basis": "exact", "seconds": 300, "line": "Working on a request for 5 min · paid when it finishes"},
+  {"basis": "exact", "seconds": 1139, "line": "Working on a request for 18 min · paid when it finishes"},
+  {"basis": "exact", "seconds": 3600, "line": "Working on a request for 1 h · paid when it finishes"},
+  {"basis": "exact", "seconds": 3959, "line": "Working on a request for 1 h 5 min · paid when it finishes"},
+  {"basis": "proxy", "seconds": 60, "line": "Likely working on a request now · paid when it finishes"},
+  {"basis": "proxy", "seconds": 1260, "line": "Likely working on a request for 21 min · paid when it finishes"}
+]

@@ -68,7 +68,9 @@ class CreditReleaseHTTPTests(unittest.TestCase):
         for server, headers in ((self.local, {}), (self.phone, self.headers)):
             with self.read(server, '/api/release-notes', headers) as response:
                 data = json.load(response)
-            self.assertEqual(data, {'installedVersion': 'development', 'release': None})
+            self.assertEqual(
+                data, {'installedVersion': 'development', 'release': None, 'newInstall': False}
+            )
         self.denied(
             self.phone,
             '/api/release-notes',

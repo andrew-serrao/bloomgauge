@@ -11,12 +11,22 @@ export type DayOutlook = {
   includesBase: boolean;
   baseEstimated: boolean;
   baseDays: number;
+  /** No base reward ahead: Darkbloom stopped paying this Mac base rewards (macOS below 27,
+   * lib/macos27.ts), so the estimate adds none. */
+  baseStopped: boolean;
   end: number | null;
   at: number | null;
   hours: number;
   days: number;
   models: string[];
+  /** The rest of today uses Macs like yours (ModelProjection.source 'group'). */
+  group: boolean;
 };
+
+const cents = (usd: number | null) =>
+  usd != null && Number.isFinite(usd)
+    ? `${(usd * 100).toFixed(usd < 0.1 ? 1 : 0)}¢/h`
+    : 'n/a';
 
 // This combines a confirmed ledger total with a separate, conditional forecast.
 // It never modifies daily cells, creates credits, or feeds optimizer decisions.
@@ -26,6 +36,9 @@ export function dayOutlook(
   now: number,
   connected = true,
   paused = false,
+  /** Darkbloom pays this Mac no base reward now (lib/macos27.ts: the switch is on and BK
+   * Guardian says so): the rest of today adds none, whatever earlier days had. */
+  noBase = false,
 ): DayOutlook {
   const empty: DayOutlook = {
     status: 'unavailable',
@@ -37,11 +50,13 @@ export function dayOutlook(
     includesBase: history?.includesBase === true,
     baseEstimated: false,
     baseDays: 0,
+    baseStopped: false,
     end: null,
     at: history?.at ?? null,
     hours: 0,
     days: 0,
     models: [],
+    group: false,
   };
   if (!history || !Number.isFinite(now)) return empty;
   const today = history.days.find(
@@ -79,6 +94,7 @@ export function dayOutlook(
         projection?.detail ||
         'Waiting for a warm, ready model and enough settled earnings history.',
     };
+  const group = projection.source === 'group';
   if (
     !Array.isArray(projection.models) ||
     !projection.models.length ||
@@ -86,8 +102,9 @@ export function dayOutlook(
     ![projection.asOf, projection.hours, projection.days].every(
       Number.isFinite,
     ) ||
-    projection.hours < 0.5 ||
-    projection.days < 1
+    (group
+      ? projection.models.length !== 1
+      : projection.hours < 0.5 || projection.days < 1)
   )
     return {
       ...value,
@@ -102,7 +119,7 @@ export function dayOutlook(
     return {
       ...value,
       detail:
-        'This model is not running on its own. Choose All earnings or Inference only for the current model selection’s outlook.',
+        'This model is not running on its own. Choose All earnings or Inference only to see End of day for the current model selection.',
     };
   if (
     Math.abs(projection.asOf - history.at) > 180 ||
@@ -111,7 +128,7 @@ export function dayOutlook(
     return {
       ...value,
       status: 'stale',
-      detail: 'Waiting for a fresh model forecast to match today’s credits.',
+      detail: 'Waiting for a fresh model estimate to match today’s credits.',
     };
   const points = projection.points;
   if (
@@ -131,11 +148,11 @@ export function dayOutlook(
     points[0].at !== projection.asOf ||
     points[0].additional !== 0
   )
-    return { ...value, detail: 'Waiting for a complete model forecast.' };
+    return { ...value, detail: 'Waiting for a complete model estimate.' };
   if (points.at(-1)!.at < today.end)
     return {
       ...value,
-      detail: 'The current forecast does not yet cover local midnight.',
+      detail: 'The current estimate does not yet cover local midnight.',
     };
   const additionalAt = (at: number) => {
     const index = points.findIndex((p) => p.at >= at);
@@ -169,8 +186,9 @@ export function dayOutlook(
     .sort((a, b) => b.at - a.at)
     .slice(0, 14);
   let additionalBase = 0;
-  const baseEstimated = !history.includesBase || prior.length >= 3;
-  if (history.includesBase && baseEstimated) {
+  const baseEstimated =
+    !history.includesBase || prior.length >= 3 || noBase;
+  if (history.includesBase && baseEstimated && !noBase) {
     const weighted = prior.map((d) => ({
       day: d,
       weight: Math.pow(0.5, (today.at - d.end) / (7 * 86400)),
@@ -182,7 +200,7 @@ export function dayOutlook(
   }
   const total = today.usd + additionalInference + additionalBase;
   if (![total, additionalInference, additionalBase].every(Number.isFinite))
-    return { ...value, detail: 'Waiting for a complete model forecast.' };
+    return { ...value, detail: 'Waiting for a complete model estimate.' };
   return {
     ...value,
     status: 'ready',
@@ -190,11 +208,14 @@ export function dayOutlook(
     additionalInference,
     additionalBase,
     baseEstimated,
-    baseDays: history.includesBase ? prior.length : 0,
+    baseDays: history.includesBase && !noBase ? prior.length : 0,
+    baseStopped: history.includesBase && noBase,
     hours: projection.hours,
     days: projection.days,
     models: [...projection.models],
-    detail:
-      'Assumes the current model selection stays warm through local midnight. Uses its settled earnings history, weekday/weekend time slots and recent pace; a short spike fades over the remaining hours.',
+    group,
+    detail: group
+      ? `Assumes this model stays warm through local midnight. This Mac has under 30 warm minutes on it, so the rest of today uses what Macs like yours were really paid per warm hour lately: ${cents(projection.ratePerHour)} (the Pays now figure, step 2 of 4). It switches to this Mac’s own pay after 30 warm minutes.`
+      : 'Assumes the current model selection stays warm through local midnight. Uses its settled earnings history, weekday/weekend time slots and recent ¢/h; a short spike fades over the remaining hours.',
   };
 }

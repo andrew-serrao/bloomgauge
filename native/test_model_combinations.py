@@ -10,7 +10,6 @@ from model_combinations import (
     selection_key,
     same_selection,
     pair_budget,
-    pair_candidates,
     combination_config_error,
     configured_reserve_gb,
 )
@@ -155,15 +154,6 @@ class CombinationPolicyTests(unittest.TestCase):
         )
         self.assertAlmostEqual(b['requiredGB'], 43.24)
         self.assertEqual(b['afterUnloadGB'], 35)
-        rows = [
-            {'id': 'a', 'name': 'A', 'memoryGB': 13, 'available': True},
-            {'id': 'b', 'name': 'B', 'memoryGB': 17, 'available': True},
-            {'id': 'c', 'name': 'C', 'memoryGB': 30, 'available': True},
-        ]
-        pairs = pair_candidates(rows, h, {'memoryGB': 14})
-        self.assertTrue(pairs[0]['available'])
-        self.assertFalse(pairs[0]['fitsNow'])
-        self.assertTrue(any(not p['available'] for p in pairs))
 
     def test_custom_slot_and_memory_limits_do_not_silently_use_defaults(self):
         with tempfile.TemporaryDirectory() as root:
@@ -223,170 +213,26 @@ class ReserveControllerTests(unittest.TestCase):
             {'DARKBLOOM_MEM_CAP_FRACTION': '0.8'},
         )
         self.assertIsNotNone(self.o.selection_budget(pair, self.o.live, self.o.raw))
-        # Voluntary pair tests (legacy combo mode) are still refused.
+        # A voluntary move (the Manager's) is still refused.
         self.assertIn('DARKBLOOM_MEM_CAP_FRACTION', self.o.combo_config_error())
 
 
-class CombinationControllerTests(unittest.TestCase):
+class PairControllerTests(unittest.TestCase):
     def setUp(self):
         controller_fixture.ControllerTests.setUp(self)
         del self.o.snapshot
         self.clock = patch('optimizer.time.time', side_effect=lambda: self.now)
         self.clock.start()
         self.o.live['hardware']['memoryAvailableGB'] = 40
-        self.o.state.update(startedAt=self.now - 100, endsAt=self.now + 100)
-        # Pair tests follow a seven-day test: a legacy strategy (the Manager takes these over).
-        self.o.state['demandPolicy'] = {**self.o.state['demandPolicy'], 'managerStrategy': 0}
 
     def tearDown(self):
         self.clock.stop()
         controller_fixture.ControllerTests.tearDown(self)
 
-    def queue(self):
-        return self.o.control_action(
-            {'action': 'schedule-combos', 'expectedControl': self.o.control_version()}, 'phone'
-        )
-
-    def fresh(self):
-        self.o.live['at'] = self.now
-        self.o.live['earnings']['updatedAt'] = self.now
-        self.o.identity_at = self.now
-        self.o.discovery_at = self.now
-        self.o.raw['written_at'] = self.now
-        self.o.read_state.return_value = copy.deepcopy(self.o.raw)
-        self.net.snapshot.return_value['capacity']['updatedAt'] = self.now
-
-    def test_queue_preserves_solo_test_and_survives_dashboard_restart(self):
-        before = {
-            k: copy.deepcopy(self.o.state[k])
-            for k in ('mode', 'models', 'startedAt', 'endsAt', 'expectedModel', 'lastSwitchAt')
-        }
-        version = self.o.control_version()
-        self.queue()
-        self.assertEqual({k: self.o.state[k] for k in before}, before)
-        self.assertEqual(self.o.state['comboPlan']['pairs'], [['a', 'b']])
-        self.assertNotEqual(version, self.o.control_version())
-        reopened = Optimizer(self.h, self.net, self.tmp.name, threading.Event(), Mock())
-        self.assertEqual(reopened.state['comboPlan'], self.o.state['comboPlan'])
-        self.o.runner.assert_not_called()
-
-    def test_reopening_waits_for_initial_observation_without_losing_either_phase(self):
-        self.queue()
-        for mode, status in (('week', 'queued'), ('combo', 'running')):
-            self.o.state['mode'] = mode
-            self.o.state['comboPlan']['status'] = status
-            self.o.save()
-            reopened = Optimizer(self.h, self.net, self.tmp.name, threading.Event(), Mock())
-            before = copy.deepcopy(reopened.state)
-            reopened.tick(self.now)
-            self.assertEqual(reopened.state, before)
-            self.assertEqual(reopened.status, 'waiting')
-            reopened.runner.assert_not_called()
-
-    def test_temporarily_missing_identity_waits_but_a_changed_identity_pauses(self):
-        self.queue()
-        self.o.live['device'] = ''
-        self.o.tick(self.now)
-        self.assertEqual(self.o.state['comboPlan']['status'], 'queued')
-        self.o.live['device'] = 'another-device'
-        self.o.tick(self.now)
-        self.assertEqual(self.o.state['mode'], 'observe')
-        self.assertEqual(self.o.state['comboPlan']['status'], 'cancelled')
-
-    def test_solo_deadline_transitions_once_to_its_queued_phase(self):
-        self.queue()
-        original_end = self.o.state['endsAt']
-        self.now = original_end + 1
-        self.fresh()
-        self.o.tick(self.now)
-        plan = self.o.state['comboPlan']
-        self.assertEqual(self.o.state['mode'], 'combo')
-        self.assertEqual(self.o.state['endsAt'], original_end)
-        self.assertEqual(plan['endsAt'] - plan['startedAt'], 604800)
-        self.assertEqual(plan['configurations'], ['a', selection_key(['a', 'b'])])
-        self.o.runner.assert_not_called()
-
-    def test_cancel_queued_phase_leaves_solo_test_running(self):
-        self.queue()
-        self.o.control_action(
-            {'action': 'cancel-combos', 'expectedControl': self.o.control_version()}, 'phone'
-        )
-        self.assertEqual(self.o.state['mode'], 'week')
-        self.assertEqual(self.o.state['comboPlan']['status'], 'cancelled')
-
-    def test_pause_or_external_change_cancels_follow_on(self):
-        self.queue()
-        self.o.action({'action': 'pause'})
-        self.assertEqual(self.o.state['comboPlan']['status'], 'cancelled')
-        self.o.state['mode'] = 'week'
-        self.queue()
-        self.o.read_options.return_value = ('external', [], {})
-        self.o.tick(self.now)
-        self.assertEqual(self.o.state['comboPlan']['status'], 'cancelled')
-
-    def test_stale_control_and_unknown_pair_cannot_schedule(self):
-        version = self.o.control_version()
-        self.queue()
-        with self.assertRaises(ValueError):
-            self.o.control_action({'action': 'schedule-combos', 'expectedControl': version})
-        with self.assertRaises(ValueError):
-            self.o.control_action(
-                {
-                    'action': 'schedule-combos',
-                    'pairs': [['a', 'missing']],
-                    'expectedControl': self.o.control_version(),
-                }
-            )
-
-    def test_changed_parent_test_cannot_activate_queued_phase(self):
-        self.queue()
-        self.o.state['startedAt'] -= 100
-        self.now = self.o.state['endsAt'] + 1
-        self.o.tick(self.now)
-        self.assertEqual(self.o.state['mode'], 'observe')
-        self.assertEqual(self.o.state['comboPlan']['status'], 'cancelled')
-
-    def test_pair_phase_completion_does_not_restart_the_provider(self):
-        self.queue()
-        self.now = self.o.state['endsAt'] + 1
-        self.o.tick(self.now)
-        self.fresh()
-        self.o.tick(self.now)
-        self.now = self.o.state['comboPlan']['endsAt'] + 1
-        self.o.tick(self.now)
-        self.assertEqual(self.o.state['mode'], 'observe')
-        self.assertEqual(self.o.state['comboPlan']['status'], 'completed')
-        self.o.runner.assert_not_called()
-
-    def test_missing_hardware_at_deadline_waits_without_cancelling(self):
-        self.queue()
-        self.now = self.o.state['endsAt'] + 1
-        self.fresh()
-        self.o.live['hardware']['memoryAvailableGB'] = None
-        self.o.tick(self.now)
-        self.assertEqual(self.o.state['comboPlan']['status'], 'queued')
-        self.assertEqual(self.o.state['mode'], 'week')
-        self.assertIn('waiting', self.o.detail)
-
     def test_pair_command_is_two_arguments_not_an_encoded_model(self):
         self.o.command(selection_key(['b', 'a']), ['--local-endpoint'], {})
         args = self.o.runner.call_args.args[0]
         self.assertEqual(args[-4:], ['--model', 'a', '--model', 'b'])
-
-    def test_delayed_load_failure_cancels_follow_on_in_either_phase(self):
-        for phase in ('week', 'combo'):
-            self.o.state['mode'] = 'week'
-            self.queue()
-            self.o.state['mode'] = phase
-            self.o.state['comboPlan']['status'] = 'running' if phase == 'combo' else 'queued'
-            self.o.state.update(lastSwitchAt=self.now - 10, rollbackModel='b')
-            self.o.raw['last_model_load_error'] = {'model': 'a', 'at': self.now - 2}
-            self.o.raw['warm_models'] = []
-            self.o.tick(self.now)
-            self.assertEqual(self.o.state['comboPlan']['status'], 'cancelled')
-            self.assertEqual(self.o.state['mode'], 'observe')
-            self.o.state['requestedModel'] = None
-            self.o.raw.pop('last_model_load_error')
 
     def test_recovery_can_restore_the_previous_pair_without_changing_its_members(self):
         key = selection_key(['a', 'b'])
@@ -413,10 +259,9 @@ class CombinationControllerTests(unittest.TestCase):
         self.o.switch('a', selection_key(['a', 'b']), 'acct', self.o.live['device'])
         self.o.command.assert_not_called()
 
-    def test_manual_switch_can_leave_a_pair_and_cancels_queued_automation(self):
+    def test_manual_switch_can_leave_a_pair(self):
         import uuid
 
-        self.queue()
         key = selection_key(['a', 'b'])
         self.o.raw.update(advertised_models=['b', 'a'])
         self.o.read_state.return_value = copy.deepcopy(self.o.raw)
@@ -433,7 +278,6 @@ class CombinationControllerTests(unittest.TestCase):
         )
         self.assertEqual(self.o.state['requestedModel'], 'a')
         self.assertEqual(self.o.state['mode'], 'observe')
-        self.assertEqual(self.o.state['comboPlan']['status'], 'cancelled')
 
 
 class PairWarmupTests(unittest.TestCase):

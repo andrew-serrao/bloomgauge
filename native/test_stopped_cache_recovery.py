@@ -117,15 +117,66 @@ class StoppedCacheTests(unittest.TestCase):
         self.assert_stopped_failure()
         self.assertIn('fresh hardware', self.o.state['manualResult']['detail'])
 
-    def test_sudo_denial_never_starts_and_keeps_shared_cooldown(self):
+    def listed(self, status):
+        self.permission.side_effect = lambda runner: {
+            'status': status,
+            'detail': 'Exact no-password permission verified.'
+            if status == 'ready'
+            else 'Approval is required.',
+            'checkedAt': time.time(),
+        }
+        self.o.manual_selection.permission = None
+
+    def deny(self, runner):
+        # sudo refuses because the permission is gone, and the listing taken next says so too
+        self.listed('required')
+        raise CacheRecoveryError(
+            'Automatic cache cleanup needs authorization on the Mac.', code='cache-permission'
+        )
+
+    def test_sudo_denial_never_starts_and_waits_for_the_permission(self):
+        self.cleanup.side_effect = self.deny
+        self.run_selected()
+        self.assert_stopped_failure()
+        record = self.o.state['cacheRecovery']
+        self.assertEqual((record['status'], record['code']), ('failed', 'cache-permission'))
+        self.assertIn('authorization', self.o.state['manualResult']['detail'])
+        r = self.row()
+        self.assertFalse(r['canStart'])
+        self.assertIsNone(r['cacheRecovery']['retryAt'])  # held by the permission, not a timer
+
+    def test_sudo_refusal_with_permission_on_is_a_command_failure_that_keeps_the_limit(self):
         self.cleanup.side_effect = CacheRecoveryError(
             'Automatic cache cleanup needs authorization on the Mac.', code='cache-permission'
         )
         self.run_selected()
         self.assert_stopped_failure()
-        self.assertEqual(self.o.state['cacheRecovery']['status'], 'failed')
-        self.assertIn('authorization', self.o.state['manualResult']['detail'])
+        record = self.o.state['cacheRecovery']
+        self.assertEqual((record['status'], record['code']), ('failed', 'cache-command'))
+        detail = self.o.state['manualResult']['detail']
+        self.assertIn('although the permission is on', detail)
+        self.assertNotIn('authorization', detail)
+        r = self.row()
+        self.assertFalse(r['canStart'])
+        self.assertIsNotNone(r['cacheRecovery']['retryAt'])  # no retry loop
+        self.cleanup.assert_called_once()
+
+    def test_permission_failure_is_no_cooldown_once_the_permission_is_on(self):
+        self.cleanup.side_effect = self.deny
+        self.run_selected()
+        self.assert_stopped_failure()
         self.assertFalse(self.row()['canStart'])
+        # Enabled on the Mac. The purge never ran, so nothing waits out ten minutes or a session.
+        self.listed('ready')
+        r = self.row()
+        self.assertTrue(r['canStart'])
+        self.assertTrue(r['cacheRecovery']['canAttempt'])
+        self.assertIsNone(r['cacheRecovery']['retryAt'])
+        self.cleanup.side_effect = None
+        self.run_selected()
+        self.assertEqual(self.cleanup.call_count, 2)
+        self.assertEqual(self.o.state['manualResult']['status'], 'completed')
+        self.assertEqual(len(self.provider_calls()), 1)
 
     def test_permission_required_or_unknown_disables_only_memory_recovery(self):
         for status in ['required', 'unknown']:
@@ -139,6 +190,7 @@ class StoppedCacheTests(unittest.TestCase):
             self.assertFalse(r['canStart'])
             self.assertFalse(r['cacheRecovery']['canAttempt'])
             self.assertIn('permission', r['startReason'])
+            self.assertIn('Model & service details', r['cacheRecovery']['detail'])  # P-6
             self.o.live['hardware']['memoryAvailableGB'] = 40
             self.assertTrue(self.row()['canStart'])
             self.o.live['hardware']['memoryAvailableGB'] = 20
@@ -154,6 +206,8 @@ class StoppedCacheTests(unittest.TestCase):
         self.run_worker()
         self.assert_stopped_failure()
         self.cleanup.assert_not_called()
+        self.assertIn('Model & service details', self.o.state['manualResult']['detail'])  # P-6
+        self.assertNotEqual((self.o.state.get('cacheRecovery') or {}).get('status'), 'running')  # review, Oct 24
 
     def test_running_recovery_cooldown_is_shared_with_stopped_start(self):
         self.o.state['cacheRecovery'] = {
@@ -165,6 +219,17 @@ class StoppedCacheTests(unittest.TestCase):
         self.assertGreater(self.row()['cacheRecovery']['retryAt'], time.time())
         self.o.state['cacheRecovery']['at'] = time.time() - 601
         self.assertTrue(self.row()['canStart'])
+
+    def test_a_not_needed_record_is_no_cooldown(self):
+        # P-5 (Oct 24): a check that found nothing to clean held the next start for ten minutes.
+        self.o.state['cacheRecovery'] = {
+            'session': 'previous-check',
+            'at': time.time() - 100,
+            'status': 'not-needed',
+        }
+        r = self.row()
+        self.assertTrue(r['canStart'])
+        self.assertIsNone(r['cacheRecovery']['retryAt'])
 
     def test_insufficient_unknown_or_nonfinite_file_cache_never_authorizes_attempt(self):
         for cache in [None, -1, 0, 1, float('nan'), True]:

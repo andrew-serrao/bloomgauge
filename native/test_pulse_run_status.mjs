@@ -16,6 +16,12 @@ const base = () => ({
   busy: false,
   detail: 'Keeping the current model.',
   warmup: { status: 'ready' },
+  // run_view (beta 58): demandAuto is only {enabled, runs: []}.
+  demandAuto: { enabled: true, runs: [] },
+});
+// What build 57 still sends: a running trial, its review and a paid alternative.
+const legacyTrial = () => ({
+  ...base(),
   demandAuto: {
     enabled: true,
     trial: {
@@ -26,6 +32,17 @@ const base = () => ({
       warmSeconds: 600,
       trialMinutes: 20,
     },
+    spikeReview: {
+      runId: 29,
+      status: 'return',
+      reason: 'Checking the incumbent.',
+    },
+    paidAlternative: {
+      model: 'gemma',
+      eligible: false,
+      reason: 'Memory safety margin is not available.',
+      at: now,
+    },
     runs: [
       {
         id: 29,
@@ -33,67 +50,32 @@ const base = () => ({
         decision: {
           explorationTrigger: 'demand_spike',
           reason: 'Sustained exceptional demand.',
+          trialResolution: { status: 'inconclusive', reason: 'Old review' },
         },
       },
     ],
   },
 });
-test('shows actual trial type, paid-data purpose and covered warm progress', () => {
-  const d = base();
-  let badge = pulseRunStatus(d, session, now);
-  assert.equal(badge.label, 'Demand-spike trial');
-  assert.equal(badge.progress, '10.0 / 20 warm min');
-  assert.equal(
-    badge.reason,
-    'Why this trial started: Sustained exceptional demand.',
-  );
-  d.demandAuto.runs[0].decision.explorationTrigger = 'baseline_learning';
-  assert.equal(pulseRunStatus(d, session, now).label, 'Baseline trial');
+test('a Manager run reads as a normal run', () => {
+  const r = pulseRunStatus(base(), session, now);
+  assert.equal(r.label, 'Normal run');
+  assert.equal(r.tone, 'normal');
+  assert.equal(r.detail, 'Keeping the current model.');
 });
-test('a completed trial is normal, but an unresolved return comparison stays visible', () => {
-  const d = base();
-  d.demandAuto.trial.status = 'productive';
-  assert.equal(pulseRunStatus(d, session, now).label, 'Normal run');
-  assert.equal(pulseRunStatus(d, session, now).progress, 'Trial finished');
-  d.demandAuto.spikeReview = {
-    runId: 29,
-    status: 'return',
-    reason: 'Checking the incumbent.',
-  };
-  assert.equal(pulseRunStatus(d, session, now).progress, 'Evaluating return');
-  d.demandAuto.spikeReview.status = 'keep';
-  assert.equal(pulseRunStatus(d, session, now).label, 'Normal run');
+test('trial, review and paid-alternative fields from older builds are ignored', () => {
+  const r = pulseRunStatus(legacyTrial(), session, now);
+  assert.equal(r.label, 'Normal run');
+  assert.equal(r.tone, 'normal');
+  assert.equal(r.progress, undefined);
+  assert.equal(r.reason, undefined);
+  assert.equal('alternative' in r, false);
 });
-test('settling is distinct from collecting warm minutes', () => {
-  const d = base();
-  d.demandAuto.trial.status = 'settling';
-  assert.equal(pulseRunStatus(d, session, now).progress, 'Settling credits');
-});
-test('old trial, preview opportunity and unrelated review cannot label a new run', () => {
-  const d = base();
-  d.demandAuto.trial.current = false;
-  d.demandAuto.kind = 'explore';
-  d.demandAuto.target = 'other';
-  assert.equal(pulseRunStatus(d, session, now).label, 'Normal run');
-  d.demandAuto.trial.current = true;
-  d.demandAuto.trial.status = 'productive';
-  d.demandAuto.spikeReview = { runId: 28, status: 'return' };
-  assert.equal(pulseRunStatus(d, session, now).label, 'Normal run');
-});
-test('paused automation and explicit scheduled modes have independent labels', () => {
+test('paused automation has its own label', () => {
   const d = base();
   d.mode = 'observe';
   assert.equal(pulseRunStatus(d, session, now).label, 'Automatic control off');
-  d.mode = 'week';
-  assert.equal(pulseRunStatus(d, session, now).label, 'Scheduled model test');
-  d.mode = 'combo';
-  d.currentModels = ['nemotron', 'gemma'];
-  assert.equal(
-    pulseRunStatus(d, { ...session, models: ['gemma', 'nemotron'] }, now).label,
-    'Model-pair test',
-  );
 });
-test('queued, switching, recovery and warming override old trial progress', () => {
+test('queued, switching, recovery and warming override a normal run', () => {
   const d = base();
   d.requestedModel = 'gemma';
   assert.equal(pulseRunStatus(d, session, now).label, 'Switch queued');
@@ -109,7 +91,7 @@ test('queued, switching, recovery and warming override old trial progress', () =
     'Model warming / not ready',
   );
 });
-test('missing, stale or future readings never claim a normal or active trial', () => {
+test('missing, stale or future readings never claim a normal run', () => {
   for (const value of [
     null,
     {},
@@ -181,110 +163,4 @@ test('three-model reporting does not need the optimizer response to describe the
     pulseRunStatus(null, { ...s, status: 'ended' }, now, reporting).label,
     'Run status unavailable',
   );
-});
-
-test('ordinary completed trial waiting for fresh evidence remains on hold until resolved', () => {
-  const d = base();
-  d.demandAuto.runs[0].decision.explorationTrigger = 'idle_escape';
-  d.demandAuto.trial.status = 'productive';
-  d.demandAuto.spikeReview = {
-    runId: 29,
-    status: 'waiting',
-    ordinary: true,
-    reason: 'Missing fresh earnings',
-  };
-  assert.equal(pulseRunStatus(d, session, now).label, 'Model trial');
-  assert.equal(pulseRunStatus(d, session, now).progress, 'Review on hold');
-  assert.equal(
-    pulseRunStatus(d, session, now).detail,
-    'Missing fresh earnings',
-  );
-  d.demandAuto.spikeReview.status = 'keep';
-  d.demandAuto.runs[0].decision.trialResolution = {
-    reason: 'Covered elapsed earnings remain competitive',
-  };
-  assert.equal(pulseRunStatus(d, session, now).label, 'Normal run');
-  assert.equal(
-    pulseRunStatus(d, session, now).detail,
-    'Covered elapsed earnings remain competitive',
-  );
-});
-
-test('terminal inconclusive comparison does not stay an active trial or imply an improvement', () => {
-  const d = base();
-  d.demandAuto.trial.status = 'productive';
-  d.demandAuto.runs[0].decision.trialResolution = {
-    status: 'inconclusive',
-    reason:
-      'Entry comparison was unavailable. Continue checking safe alternatives.',
-  };
-  d.demandAuto.spikeReview = {
-    runId: 29,
-    status: 'waiting',
-    reason: 'Old review state',
-  };
-  d.demandAuto.paidAlternative = {
-    model: 'gemma',
-    eligible: false,
-    reason: 'Memory safety margin is not available.',
-    at: now,
-  };
-  const r = pulseRunStatus(d, session, now);
-  assert.equal(r.label, 'Trial ended');
-  assert.equal(r.progress, 'Inconclusive');
-  assert.equal(r.tone, 'notice');
-  assert.match(r.detail, /Entry comparison was unavailable/);
-  assert.equal(r.alternative.model, 'gemma');
-  assert.match(r.alternative.reason, /Memory/);
-  assert.match(r.reason, /Why this trial started/);
-});
-
-test('alternative blocker is omitted when stale, malformed, unrelated or automation is paused', () => {
-  const d = base();
-  const a = {
-    model: 'gemma',
-    eligible: false,
-    reason: 'Memory safety margin is not available.',
-    at: now,
-  };
-  for (const change of [
-    { at: now - 46 },
-    { at: now + 6 },
-    { at: NaN },
-    { model: null },
-    { eligible: 'false' },
-    { reason: [] },
-  ]) {
-    d.demandAuto.paidAlternative = { ...a, ...change };
-    assert.equal(pulseRunStatus(d, session, now).alternative, undefined);
-  }
-  d.demandAuto.paidAlternative = a;
-  d.mode = 'observe';
-  assert.equal(pulseRunStatus(d, session, now).alternative, undefined);
-  d.mode = 'demand';
-  d.demandAuto.trial.current = false;
-  assert.equal(pulseRunStatus(d, session, now).alternative, undefined);
-  d.demandAuto.trial.current = true;
-  assert.equal(
-    pulseRunStatus(d, { ...session, models: ['another'] }, now).alternative,
-    undefined,
-  );
-});
-
-test('persisted terminal resolution outranks incomplete raw observation status', () => {
-  for (const raw of ['running', 'settling'])
-    for (const status of ['keep', 'inconclusive']) {
-      const d = base();
-      d.demandAuto.trial.status = raw;
-      d.demandAuto.runs[0].decision.trialResolution = {
-        status,
-        reason: 'Persisted terminal review',
-      };
-      const r = pulseRunStatus(d, session, now);
-      assert.equal(
-        r.progress,
-        status === 'keep' ? 'Trial finished' : 'Inconclusive',
-      );
-      assert.notEqual(r.tone, 'trial');
-    }
 });

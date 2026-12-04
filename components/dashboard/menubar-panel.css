@@ -1,0 +1,538 @@
+/* The menu bar panel (1.62; components/dashboard/menubar-panel.tsx, menubar.html): the small
+   window under the flower. Colours are the shared theme tokens (app/theme-palette.css), so it
+   follows BloomGauge's Appearance setting; dark first, like the app. This page has no Tailwind
+   and no app shell, so it carries its own tiny reset. 340 px wide (native/MenuBarPanel.swift
+   sets the same width); the height is whatever the content is, up to what the screen allows. */
+html,
+body {
+  margin: 0;
+  background: var(--c-11161e);
+  color: var(--c-eef2f8);
+  color-scheme: dark;
+}
+html[data-theme='light'] {
+  color-scheme: light;
+}
+body {
+  overflow: hidden;
+  font:
+    14px/1.4 -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI',
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+
+.mb,
+.mb *,
+.mb *::before,
+.mb *::after {
+  box-sizing: border-box;
+}
+.mb {
+  --mb-bg: var(--c-11161e);
+  --mb-inner: var(--c-171d27);
+  --mb-border: var(--c-26303d);
+  --mb-fg: var(--c-eef2f8);
+  --mb-muted: var(--c-93a0b4);
+  --mb-mint: var(--c-82efb5);
+  --mb-on-mint: var(--c-07130c);
+  --mb-purple: var(--c-bda8ff);
+  --mb-gold: var(--c-f3c57e);
+  --mb-red: var(--c-ff8d88);
+  width: 340px;
+  max-width: 100%;
+  height: 100vh;
+  overflow-x: hidden;
+  overflow-y: auto;
+  background: var(--mb-bg);
+  color: var(--mb-fg);
+}
+.mb button {
+  font: inherit;
+  color: inherit;
+}
+.mb button:focus-visible {
+  outline: 2px solid var(--mb-mint);
+  outline-offset: 2px;
+}
+.mb-in {
+  display: block;
+}
+
+/* ---- the top: the state in the menu's own words ---- */
+.mb-hd {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 16px 12px;
+}
+.mb-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  --t: var(--mb-mint);
+  background: var(--t);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--t) 22%, transparent);
+}
+.mb-dot[data-tone='gold'] {
+  --t: var(--mb-gold);
+}
+.mb-dot[data-tone='red'] {
+  --t: var(--mb-red);
+}
+.mb-dot[data-tone='work'] {
+  --t: var(--mb-purple);
+}
+.mb-dot[data-tone='off'] {
+  --t: var(--mb-muted);
+  box-shadow: none;
+  opacity: 0.8;
+}
+.mb-who {
+  flex: 1;
+  min-width: 0;
+}
+.mb-who strong {
+  display: block;
+  font-size: 14px;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.mb-who span {
+  display: block;
+  font-size: 12px;
+  color: var(--mb-muted);
+  overflow-wrap: anywhere;
+}
+.mb-pill {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid var(--mb-gold);
+  border-radius: 999px;
+  color: var(--mb-gold);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.mb-end {
+  flex: none;
+  padding: 8px 4px;
+  border: 0;
+  background: none;
+  color: var(--mb-mint);
+  font-size: 14px;
+  cursor: pointer;
+}
+.mb-end:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.mb-alert {
+  margin: 0 16px 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--mb-red);
+  border-radius: 10px;
+  color: var(--mb-red);
+  font-size: 14px;
+}
+
+/* ---- earnings: Today, Now, Balance and the clock-hour bars ---- */
+.mb-earn {
+  display: grid;
+  gap: 12px;
+  padding: 2px 16px 12px;
+}
+.mb-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+.mb-eyebrow {
+  color: var(--mb-muted);
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.mb-today {
+  margin-top: 2px;
+  font-size: 34px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+}
+.mb-side {
+  display: grid;
+  gap: 2px;
+  padding-bottom: 2px;
+  color: var(--mb-muted);
+  font-size: 12px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.mb-side b {
+  color: var(--mb-fg);
+  font-weight: 600;
+}
+.mb-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  height: 36px;
+}
+.mb-bars button {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 3px 3px 1px 1px;
+  background: color-mix(in srgb, var(--mb-mint) 62%, transparent);
+  cursor: pointer;
+}
+.mb-bars button.cur {
+  border: 1px dashed var(--mb-mint);
+  border-bottom: 0;
+  background: transparent;
+}
+.mb-bars button.gap {
+  background: color-mix(in srgb, var(--mb-muted) 30%, transparent);
+}
+.mb-bars button[aria-pressed='true'] {
+  background: var(--mb-mint);
+}
+.mb-cap {
+  min-height: 15px;
+  color: var(--mb-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.mb-shared {
+  margin-top: 4px;
+}
+
+/* ---- sections ---- */
+.mb-sec {
+  display: grid;
+  gap: 8px;
+  padding: 12px 16px 12px;
+  border-top: 1px solid var(--mb-border);
+}
+.mb-list {
+  /* A column, not a grid: in the 250px scroller a grid row could end shorter than its text, so a
+     two-line row spilled over the next one (Oct 30). */
+  display: flex;
+  flex-direction: column;
+  max-height: 250px;
+  overflow-y: auto;
+  border: 1px solid var(--mb-border);
+  border-radius: 10px;
+}
+.mb-opt {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 40px;
+  padding: 4px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--mb-border);
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+.mb-opt:last-child {
+  border-bottom: 0;
+}
+.mb-opt[aria-pressed='true'] {
+  background: var(--mb-inner);
+}
+.mb-opt:disabled {
+  cursor: not-allowed;
+}
+.mb-opt:disabled .mb-nm {
+  opacity: 0.6;
+}
+.mb-tick {
+  flex: none;
+  width: 14px;
+  color: var(--mb-mint);
+  font-weight: 600;
+}
+.mb-nm {
+  display: grid;
+  flex: 1;
+  /* The name keeps room for whole words; a long estimate wraps instead (Oct 30: the source tag
+     squeezed "Gemma 4 26B" to one letter per line). */
+  min-width: 7.5em;
+  overflow-wrap: break-word;
+}
+.mb-nm small {
+  color: var(--mb-muted);
+  font-size: 11px;
+  line-height: 1.3;
+}
+.mb-pay {
+  flex: 0 1 auto;
+  color: var(--mb-muted);
+  font-size: 12px;
+  line-height: 1.3;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.mb-chip {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid var(--mb-border);
+  border-radius: 999px;
+  color: var(--mb-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* ---- the Confirm bar: what happens, then Cancel and Confirm ---- */
+.mb-confirm {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--mb-border);
+  border-radius: 10px;
+  background: var(--mb-inner);
+  -webkit-user-select: text;
+  user-select: text;
+}
+.mb-confirm p {
+  margin: 0;
+  font-size: 14px;
+}
+.mb-confirm p.mb-err {
+  color: var(--mb-red);
+  font-size: 14px;
+}
+.mb-confirm p.mb-note {
+  color: var(--mb-gold);
+  font-size: 13px;
+}
+.mb-two {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.mb-btn {
+  min-height: 38px;
+  padding: 8px 8px;
+  border: 1px solid var(--mb-border);
+  border-radius: 10px;
+  background: var(--mb-bg);
+  font-size: 14px;
+  line-height: 1.25;
+  text-align: center;
+  cursor: pointer;
+}
+.mb-btn[aria-pressed='true'] {
+  border-color: var(--mb-mint);
+}
+.mb-btn.primary {
+  border-color: var(--mb-mint);
+  background: var(--mb-mint);
+  color: var(--mb-on-mint);
+  font-weight: 600;
+}
+.mb-btn.wide {
+  width: 100%;
+}
+.mb-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.mb-btn .mb-spin {
+  display: inline-block;
+  margin-right: 8px;
+  vertical-align: -3px;
+}
+
+/* ---- the mode: Manual, Manager, Autopilot ---- */
+.mb-seg {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  padding: 4px;
+  border: 1px solid var(--mb-border);
+  border-radius: 10px;
+  background: var(--mb-inner);
+}
+.mb-seg button {
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: var(--mb-muted);
+  font-size: 14px;
+  cursor: pointer;
+}
+.mb-seg button[aria-pressed='true'] {
+  border-color: var(--mb-border);
+  background: var(--mb-bg);
+  color: var(--mb-fg);
+  font-weight: 600;
+}
+.mb-seg button[data-preview='true'] {
+  border-color: var(--mb-mint);
+  color: var(--mb-fg);
+}
+.mb-seg button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ---- a switch under way: six small dots and what is happening ---- */
+.mb-strip {
+  --c: var(--mb-purple);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 12px;
+  border: 1px solid color-mix(in srgb, var(--c) 45%, var(--mb-border));
+  border-radius: 10px;
+  background: var(--mb-bg);
+}
+.mb-strip[data-tone='ok'] {
+  --c: var(--mb-mint);
+}
+.mb-strip[data-tone='bad'] {
+  --c: var(--mb-red);
+}
+.mb-strip[data-tone='hold'] {
+  --c: var(--mb-gold);
+}
+.mb-strip[data-tone='idle'] {
+  --c: var(--mb-muted);
+}
+.mb-strip-text {
+  display: grid;
+  flex: 1;
+  gap: 1px;
+  min-width: 0;
+}
+.mb-strip-text b {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-wrap: balance;
+}
+.mb-strip-text span {
+  color: var(--mb-muted);
+  font-size: 12px;
+}
+.mb-mini,
+.mb-mini-cell {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+.mb-mini i {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--mb-border);
+  border-radius: 50%;
+}
+.mb-mini u {
+  width: 7px;
+  height: 2px;
+  background: var(--mb-border);
+}
+.mb-mini i[data-s='ok'] {
+  border-color: var(--mb-mint);
+  background: var(--mb-mint);
+}
+.mb-mini i[data-s='bad'] {
+  border-color: var(--mb-red);
+  background: var(--mb-red);
+}
+.mb-mini i[data-s='held'] {
+  border-color: var(--mb-gold);
+  background: var(--mb-gold);
+}
+.mb-mini i[data-s='active'] {
+  border-color: var(--mb-purple);
+  background: color-mix(in srgb, var(--mb-purple) 35%, transparent);
+}
+.mb-mini i[data-s='na'] {
+  border-style: dashed;
+  opacity: 0.7;
+}
+.mb-mini u[data-s='ok'] {
+  background: var(--mb-mint);
+}
+
+.mb-wait {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--mb-muted);
+  font-size: 14px;
+}
+.mb-spin {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--mb-border);
+  border-top-color: var(--mb-mint);
+  border-radius: 50%;
+  animation: mb-spin 0.9s linear infinite;
+}
+@keyframes mb-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ---- the bottom ---- */
+.mb-ft {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px 4px 16px;
+  border-top: 1px solid var(--mb-border);
+}
+.mb-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 2px;
+  border: 0;
+  background: none;
+  color: var(--mb-mint);
+  font-size: 14px;
+  cursor: pointer;
+}
+.mb-more {
+  margin-left: auto;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--mb-muted);
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+}
+.mb-more:hover {
+  background: var(--mb-inner);
+  color: var(--mb-fg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mb-spin {
+    animation: none;
+  }
+}

@@ -12,48 +12,62 @@ import {
   type RefObject,
 } from 'react';
 import {
+  ChartLine,
   CircleDollarSign,
   SlidersHorizontal,
   Ellipsis,
-  Laptop,
 } from 'lucide-react';
 import { ScreenErrorBoundary } from './screen-error';
 import { setSupportContext } from '@/lib/support-issues';
 import { bindMobileViewport } from '@/lib/mobile-viewport';
-import { WebsiteLinks } from './website-links';
-import { AppearanceSetting } from './theme-toggle';
+import { countFeature, countScreen } from '@/lib/feature-counts';
+import {
+  legacyScreen,
+  legacyTab,
+  splitScreenTarget,
+} from '@/lib/legacy-screens';
+import { scrollWhenShown } from '@/lib/scroll-when-shown';
+import { tourText } from '@/lib/tour-content';
+import { pagesForMode, type ViewMode } from '@/lib/view-mode';
+import { useViewMode } from '@/lib/view-mode-store';
+import { TourHubRow } from './tour';
+import { FoldRow, NavRow, StdRows } from './std-rows';
 
 const appSections = [
   {
     id: 'earnings',
     label: 'Earnings',
     icon: CircleDollarSign,
+    // 1.63: the first page is the home (`overview`, "Overview" since Oct 20 so it doesn't read like All Macs); "Earnings detail" is the old
+    // Charts page (id unchanged); "All Macs" is the old My Macs tab, folded in.
     pages: [
       ['overview', 'Overview'],
-      ['charts', 'Charts'],
-      ['credits', 'Credits'],
-      ['target', 'Target'],
+      ['charts', 'Earnings detail'],
+      ['machines', 'All Macs'],
     ],
   },
   {
-    id: 'optimizer',
-    label: 'Optimizer',
+    id: 'models',
+    // "Control" since 1.60 (Andrew, Oct 14: "I think control is fine"); the id stays.
+    // Since 1.63 Analysis is its own tab (below), no longer a page here.
+    label: 'Control',
     icon: SlidersHorizontal,
     pages: [
-      ['test', 'Overview'],
-      ['switch', 'Model controls'],
-      ['demand', 'Demand'],
-      ['results', 'History'],
-      ['optimizer-tools', 'Manage'],
-      ['pairs', 'Pair tests'],
-      ['diagnostics', 'Diagnostics'],
+      ['now', 'Now'],
+      ['rule', 'Manager Switching Rules'],
     ],
   },
   {
-    id: 'machines',
-    label: 'My Macs',
-    icon: Laptop,
-    pages: [['machines', 'My Macs']],
+    // 1.63 (Andrew, Oct 18): Models (the `history` page since 1.61), Network and Activity, the
+    // last two from More. Oct 19: Demand and Network are one tab, Network.
+    id: 'analysis',
+    label: 'Analysis',
+    icon: ChartLine,
+    pages: [
+      ['history', 'Models'],
+      ['network', 'Network'],
+      ['activity', 'Activity'],
+    ],
   },
   {
     id: 'more',
@@ -61,53 +75,63 @@ const appSections = [
     icon: Ellipsis,
     pages: [
       ['tools', 'More'],
-      ['hardware', 'Hardware'],
-      ['energy', 'Energy'],
-      ['throughput', 'Throughput'],
+      ['this-mac', 'This Mac'],
+      ['why', 'Why not earning?'],
+      ['help', 'Help'],
+      ['settings', 'Settings'],
+      // Advanced (one closed row on the More hub): ids unchanged from earlier builds.
+      ['diagnostics', 'Diagnostics'],
       ['processes', 'Processes'],
-      ['sessions', 'Sessions'],
-      ['reputation', 'Reputation'],
-      ['access', 'Phone access'],
       ['sources', 'Sources'],
-      ['guide', 'Guide'],
-      ['support', 'Help & feedback'],
-      ['plan', 'About BloomGauge'],
-      ['workload', 'Workload'],
-      ['traffic', 'Network traffic'],
-      ['fleet', 'Network fleet'],
-      ['community', 'Community'],
     ],
   },
 ] as const;
 export type Screen = (typeof appSections)[number]['pages'][number][0];
+/** A screen, or a card on it the page scrolls to (and opens, when it folds): `charts#credits`. */
+export type ScreenTarget = Screen | `${Screen}#${string}`;
+/** More › Advanced: reached from the hub's closed row, never from the tab strip. */
+export const advancedScreens: readonly Screen[] = [
+  'diagnostics',
+  'processes',
+  'sources',
+];
+// Screens only some builds have ("Why not earning?" is Guardian's, private for now): listed
+// and reachable once optional-parts.tsx finds their module, which it does before the first
+// render.
+const optionalScreens: readonly Screen[] = ['why'];
+const enabledScreens = new Set<Screen>();
+export function enableScreen(screen: Screen) {
+  enabledScreens.add(screen);
+}
+const hasScreen = (id: Screen) =>
+  !optionalScreens.includes(id) || enabledScreens.has(id);
+/** This build has the screen ("Why not earning?" only where Guardian is). */
+export const screenAvailable = (id: Screen) => hasScreen(id);
 const validScreen = (value: string | null): value is Screen =>
-  appSections.some((section) => section.pages.some(([id]) => id === value));
+  appSections.some((section) =>
+    section.pages.some(([id]) => id === value && hasScreen(id)),
+  );
 const sectionFor = (screen: Screen) =>
   appSections.find((s) => s.pages.some(([id]) => id === screen))!;
+/** Which mounted tab content renders the screen (app/page.tsx <TabsContent>): the Models
+ * tab's data (`optimizer`; Network reads its labels and When it pays) or the Mac
+ * snapshot (`mac`). */
 const parentFor = (screen: Screen) =>
-  [
-    'test',
-    'results',
-    'optimizer-tools',
-    'switch',
-    'pairs',
-    'diagnostics',
-  ].includes(screen)
+  ['now', 'history', 'network', 'rule', 'diagnostics'].includes(screen)
     ? 'optimizer'
-    : ['demand', 'traffic', 'fleet'].includes(screen)
-      ? 'network'
-      : screen === 'community'
-        ? 'community'
-        : 'mac';
-const primaryPages = (screen: Screen) => {
+    : 'mac';
+/** The sub-tab strip: Earnings, Control and Analysis show their pages (Simple drops some, see
+ * lib/view-mode.ts); More shows none (its hub lists them, and every More screen has a
+ * "← More" button instead). */
+const primaryPages = (screen: Screen, mode: ViewMode) => {
   const section = sectionFor(screen);
-  return section.id === 'earnings' || section.id === 'machines'
-    ? section.pages
-    : section.id === 'optimizer'
-      ? section.pages.filter(([id]) =>
-          ['test', 'demand', 'results'].includes(id),
-        )
-      : [];
+  return section.id === 'more'
+    ? []
+    : pagesForMode(
+        section.pages as readonly (readonly [Screen, string])[],
+        mode,
+        screen,
+      );
 };
 const subscribe = (change: () => void) => {
   const media = window.matchMedia('(max-width: 680px)');
@@ -115,11 +139,16 @@ const subscribe = (change: () => void) => {
   return () => media.removeEventListener('change', change);
 };
 const mobileSnapshot = () => window.matchMedia('(max-width: 680px)').matches;
+/** The card a navigation asked for (`screen#section`); `nonce` changes per request so a
+ * folded card opens again when asked again. */
+type SectionRequest = { screen: Screen; id: string; nonce: number };
 type Navigation = {
   mobile: boolean;
   screen: Screen;
   tab: string;
-  navigate: (screen: Screen) => void;
+  /** The last card asked for by a navigation (`charts#credits`), if any. */
+  section: SectionRequest | null;
+  navigate: (target: ScreenTarget) => void;
   selectTab: (tab: string) => void;
   visible: (screen: Screen) => boolean;
   selectSection: (section: (typeof appSections)[number]) => void;
@@ -129,22 +158,84 @@ const Context = createContext<Navigation | null>(null);
 export const useAppNavigation = () => useContext(Context)!;
 const ScreenActivity = createContext(true);
 export const useScreenActive = () => useContext(ScreenActivity);
+/** A changing number each time a navigation asks for this card (0 until it does), so a card
+ * that folds can open itself: `useEffect(() => { if (asked) setOpen(true); }, [asked])`. */
+export function useRequestedSection(id: string): number {
+  const { section } = useAppNavigation();
+  return section?.id === id ? section.nonce : 0;
+}
+
+/** A closed row that opens itself when a navigation asks for its id (`activity#sessions`).
+ * What it holds mounts only while it is open. */
+export function RequestedDetails({
+  id,
+  summary,
+  className = '',
+  children,
+}: {
+  id: string;
+  summary: ReactNode;
+  className?: string;
+  children: ReactNode;
+}) {
+  const asked = useRequestedSection(id);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (asked) setOpen(true);
+  }, [asked]);
+  return (
+    <details
+      id={id}
+      className={`advanced-analysis ${className}`}
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>{summary}</summary>
+      {open && children}
+    </details>
+  );
+}
+
+/** The screen (and card) a target of any age opens now, or null when the screen is not in
+ * this build. */
+function resolveTarget(target: string | null): {
+  screen: Screen;
+  section: string | null;
+} | null {
+  const moved = legacyScreen(target);
+  if (moved == null) return null;
+  const { screen, section } = splitScreenTarget(moved);
+  return validScreen(screen) ? { screen, section } : null;
+}
 
 export function AppNavigationProvider({ children }: { children: ReactNode }) {
   const mobile = useSyncExternalStore(subscribe, mobileSnapshot, () => false);
-  const [screen, setScreen] = useState<Screen>(() => {
+  const [initial] = useState<{ screen: Screen; section: string | null }>(() => {
     try {
-      const requested = new URLSearchParams(window.location.search).get(
-        'screen',
+      // Ids from earlier builds (lib/legacy-screens) open their new home. A URL fragment
+      // names a card on the screen (the menu bar's "Set up Test my Mac…", Guide links).
+      const fragment = window.location.hash.replace(/^#/, '') || null;
+      const requested = resolveTarget(
+        new URLSearchParams(window.location.search).get('screen'),
       );
-      if (validScreen(requested)) return requested;
-      const saved = sessionStorage.getItem('bloom-screen');
-      if (validScreen(saved)) return saved;
+      if (requested)
+        return {
+          screen: requested.screen,
+          section: requested.section ?? fragment,
+        };
+      const saved = resolveTarget(sessionStorage.getItem('bloom-screen'));
+      if (saved) return { screen: saved.screen, section: saved.section };
     } catch {
       /* Private browsing may disable preference storage. */
     }
-    return 'overview';
+    return { screen: 'overview', section: null };
   });
+  const [screen, setScreen] = useState<Screen>(initial.screen);
+  const [section, setSection] = useState<SectionRequest | null>(() =>
+    initial.section
+      ? { screen: initial.screen, id: initial.section, nonce: 1 }
+      : null,
+  );
   const positions = useRef<Record<string, number>>({});
   const lastPages = useRef<Record<string, Screen>>({});
   const pendingScroll = useRef<number | null>(null);
@@ -158,29 +249,42 @@ export function AppNavigationProvider({ children }: { children: ReactNode }) {
     });
   const tab = parentFor(screen);
   useEffect(() => setSupportContext(screen), [screen]);
-  function navigate(next: Screen) {
+  // Anonymous feature counts: one visit per screen shown (lib/feature-counts.ts).
+  useEffect(() => countScreen(screen), [screen]);
+  // The card asked for, scrolled into view once its screen shows it (it may fold or load).
+  useEffect(() => {
+    if (!section) return;
+    scrollWhenShown(() => document.getElementById(section.id));
+  }, [section]);
+  function navigate(requested: ScreenTarget) {
+    // An old id from a notification, a Guide link or a peer still opens its new home.
+    const target = resolveTarget(requested) ?? {
+      screen: splitScreenTarget(requested).screen as Screen,
+      section: splitScreenTarget(requested).section,
+    };
+    const next = target.screen;
     positions.current[screen] = readScroll();
     lastPages.current[sectionFor(screen).id] = screen;
+    if (target.section)
+      setSection((previous) => ({
+        screen: next,
+        id: target.section!,
+        nonce: (previous?.nonce ?? 0) + 1,
+      }));
     if (next === screen) {
       pendingScroll.current = null;
-      moveScroll(0);
+      if (!target.section) moveScroll(0);
     } else {
-      pendingScroll.current = positions.current[next] ?? 0;
+      pendingScroll.current = target.section
+        ? 0
+        : (positions.current[next] ?? 0);
       setScreen(next);
     }
   }
+  // Tab keys of any age (lib/legacy-screens legacyTabs) open the screen they mean now.
   function selectTab(next: string) {
-    const destination = (
-      {
-        mac: 'overview',
-        optimizer: 'test',
-        network: 'demand',
-        community: 'community',
-        workload: 'workload',
-        more: 'tools',
-      } as Record<string, Screen>
-    )[next];
-    if (destination) navigate(destination);
+    const destination = legacyScreen(legacyTab(next));
+    if (validScreen(destination)) navigate(destination);
   }
   useLayoutEffect(() => {
     if (pendingScroll.current == null) return;
@@ -200,6 +304,7 @@ export function AppNavigationProvider({ children }: { children: ReactNode }) {
         mobile,
         screen,
         tab,
+        section,
         navigate,
         selectTab,
         scrollRoot,
@@ -286,9 +391,19 @@ export function MobileNavigation() {
     const header = nav
       ?.closest('.dashboard')
       ?.querySelector<HTMLElement>('.topbar');
-    if (!mobile || !nav || !header) return;
+    // Wider windows keep the header and both tab bars in one sticky block (globals.css).
+    const chrome = nav?.closest<HTMLElement>('.app-chrome');
+    if (!nav || !header || (!mobile && !chrome)) return;
     const style = document.documentElement.style;
     const measure = () => {
+      if (!mobile) {
+        // How far "scroll to this card" stops below the bars (scroll-padding-top).
+        style.setProperty(
+          '--app-chrome-height',
+          `${chrome!.getBoundingClientRect().height}px`,
+        );
+        return;
+      }
       const height = header.getBoundingClientRect().height;
       style.setProperty('--app-header-height', `${height}px`);
       style.setProperty(
@@ -300,6 +415,7 @@ export function MobileNavigation() {
     const observer = new ResizeObserver(measure);
     observer.observe(header);
     observer.observe(nav);
+    if (!mobile) observer.observe(chrome!);
     return () => {
       observer.disconnect();
       style.removeProperty('--app-header-height');
@@ -319,35 +435,31 @@ export function MobileNavigation() {
       nav.scrollLeft = right - nav.clientWidth;
   }, [mobile, screen]);
   const current = sectionFor(screen);
-  const pages = primaryPages(screen);
+  const pages = primaryPages(screen, useViewMode());
+  // The More hub has no sub-tabs and no "← More": nothing to show (beta 56).
+  const empty = !pages.length && screen === 'tools';
   return (
     <nav
       ref={subnav}
-      className={`app-subnav ${mobile ? '' : 'desktop-subnav'} ${current.id === 'machines' ? 'macs-subnav' : ''}`}
+      className={`app-subnav ${mobile ? '' : 'desktop-subnav'} ${empty ? 'app-subnav-empty' : ''}`}
       aria-label={`${current.label} sections`}
     >
-      {(!pages.length || !pages.some(([id]) => id === screen)) &&
-        !['tools', 'optimizer-tools'].includes(screen) && (
-          <button
-            type="button"
-            onClick={() =>
-              navigate(current.id === 'optimizer' ? 'optimizer-tools' : 'tools')
-            }
-          >
-            ← {current.id === 'optimizer' ? 'Manage optimizer' : 'More'}
+      {!pages.some(([id]) => id === screen) && screen !== 'tools' && (
+        <>
+          <button type="button" onClick={() => navigate('tools')}>
+            ← More
           </button>
-        )}
+          {/* The page's name beside it (pass 3): the header says only "More". */}
+          <span className="app-subnav-here" aria-current="page">
+            {current.pages.find(([id]) => id === screen)?.[1]}
+          </span>
+        </>
+      )}
       {pages.map(([id, label]) => (
         <button
           type="button"
           key={id}
-          aria-current={
-            screen === id ||
-            (id === 'optimizer-tools' &&
-              ['pairs', 'diagnostics'].includes(screen))
-              ? 'page'
-              : undefined
-          }
+          aria-current={screen === id ? 'page' : undefined}
           aria-controls={`screen-${id}`}
           onClick={() => navigate(id)}
         >
@@ -414,131 +526,64 @@ export function DesktopNavigation() {
   );
 }
 
-export function NavigationHub({ optimizer = false }: { optimizer?: boolean }) {
+// The Tour row opens its sheet instead of a screen (1.61.2). Add another Mac left More in the Oct 30
+// pass: Earnings › All Macs has it.
+const tourRow = 'tour';
+type HubScreen = Screen | typeof tourRow;
+type HubRow = [HubScreen, string, string];
+
+/** The More hub (TRIM-UI "LOCKED NAV MAP", beta 56): one row per More screen, Add another
+ * Mac, and one closed Advanced row holding the rarely opened screens. */
+export function NavigationHub() {
   const { navigate } = useAppNavigation();
-  const groups: { title: string; items: [Screen, string, string][] }[] =
-    optimizer
-      ? [
-          {
-            title: 'Model controls',
-            items: [
-              [
-                'switch',
-                'Switch models',
-                'Choose a model manually. This pauses automatic switching.',
-              ],
-              [
-                'pairs',
-                'Pair tests',
-                'Compare compatible pairs of warm models.',
-              ],
-              [
-                'diagnostics',
-                'Decision log & diagnostics',
-                'Review changes, cache recovery and model readiness.',
-              ],
-            ],
-          },
-          {
-            title: 'Deeper network analysis',
-            items: [
-              [
-                'traffic',
-                'Traffic patterns',
-                'Historical network throughput and day-of-week patterns.',
-              ],
-              [
-                'fleet',
-                'Network fleet',
-                'Provider capacity, hardware and reported geography.',
-              ],
-            ],
-          },
-        ]
-      : [
-          {
-            title: 'Your Mac',
-            items: [
-              ['hardware', 'Hardware', 'Live load, memory and temperatures.'],
-              ['energy', 'Energy', 'Power usage and electricity costs.'],
-              [
-                'throughput',
-                'Throughput',
-                'Output, concurrency and provider performance.',
-              ],
-              ['processes', 'Processes', 'CPU, GPU and memory by process.'],
-            ],
-          },
-          {
-            title: 'Reporting',
-            items: [
-              ['sessions', 'Sessions', 'Session boundaries and warm runtime.'],
-              ['reputation', 'Reputation', 'Your provider’s network standing.'],
-              ['workload', 'Workload', 'Requests, tokens and paid work.'],
-              [
-                'traffic',
-                'Network traffic',
-                'Trends and weekly traffic patterns.',
-              ],
-              ['fleet', 'Network fleet', 'Capacity and geography.'],
-              ['community', 'Community', 'Saved community insights.'],
-            ],
-          },
-          {
-            title: 'Connections & support',
-            items: [
-              [
-                'plan',
-                'About BloomGauge',
-                'What’s included, plus optional sharing and contact.',
-              ],
-              [
-                'access',
-                'Phone access',
-                'Private remote access and connection setup.',
-              ],
-              ['sources', 'Data sources', 'Freshness and connection health.'],
-              [
-                'guide',
-                'Guide',
-                'Step-by-step walkthroughs and fixes for common setup issues.',
-              ],
-              [
-                'support',
-                'Help & feedback',
-                'Contact Andrew on Slack or email, or review optional diagnostics.',
-              ],
-            ],
-          },
-        ];
+  const rows: HubRow[] = [
+    ['this-mac', 'This Mac', 'Darkbloom on this Mac, hardware and energy.'],
+    [
+      'why',
+      'Why not earning?',
+      'Each link Darkbloom checks before it pays, and what BloomGauge did.',
+    ],
+    ['help', 'Help', 'Report a problem, troubleshooting, the Guide and About.'],
+    [tourRow, tourText.title, tourText.rowDetail],
+    ['settings', 'Settings', 'Phone access, appearance, layout and privacy.'],
+  ];
+  const advanced: HubRow[] = [
+    ['diagnostics', 'Diagnostics', 'The Manager’s log, memory and cache.'],
+    ['processes', 'Processes', 'CPU, GPU and memory by process.'],
+    ['sources', 'Sources', 'Freshness and connection health.'],
+  ];
+  // 1.62 polish: one card of rows (→ opens the screen), Advanced folded as its last row.
+  const card = ([id, title, detail]: HubRow) =>
+    id === tourRow ? (
+      <TourHubRow key={id} />
+    ) : (
+      <NavRow
+        key={id}
+        label={title}
+        line={detail}
+        onClick={() => navigate(id as Screen)}
+      />
+    );
+  const shown = (row: HubRow) =>
+    row[0] === tourRow || hasScreen(row[0]);
   return (
-    <section className="navigation-hub">
-      <div className="panel-heading">
-        <div>
-          <div className="eyebrow">
-            {optimizer ? 'OPTIMIZER' : 'TOOLS & REPORTS'}
-          </div>
-          <h2>{optimizer ? 'Manage & investigate.' : 'A little deeper.'}</h2>
-        </div>
+    <section className="navigation-hub" aria-label="More">
+      <div className="panel navigation-rows">
+        <StdRows>
+          {rows.filter(shown).map(card)}
+          <FoldRow
+            className="navigation-advanced"
+            label="Advanced"
+            line="Diagnostics, processes and sources."
+            onToggle={(open) => {
+              // Anonymous feature counts: the Advanced row opened (screen.more.advanced).
+              if (open) countFeature('screen.more.advanced');
+            }}
+          >
+            <StdRows>{advanced.filter(shown).map(card)}</StdRows>
+          </FoldRow>
+        </StdRows>
       </div>
-      {!optimizer && <AppearanceSetting />}
-      {!optimizer && <WebsiteLinks />}
-      {groups.map((group) => (
-        <div key={group.title}>
-          <h3>{group.title}</h3>
-          <div className="navigation-cards">
-            {group.items.map(([id, title, detail]) => (
-              <button key={id} type="button" onClick={() => navigate(id)}>
-                <strong>
-                  {title}
-                  <span aria-hidden="true">→</span>
-                </strong>
-                <span>{detail}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-      ))}
     </section>
   );
 }

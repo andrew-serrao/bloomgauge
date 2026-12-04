@@ -21,7 +21,7 @@ const fixture = () => ({
   hasSavedPlan: true,
   firstPlan: false,
   selected: ['current', 'saved-unavailable'],
-  demandPolicy: { targetUsdPerHour: 0.12 },
+  demandPolicy: { minRunMinutes: 30 },
   models: [
     { id: 'current', name: 'Current', available: false, reason: 'Warming' },
     { id: 'other', name: 'Other', available: true },
@@ -59,7 +59,7 @@ test('malformed nested control data never replaces the last confirmed status', (
     { firstPlan: undefined },
     { selected: ['a', 'a'] },
     { demandPolicy: [] },
-    { demandPolicy: { targetUsdPerHour: null } },
+    { demandPolicy: { minRunMinutes: null } },
     { models: [null] },
     { models: [{ id: 'a', name: 'A', available: 'yes' }] },
     { models: [{ id: 'a', name: 'A', available: true, selected: {} }] },
@@ -115,8 +115,8 @@ test('first-ever On includes the stopped current model even before runtime verif
   const request = automaticRequest(state, true, id);
   assert.deepEqual(request.models, ['current', 'other']);
   assert.deepEqual(request.demandPolicy, state.demandPolicy);
-  state.demandPolicy.targetUsdPerHour = 0.5;
-  assert.equal(request.demandPolicy.targetUsdPerHour, 0.12);
+  state.demandPolicy.minRunMinutes = 60;
+  assert.equal(request.demandPolicy.minRunMinutes, 30);
   const completed = { ...state, firstPlan: false };
   assert.equal('models' in automaticRequest(completed, true, id), false);
 });
@@ -193,7 +193,7 @@ test('freshness matches the server admission window and phases do not imply earn
     ['starting', 'Preparing to start'],
     ['waiting', 'Getting ready'],
     ['blocked', 'Needs attention'],
-    ['active', 'Optimizer on'],
+    ['active', 'Manager on'],
   ])
     assert.equal(
       optimizerPhaseLabel({

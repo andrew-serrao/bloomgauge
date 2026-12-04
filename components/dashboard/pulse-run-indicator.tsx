@@ -8,8 +8,12 @@ import {
 } from '@/lib/chart-polling';
 import { readRunView } from '@/lib/optimizer-response';
 import { pulseRunStatus, type RunSession } from '@/lib/pulse-run-status';
+import { useSwitchReadout } from '@/lib/switch-readout-store';
+import { readoutRunDetail } from '@/lib/switch-readout-view';
 import { useAppNavigation } from './app-navigation';
 import { shortModel } from './shared';
+
+const MODEL_DETAILS_KEY = 'bloom.overview-model-details.v1';
 
 export function PulseRunIndicator({
   session,
@@ -74,14 +78,38 @@ export function PulseRunIndicator({
   }, [active, paused, key]);
   const value =
     reading?.key === key && !failed && connected ? reading.value : null;
+  // 1.61: the label comes from the switch readout while the collector sends one: the same
+  // kind as the header light and the Control card.
+  const readout = useSwitchReadout('strip', active && !paused)?.readout;
   const status = pulseRunStatus(
     value,
     session,
     now,
     connected ? reporting : null,
+    readout ? { kind: readout.kind, detail: readoutRunDetail(readout) } : null,
   );
+  // Closed by default (the gauge, meter and price sit outside it; open adds a status block);
+  // open only when this browser opened it. Remembered per browser.
+  const [detailsOpen, setDetailsOpen] = useState(() => {
+    try {
+      return localStorage.getItem(MODEL_DETAILS_KEY) === 'open';
+    } catch {
+      return false;
+    }
+  });
   return (
-    <details className="pulse-run-indicator run-details" key={key}>
+    <details
+      className="pulse-run-indicator run-details"
+      key={key}
+      open={detailsOpen}
+      onToggle={(event) => {
+        const next = (event.target as HTMLDetailsElement).open;
+        setDetailsOpen(next);
+        try {
+          localStorage.setItem(MODEL_DETAILS_KEY, next ? 'open' : 'closed');
+        } catch {}
+      }}
+    >
       <summary aria-label="Model run details">
         <Info size={15} aria-hidden="true" />
         <strong>Model details</strong>
@@ -106,21 +134,12 @@ export function PulseRunIndicator({
         )}
         <p>
           {paused
-            ? 'Resume the live view to refresh the run indicator. The optimizer continues independently.'
+            ? 'Resume the live view to refresh the run indicator. The Manager continues independently.'
             : status.detail}
         </p>
-        {!paused && status.alternative && (
-          <p className="pulse-paid-alternative">
-            <strong>
-              Paid alternative · {shortModel(status.alternative.model)}
-            </strong>
-            <br />
-            {status.alternative.reason}
-          </p>
-        )}
         {!paused && status.reason && <p>{status.reason}</p>}
-        <button type="button" onClick={() => navigate('test')}>
-          View optimizer details →
+        <button type="button" onClick={() => navigate('now')}>
+          View Manager details →
         </button>
       </div>
     </details>

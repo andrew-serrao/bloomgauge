@@ -3,7 +3,13 @@ from unittest.mock import Mock, patch
 from history import History
 from optimizer import Optimizer, launch_options
 from optimizer_store import device_id
-from provider_control import endpoint_issue
+from provider_control import (
+    ENDPOINT_SETUP,
+    LEGACY_ENDPOINT_SETUP,
+    endpoint_issue,
+    endpoint_setup_blocked,
+    wider_list_notice,
+)
 
 
 class ProviderTests(unittest.TestCase):
@@ -137,6 +143,36 @@ class ProviderTests(unittest.TestCase):
         self.assertNotIn('--foreground', cmd)
         self.assertNotEqual(self.o.warmup.get('status'), 'ready')
 
+    def test_start_keeps_every_downloaded_model_with_a_plain_restart(self):
+        """B52 (Oct 3): provider.toml says `enabled_models = []` (every downloaded model). Your
+        Start names no model, so it is a plain `darkbloom restart`: `start --model a` would
+        write enabled_models = ["a"] and a model downloaded later would not be served."""
+        toml = self.o.home / '.config/darkbloom/provider.toml'
+        toml.parent.mkdir(parents=True, exist_ok=True)
+        toml.write_text('[backend]\nenabled_models = []\nidle_timeout_mins = 60\n')
+        before = toml.read_bytes()
+        plist = self.o.plist_path.read_bytes()
+        self.process.return_value = False
+        self.o.service_disabled.return_value = True
+        self.o.live['provider']['online'] = False
+
+        def run(args, **kw):
+            if args[1:] == ['restart']:  # the same launch agent, started again
+                self.raw.update(pid=124, started_at=self.now + 1, written_at=time.time())
+                self.process.return_value = True
+                self.o.service_disabled.return_value = False
+                return Mock(returncode=0)
+            return self.run_cli(args, **kw)
+
+        self.o.runner.side_effect = run
+        result = self.dispatch(self.payload('provider-start'))
+        self.assertEqual(result['status'], 'completed', result)
+        calls = [c.args[0][1:] for c in self.o.runner.call_args_list if len(c.args[0]) > 1]
+        self.assertIn(['restart'], calls)
+        self.assertEqual(self.provider_calls(), [])  # no `darkbloom start`
+        self.assertEqual(toml.read_bytes(), before)
+        self.assertEqual(self.o.plist_path.read_bytes(), plist)
+
     def test_start_memory_and_power_checks(self):
         self.process.return_value = False
         self.o.service_disabled.return_value = True
@@ -177,8 +213,9 @@ class ProviderTests(unittest.TestCase):
         self.write_plist()
         value = self.p.snapshot()
         self.assertEqual(value['endpoint'], 'setup')
-        self.assertIn('Optimizer → Overview on the Mac', value['endpointDetail'])
-        self.assertIn('Prepare, Start or Switch', value['endpointDetail'])
+        self.assertIn('Control → Now on the Mac', value['endpointDetail'])
+        self.assertIn('choose a model and Confirm', value['endpointDetail'])
+        self.assertNotIn('Prepare, Start or Switch', value['endpointDetail'])
         self.assertNotIn('Controller', value['endpointDetail'])
         self.assertNotIn('Enable pre-warming', value['endpointDetail'])
         self.assertTrue(value['canEnableEndpoint'])
@@ -186,9 +223,9 @@ class ProviderTests(unittest.TestCase):
 
     def test_stopped_and_unavailable_guidance_points_to_overview(self):
         self.process.return_value = False
-        self.assertIn('Optimizer → Overview', self.p.snapshot()['detail'])
+        self.assertIn('Control → Now', self.p.snapshot()['detail'])
         with patch.object(self.p, 'inspect', side_effect=ValueError('Fixture')):
-            self.assertIn('Optimizer → Overview', self.p.snapshot()['detail'])
+            self.assertIn('Control → Now', self.p.snapshot()['detail'])
         self.assertEqual(self.provider_calls(), [])
 
     def test_configuration_review_is_specific_and_never_rewrites_the_file(self):
@@ -334,7 +371,7 @@ class ProviderTests(unittest.TestCase):
         # An unknown flag is kept verbatim, never read as the local endpoint.
         parsed = launch_options({'ProgramArguments': ['darkbloom', 'start', '--local']}, True)
         self.assertEqual(parsed, (None, ['--local']))
-        self.assertIn('Prepare', endpoint_issue(parsed[1]))
+        self.assertEqual(endpoint_issue(parsed[1]), ENDPOINT_SETUP)
 
     def test_auto_select_launch_uses_actual_advertised_selection(self):
         self.args = ['--local-endpoint']
@@ -355,6 +392,48 @@ class ProviderTests(unittest.TestCase):
         self.o.service_disabled.return_value = True
         self.assertEqual(self.p.snapshot()['status'], 'unknown')
         self.assertFalse(self.p.snapshot()['canStart'])
+
+
+class EndpointSetupBlockedTests(unittest.TestCase):
+    def test_current_and_pre_1_62_words_are_both_recognised(self):
+        # 1.62 reworded the notice; an On saved earlier still carries the old words.
+        self.assertTrue(endpoint_setup_blocked({'detail': ENDPOINT_SETUP}))
+        self.assertTrue(endpoint_setup_blocked({'detail': LEGACY_ENDPOINT_SETUP}))
+        self.assertFalse(endpoint_setup_blocked({'detail': 'Something else.'}))
+
+
+class WiderListNoticeTests(unittest.TestCase):
+    """provider_control.wider_list_notice: Darkbloom still offers more models than the launch agent
+    names (Autopilot's Turn off leaves its set up until the next start). Said only for a list the
+    model controls can replace with a pick (three or more)."""
+
+    NOTICE = 'Darkbloom is still offering %d models. Pick one model in BloomGauge’s model controls.'
+
+    def offered(self, *models):
+        return {'advertised_models': list(models)}
+
+    def test_three_or_more_offered_while_one_model_is_named(self):
+        self.assertEqual(wider_list_notice('a', self.offered('a', 'b', 'c', 'd')), self.NOTICE % 4)
+        self.assertEqual(wider_list_notice('a', self.offered('b', 'c', 'd')), self.NOTICE % 3)
+
+    def test_three_offered_while_a_pair_is_named(self):
+        pair = '@combo:["a","b"]'
+        self.assertEqual(wider_list_notice(pair, self.offered('a', 'b', 'c')), self.NOTICE % 3)
+        self.assertIsNone(wider_list_notice(pair, self.offered('a', 'b')))
+
+    def test_nothing_to_say_when_darkbloom_offers_what_the_launch_agent_names(self):
+        self.assertIsNone(wider_list_notice('a', self.offered('a')))
+        self.assertIsNone(wider_list_notice(None, self.offered('a', 'b', 'c')))
+        self.assertIsNone(wider_list_notice('a', {}))
+        self.assertIsNone(wider_list_notice('a', None))
+
+    def test_two_offered_gets_no_instruction_the_picker_cannot_follow(self):
+        # manual_selection restarts a pick only for three or more models; for two it refuses every
+        # row ("Waiting for fresh readings"), so the notice stays quiet there.
+        self.assertIsNone(wider_list_notice('a', self.offered('a', 'b')))
+
+    def test_a_list_with_repeats_is_not_a_list(self):
+        self.assertIsNone(wider_list_notice('a', self.offered('a', 'a', 'b')))
 
 
 if __name__ == '__main__':

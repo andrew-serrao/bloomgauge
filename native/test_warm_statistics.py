@@ -90,6 +90,24 @@ class WarmStatisticsTests(unittest.TestCase):
             readiness({**pair, 'warm_models': ['a']}, proof(pair), T, True)['counting']
         )
 
+    def test_a_provider_that_admits_no_work_is_not_warm_time(self):
+        # A drain or switch that timed out (darkbloom-code §3 B7), or a finished drain: the
+        # model may still be loaded, but no work is admitted until something restarts it.
+        r = raw()
+        p = proof(r)
+        for closed in (
+            {'lifecycle': {'outcome': 'timedOut', 'remaining': 1}},
+            {'lifecycle': {'outcome': 'drained', 'remaining': 0}},
+            {'model_switch': {'outcome': 'failed'}},
+            {'model_switch': {'outcome': 'timedOut'}},
+        ):
+            paused = readiness({**r, **closed}, p, T, True)
+            self.assertFalse(paused['counting'], closed)
+            self.assertIn('not admitting work', paused['detail'])
+        # A drain in progress still counts: it ends by itself (the manager waits for it).
+        draining = {**r, 'lifecycle': {'outcome': 'draining', 'remaining': 1}}
+        self.assertTrue(readiness(draining, p, T, True)['counting'])
+
     def test_counting_waits_until_the_network_clears_the_session_to_serve(self):
         r = raw()
         p = proof(r)

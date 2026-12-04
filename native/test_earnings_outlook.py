@@ -38,6 +38,92 @@ class OutlookPairingTests(PairingTests):
             ),
         )
 
+    def test_network_demand_rides_along_for_display_only(self):
+        self.warm(model='served')
+        self.net(self.at + 5, model='served')
+        self.paid(model='served')
+        usual = {
+            **SIGNAL,
+            'queued': 1,
+            'baselinePressure': 0.5,
+            'baselineDays': 7,
+            'baselineScope': 'daytype_hour',
+        }
+        learning = {**SIGNAL, 'baselinePressure': None, 'baselineScope': 'learning'}
+        r = report(self.s, 'owner', 'mac', 0, NOW, NOW, {'new': usual, 'quiet': learning})
+        rows = {m['model']: m for m in r['models']}
+        self.assertEqual(
+            rows['new']['networkDemand'],
+            {
+                'observedAt': NOW - 30,
+                'active': 8,
+                'queued': 1,
+                'warm': 5,
+                'pressure': 2,
+                'usualPressure': 0.5,
+                'usualScope': 'daytype_hour',
+                'usualDays': 7,
+            },
+        )
+        # Learning: no usual level is invented; a model the scan doesn't cover has none.
+        self.assertIsNone(rows['quiet']['networkDemand']['usualPressure'])
+        self.assertIsNone(rows['quiet']['networkDemand']['usualScope'])
+        self.assertIsNone(rows['served']['networkDemand'])
+        self.assertIsNone(rows['new']['startingCurve'])
+        # It never changes this Mac's own forecast or comparison.
+        plain = report(self.s, 'owner', 'mac', 0, NOW, NOW + 1, {'new': SIGNAL, 'quiet': SIGNAL})
+        same = {m['model']: m for m in plain['models']}
+        for model in ('new', 'quiet', 'served'):
+            self.assertEqual(rows[model]['current'], same[model]['current'])
+            self.assertEqual(rows[model]['forecast']['usd'], same[model]['forecast']['usd'])
+
+    def test_starting_curve_rides_along_for_display_only(self):
+        priors = {
+            'new': {'level': 0.08, 'exponent': 0.7, 'range': (0.6, 1.2), 'sameHardware': True},
+            'old': {'level': 0.02, 'exponent': 0.5, 'range': None, 'sameHardware': False},
+        }
+        r = report(self.s, 'owner', 'mac', 0, NOW, NOW, {'new': SIGNAL, 'old': SIGNAL}, priors)
+        rows = {m['model']: m for m in r['models']}
+        self.assertEqual(
+            rows['new']['startingCurve'],
+            {
+                'level': 0.08,
+                'exponent': 0.7,
+                'range': [0.6, 1.2],
+                'sameHardware': True,
+                'thin': False,
+                'paysRarely': False,
+                'macs': None,
+                'days': None,
+                'pressureSpan': None,
+            },
+        )
+        self.assertEqual(rows['old']['startingCurve']['range'], None)
+        self.assertFalse(rows['old']['startingCurve']['sameHardware'])
+        json.dumps(r)
+
+    def test_starting_curve_carries_v1_fields(self):
+        # shared_priors' v1 fields (Strategy Lab, Oct 3): few Macs, how many, measured demand.
+        priors = {
+            'new': {
+                'level': 0.08,
+                'exponent': 0.7,
+                'range': (0.6, 1.2),
+                'sameHardware': True,
+                'thin': True,
+                'paysRarely': True,
+                'macs': 3,
+                'pressureSpan': (0.05, 1.4),
+            }
+        }
+        r = report(self.s, 'owner', 'mac', 0, NOW, NOW, {'new': SIGNAL}, priors)
+        curve = {m['model']: m for m in r['models']}['new']['startingCurve']
+        self.assertEqual(
+            (curve['thin'], curve['paysRarely'], curve['macs'], curve['pressureSpan']),
+            (True, True, 3, [0.05, 1.4]),
+        )
+        json.dumps(r)
+
     def test_report_has_no_writes_and_scopes_identity(self):
         self.warm()
         self.net(self.at + 5)

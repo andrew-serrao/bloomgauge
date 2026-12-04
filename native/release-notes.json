@@ -1,15 +1,15 @@
 {
-  "id": "bloom-1.36.63-beta44",
-  "version": "1.36.63",
-  "title": "Fixes for Macs that stay online without getting paid work",
+  "id": "bloom-1.65.9-beta72",
+  "version": "1.65.9",
+  "title": "See when a paying model is missing from your Manager list",
   "highlights": [
     {
-      "title": "Gets paid work flowing again after a quiet restart",
-      "detail": "If Darkbloom sends a freshly started Mac no paid requests for 10 minutes while its model is in demand, BloomGauge sends it one small test request, which gets it picked up for work again. If that doesn't help, it restarts Darkbloom (at most 3 times a day)."
+      "title": "A paying model missing from your Manager list",
+      "detail": "If your Manager list has a model build that Darkbloom paid nothing for this week, but not the build of that model that pays, Control and Pays now say so and show how to add it: Control, Models the Manager uses, Edit. Pays now also marks models the Manager can’t choose with “not in your Manager list”. The Manager itself works as before."
     },
     {
-      "title": "Brings Darkbloom back if a restart leaves it switched off",
-      "detail": "When a Darkbloom restart fails halfway and leaves its background service unloaded, BloomGauge loads it again after 90 seconds. A darkbloom stop you ran yourself is left alone."
+      "title": "Also new since 1.65.7",
+      "detail": "From 1.65.8: start Darkbloom and download models in the app, the Manager moves off a model that can’t load and never picks a build Darkbloom paid nothing for in the last 7 days, network jobs keep running during warm-ups, and lower energy use."
     }
   ]
 }

@@ -1,0 +1,33 @@
+/* More › Settings (redesign pass 2): the Phone access page's way back to the list. */
+.settings-back {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: var(--target);
+  color: var(--text-2);
+  font-size: 14px;
+  font-weight: 500;
+}
+.settings-back:hover {
+  color: var(--text-1);
+}
+
+/* Notifications is a fold of the General card; the rows inside it (Quiet hours, this phone, the
+   tests, offline notices, Demand watch, recent alerts) sit flush with the alert list above. */
+.notification-settings > .std-row-more > .std-rows {
+  margin-top: var(--space-3);
+  border-top: 1px solid var(--line);
+}
+.notification-settings .network-news-mute .text-link {
+  min-height: 0;
+}
+.demand-watch {
+  display: grid;
+  gap: var(--space-2);
+}
+.demand-watch .manager-evidence-rows {
+  margin: 0;
+}
+.demand-watch > .text-link {
+  justify-self: start;
+}

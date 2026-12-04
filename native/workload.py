@@ -1,5 +1,6 @@
 """Read-only workload analytics over settled, device-matched warm credit evidence."""
 
+import bisect
 import math
 from collections import defaultdict
 from model_combinations import members
@@ -14,6 +15,7 @@ BINS = [
     (8192, '2k–8k'),
     (math.inf, '8k+'),
 ]
+LIMITS = [limit for limit, _ in BINS]
 
 
 def token_count(value):
@@ -71,6 +73,16 @@ def aggregate(rows):
         'usdPerMillionOutput': sum(r['micro_usd'] for r in output_rows) / sum(outputs)
         if sum(outputs)
         else None,
+    }
+
+
+def output_sizes(rows):
+    """aggregate()'s outputSamples and meanOutput alone (the unusual-window check runs on
+    thousands of five-minute windows; percentiles and sums there went unused)."""
+    outputs = [r['output'] for r in rows if r['micro_usd'] >= 0 and r['output'] is not None]
+    return {
+        'outputSamples': len(outputs),
+        'meanOutput': sum(outputs) / len(outputs) if outputs else None,
     }
 
 
@@ -136,13 +148,25 @@ def workload(store, account, device, start, end, now, selected=None):
     for r in chosen:
         buckets[int(r['at'] // step) * step].append(r)
     samples = []
+    # Warm minutes per bucket by binary search over the sorted minute starts (whole seconds:
+    # t + 60 <= z is t <= floor(z) - 60) instead of scanning every minute for every bucket.
+    whole = all(type(t) is int for t in times)
+    ordered = sorted(times)
     if high > low:
         for at in range(int(low // step) * step, int(high // step) * step + 1, step):
             if at >= high:
                 break
             a = max(start, at)
             z = min(settled_end, at + step)
-            eligible = sum(a <= t and t + 60 <= z for t in times)
+            eligible = (
+                max(
+                    0,
+                    bisect.bisect_right(ordered, math.floor(z) - 60)
+                    - bisect.bisect_left(ordered, a),
+                )
+                if whole
+                else sum(a <= t and t + 60 <= z for t in times)
+            )
             g = aggregate(buckets.get(at, []))
             samples.append(
                 {
@@ -159,7 +183,8 @@ def workload(store, account, device, start, end, now, selected=None):
         values = [r[field] for r in chosen if r['micro_usd'] >= 0 and r[field] is not None]
         counts = [0] * len(BINS)
         for value in values:
-            counts[next(i for i, (limit, _) in enumerate(BINS) if value <= limit)] += 1
+            # The first bin whose limit is at least the value (limits ascend).
+            counts[bisect.bisect_left(LIMITS, value)] += 1
         distributions.append(
             {
                 'kind': field,
@@ -194,8 +219,8 @@ def workload(store, account, device, start, end, now, selected=None):
         if recent_minutes < 4 or minutes < 30 or len(previous) < 30 or len(recent) < 20:
             continue
         ratio = (len(recent) / recent_minutes) / (len(previous) / minutes)
-        old = aggregate(previous)
-        new = aggregate(recent)
+        old = output_sizes(previous)
+        new = output_sizes(recent)
         if ratio >= 3:
             alerts.append(
                 {

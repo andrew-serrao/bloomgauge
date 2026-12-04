@@ -2,8 +2,16 @@ import AppKit
 import UserNotifications
 
 // BEGIN notification item policy (Foundation only, so a regression test can compile it directly).
-/// Screens a Mac notification may open. Anything else opens Test.
-let bloomNotificationScreens=["overview","test","demand"]
+/// Screens a Mac notification may open (Overview, Control → Now, Control → Demand). Anything
+/// else opens Now.
+let bloomNotificationScreens=["overview","now","demand"]
+/// Screen ids from earlier builds a queued notification may still carry (lib/legacy-screens).
+let bloomLegacyNotificationScreens=["test":"now"]
+/// An allow-listed screen for a notification's screen id of any age, or nil.
+func bloomNotificationScreen(_ value:String)->String? {
+    let screen=bloomLegacyNotificationScreens[value] ?? value
+    return bloomNotificationScreens.contains(screen) ? screen : nil
+}
 /// One queued Mac notification from the collector, strictly validated.
 struct BloomNotificationItem {
     let id:String
@@ -21,14 +29,17 @@ struct BloomNotificationItem {
               let body=(item["body"] as? String)?.trimmingCharacters(in:.whitespacesAndNewlines),!body.isEmpty else{return nil}
         let screen=item["screen"] as? String ?? ""
         self.id=id;self.title=String(title.prefix(80));self.body=String(body.prefix(300))
-        self.screen=bloomNotificationScreens.contains(screen) ? screen : "test"
+        self.screen=bloomNotificationScreen(screen) ?? "now"
     }
 }
 /// The dashboard address that opens an allow-listed screen, on the loopback collector only.
-func bloomScreenURL(_ base:URL,_ screen:String)->URL? {
-    guard base.scheme=="http",base.host=="127.0.0.1",base.port != nil,bloomNotificationScreens.contains(screen),
+/// `section`: a section id on that screen (lowercase letters and dashes) the page scrolls to,
+/// as the menu bar's "Set up Test my Mac…" opens Control → Now at the nudge key.
+func bloomScreenURL(_ base:URL,_ screen:String,section:String?=nil)->URL? {
+    guard base.scheme=="http",base.host=="127.0.0.1",base.port != nil,let screen=bloomNotificationScreen(screen),
+          section==nil || section!.range(of:"^[a-z][a-z-]{0,39}$",options:.regularExpression) != nil,
           var parts=URLComponents(url:base,resolvingAgainstBaseURL:false) else{return nil}
-    parts.user=nil;parts.password=nil;parts.path="/";parts.query="screen=\(screen)";parts.fragment=nil
+    parts.user=nil;parts.password=nil;parts.path="/";parts.query="screen=\(screen)";parts.fragment=section
     return parts.url
 }
 /// The collector's suggested poll interval, kept to 5...120 seconds (15 when missing).
@@ -37,6 +48,56 @@ func bloomPollSeconds(_ value:Any?)->TimeInterval {
     return min(120,max(5,seconds))
 }
 // END notification item policy.
+
+// BEGIN nudge menu policy (Foundation only, so a regression test can compile it directly).
+/// The status menu's Test my Mac (beta 55; nudge_key.py, GET/POST /api/nudge-key): the same
+/// one test request as Control → Now → Nudge key's button, from the menu bar. No timer and
+/// no request of its own beyond the one the person asks for.
+enum BloomNudgeMenu: Equatable {
+    case hidden   // not this Mac's app (setup preview, a test build): no item
+    case setup    // no key saved yet: "Set up Test my Mac…" opens the nudge key section
+    case ready    // "Test my Mac"
+    case testing  // a test request is on its way: "Testing…", disabled
+}
+let bloomTestMyMacTitle="Test my Mac"
+let bloomTestMyMacSetupTitle="Set up Test my Mac…"
+let bloomTestMyMacTestingTitle="Testing…"
+/// lib/nudge-key.ts testLine, while a test is on its way.
+let bloomNudgeSendingLine="Sending a test request… Darkbloom can take up to 90 seconds."
+/// components/dashboard/nudge-key.tsx UNCONFIRMED: the collector gave no usable answer.
+let bloomNudgeUnconfirmedLine="Could not confirm the change. Try again."
+/// nudge_key.TEST_WAIT_SECONDS: after this the collector itself reports no answer.
+let bloomNudgeWaitSeconds:TimeInterval=150
+func bloomNudgeMenuTitle(_ state:BloomNudgeMenu)->String {
+    switch state {
+    case .setup: return bloomTestMyMacSetupTitle
+    case .testing: return bloomTestMyMacTestingTitle
+    default: return bloomTestMyMacTitle
+    }
+}
+/// The item's state from one /api/nudge-key reply; nil when the reply isn't one (keep the last).
+func bloomNudgeMenuState(_ reply:[String:Any]?)->BloomNudgeMenu? {
+    guard let reply=reply,let available=reply["available"] as? Bool else{return nil}
+    if !available {return .hidden}
+    if (reply["test"] as? [String:Any])?["state"] as? String == "sending" {return .testing}
+    return reply["saved"] as? Bool == true ? .ready : .setup
+}
+/// A finished test's result (its label and sentence, as the collector words them), or nil.
+func bloomNudgeDone(_ reply:[String:Any]?)->(label:String,text:String)? {
+    guard let test=reply?["test"] as? [String:Any],test["state"] as? String == "done",
+          let label=test["label"] as? String,!label.isEmpty,label.count<=60,
+          let text=test["text"] as? String,!text.isEmpty,text.count<=400 else{return nil}
+    return (label,text)
+}
+/// The line under the item, as lib/nudge-key.ts testLine words it: on its way, or
+/// "<label> · <time> · <text>" for the last result. Nil when there is no test to speak of.
+func bloomNudgeResultLine(_ reply:[String:Any]?,clock:(Double)->String)->String? {
+    guard let test=reply?["test"] as? [String:Any],let at=(test["at"] as? NSNumber)?.doubleValue else{return nil}
+    if test["state"] as? String == "sending" {return bloomNudgeSendingLine}
+    guard let done=bloomNudgeDone(reply) else{return nil}
+    return "\(done.label) · \(clock(at)) · \(done.text)"
+}
+// END nudge menu policy.
 
 /// Polls the collector for queued Mac notifications, posts them, then acknowledges them
 /// (also when notifications are off, so the queue drains). Main thread only; never in setup preview.
@@ -50,6 +111,9 @@ final class BloomNotificationRelay {
     var posted:[String]=[]
     /// macOS asks once per launch, and only when there is something to show.
     static var askedPermission=false
+    /// The menu bar glance that rides on each poll's reply (menubar_glance.py): its `glance`
+    /// field, or nil when the poll failed. No timer or request of its own.
+    var glance:((Any?)->Void)?
     init(send:@escaping BloomUpdateAdmission.Send){self.send=send}
     func start(){schedule(interval);poll()}
     func stop(){stopped=true;timer?.invalidate();timer=nil}
@@ -68,6 +132,7 @@ final class BloomNotificationRelay {
                 self.send(["action":"poll","permission":permission]){[weak self] code,result in
                     guard let self=self,!self.stopped else{return}
                     self.polling=false
+                    self.glance?(code==200 ? result?["glance"] : nil)
                     guard code==200,let result=result else{return}
                     let seconds=bloomPollSeconds(result["pollSeconds"])
                     if seconds != self.interval {self.schedule(seconds)}

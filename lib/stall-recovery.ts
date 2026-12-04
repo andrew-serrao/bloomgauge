@@ -21,7 +21,12 @@ const LABELS: Record<StallStep, string> = {
 // The manager never escapes to another model: it holds the home model instead.
 const MANAGER_LABELS: Record<StallStep, string> = {
   ...LABELS,
-  hold: 'Hold the home model and notify you',
+  hold: 'Hold the Manager’s model and notify you',
+};
+// Keep this Mac earning (the snapshot's keepsModel) keeps the model the user chose.
+const KEEP_LABELS: Record<StallStep, string> = {
+  ...LABELS,
+  hold: 'Keep your model and notify you',
 };
 // A model became ready (or automatic control restarted) after the stall: a new ready
 // period began, so the stall card is history, not news.
@@ -39,10 +44,15 @@ export type StallPeers = {
   peerReqPerHour: number;
   seconds: number;
   windows: number;
+  /** The peers used (peer_stall PEER_LEVELS): this cell, else the same chip at any memory,
+   * else every Mac on the model (only for a Mac that usually gets work on it). */
+  level: 'cell' | 'chip' | 'network';
 };
 // native/stall_recovery.py PEER_NOTE: the peer trigger in plain words.
 export const PEER_NOTE = 'Macs like yours are getting work; this one isn’t.';
 const PEER_NOTE_ASCII = "Macs like yours are getting work; this one isn't.";
+/** 58 copy cut: the card's headline for the peer trigger (PEER_NOTE stays Python's words). */
+export const PEER_HEADLINE = 'Similar Macs are earning · this one isn’t.';
 
 export type StallSnapshot = {
   status?: string;
@@ -59,6 +69,12 @@ export type StallSnapshot = {
   episodeStart?: number | null;
   taken?: string[];
   nudge?: { kind: string; ok: boolean; code: string } | null;
+  /** Keep this Mac earning runs the ladder on the model the user chose: no other model. */
+  keepsModel?: boolean;
+  /** B23 (native/stall_recovery.py base_lost): Darkbloom pays this Mac no base reward.
+   * `since`: when the base reward stopped. Present for its restart and notice (trigger
+   * 'base') and while its one restart holds the ladder. */
+  base?: { since?: number | null } | null;
   at: number;
   fresh: boolean;
 };
@@ -113,6 +129,14 @@ export type StallView = {
 };
 
 const minutes = (seconds: number) => Math.max(1, Math.round(seconds / 60));
+// A night without the base reward runs for hours: "5 h 46 min", not "346 min".
+const longMinutes = (seconds: number) => {
+  const total = minutes(seconds);
+  if (total < 60) return `${total} min`;
+  const h = Math.floor(total / 60),
+    m = total % 60;
+  return m ? `${h} h ${m} min` : `${h} h`;
+};
 
 /** The peer evidence, or null when it is missing or malformed (it never hides the card). */
 export function stallPeers(v: unknown): StallPeers | null {
@@ -128,6 +152,7 @@ export function stallPeers(v: unknown): StallPeers | null {
         peerReqPerHour: v.peerReqPerHour,
         seconds: v.seconds,
         windows: v.windows,
+        level: v.level === 'chip' || v.level === 'network' ? v.level : 'cell',
       }
     : null;
 }
@@ -149,8 +174,9 @@ export function stallView(
   now: number,
   { manager = false }: { manager?: boolean } = {},
 ): StallView | null {
-  const labels = manager ? MANAGER_LABELS : LABELS;
   const s = validStallSnapshot(snapshot) ? snapshot : null;
+  const keeps = !manager && s?.keepsModel === true;
+  const labels = manager ? MANAGER_LABELS : keeps ? KEEP_LABELS : LABELS;
   const rows: StallEvent[] = (Array.isArray(events) ? events : []).filter(
     (e): e is StallEvent =>
       record(e) &&
@@ -159,7 +185,9 @@ export function stallView(
       e.kind.startsWith('stall-') &&
       text(e.detail) &&
       optional(e.model, text),
-  );
+  )
+    // A restart the switch checks kept refusing ('unstarted') fills the restart step.
+    .map((e) => (e.kind === 'stall-unstarted' ? { ...e, kind: 'stall-restart' } : e));
   const active =
     !!s && s.fresh && s.status === 'stalled' && finite(s.episodeStart);
   let episode: StallEvent[];
@@ -197,7 +225,8 @@ export function stallView(
     const step = e.kind.slice(6) as StallStep;
     if (STALL_STEPS.includes(step) && !done.has(step)) done.set(step, e);
   }
-  for (const step of active ? (s!.taken ?? []) : []) {
+  for (const taken of active ? (s!.taken ?? []) : []) {
+    const step = taken === 'unstarted' ? 'restart' : taken;
     if (STALL_STEPS.includes(step as StallStep) && !done.has(step as StallStep))
       done.set(step as StallStep, {
         at: s!.at,
@@ -213,7 +242,7 @@ export function stallView(
     ...STALL_STEPS.map((step, i) => (done.has(step) ? i : -1)),
   );
   const steps: StallStepView[] = STALL_STEPS.filter(
-    (step) => !manager || step !== 'escape' || done.has(step),
+    (step) => (!manager && !keeps) || step !== 'escape' || done.has(step),
   ).map((step) => {
     const i = STALL_STEPS.indexOf(step);
     const event = done.get(step);
@@ -230,7 +259,7 @@ export function stallView(
                 ? s!.nudge.ok
                   ? 'Served.'
                   : `Failed (${s!.nudge.code}).`
-                : 'Waiting for the reply.')
+                : undefined)
             : undefined,
       };
     return {
@@ -245,6 +274,22 @@ export function stallView(
     const silence = finite(s!.silenceSeconds)
       ? `${minutes(s!.silenceSeconds)} min`
       : 'several minutes';
+    const base = record(s!.base) ? s!.base : null;
+    if (s!.trigger === 'base' || base) {
+      // B23: Darkbloom stopped paying the base reward; the reason says what BloomGauge did.
+      const since = finite(base?.since) && base.since <= s!.at ? base.since : null;
+      return {
+        state: 'active',
+        model,
+        since: s!.episodeStart ?? null,
+        steps,
+        headline:
+          since == null
+            ? 'No base reward from Darkbloom.'
+            : `No base reward for ${longMinutes(s!.at - since)}.`,
+        detail: s!.reason ?? null,
+      };
+    }
     const peers = stallPeers(s!.peers);
     if (s!.trigger === 'peers' && peers?.busy) {
       // Macs like this one are getting work: say so first, in plain words.
@@ -254,29 +299,17 @@ export function stallView(
         model,
         since: s!.episodeStart ?? null,
         steps,
-        headline: PEER_NOTE,
-        detail: /similar Macs/.test(reason)
-          ? reason
-          : `No work here for ${silence} while ${Math.round(peers.peers)} similar Macs got a median of ${Math.round(peers.peerReqPerHour)} requests an hour.${reason ? ` ${reason}` : ''}`,
+        headline: PEER_HEADLINE,
+        // The reason names the peers by the level used (same cell, same chip, the network).
+        detail: reason || null,
       };
     }
-    const rate = finite(s!.baselineJobsPerMinute)
-      ? ` after about ${Math.round(s!.baselineJobsPerMinute)} jobs a minute`
-      : '';
-    // BloomGauge's reason often says this already; don't repeat it.
-    const demand = /demand/i.test(s!.reason ?? '')
-      ? ''
-      : s!.demandHeld === true
-        ? ' Network demand for it held.'
-        : s!.demandHeld === false
-          ? ' Network demand for it fell too.'
-          : '';
     return {
       state: 'active',
       model,
       since: s!.episodeStart ?? null,
       steps,
-      headline: `No work for ${silence}${rate}.${demand}`,
+      headline: `No work for ${silence}.`,
       detail: s!.reason ?? null,
     };
   }
@@ -312,8 +345,10 @@ export function stallView(
     steps,
     headline: gaveUp
       ? manager
-        ? 'BloomGauge held the home model after these steps.'
-        : 'BloomGauge stopped trying after these steps.'
+        ? 'Held the Manager’s model.'
+        : keeps
+          ? 'Kept your model.'
+          : 'Stopped trying.'
       : 'No steady work right now.',
     detail: null,
   };

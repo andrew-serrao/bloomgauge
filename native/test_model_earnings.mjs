@@ -20,6 +20,7 @@ const {
   cumulativeForModels,
   modelEarnings,
   modelColor,
+  modelDash,
   earningsShares,
   UNATTRIBUTED,
   ALL_EARNINGS,
@@ -72,6 +73,26 @@ test('zero or signed earnings do not become fabricated positive proportions', ()
     'qwen3-vl-30b-a3b-instruct',
   ];
   assert.equal(new Set(models.map(modelColor)).size, models.length);
+});
+
+test('Ternary Bonsai 2 9B has a fixed colour that shares only with Qwen 3.5 35B (Oct 15)', () => {
+  const nine = 'EigenLabs/Ternary-Bonsai-2-9B-MLX-2bit';
+  // The palette is full (8 colours, 9 models). The one deliberate share is violet, with the model
+  // that only loads on 48 GB Macs and up; the 9B's own Macs start at 24 GB.
+  assert.equal(modelColor(nine), modelColor('qwen3.5-35b-a3b'));
+  for (const other of [
+    'gemma-4-26b-qat-4bit',
+    'gpt-oss-20b',
+    'qwen3.6-35b-a3b-vl-mtp-mxfp8',
+    'EigenLabs/Qwen3.8-27B-4bit-mtp',
+    'nvidia-nemotron-3.5-lightning',
+    'Qwen3.5-9B',
+    'ternary-bonsai-2-27b',
+  ])
+    assert.notEqual(modelColor(nine), modelColor(other), other);
+  // The same model under another spelling keeps the colour, and it is a dashed line.
+  assert.equal(modelColor('ternary-bonsai-2-9b-mlx-2bit'), modelColor(nine));
+  assert.equal(modelDash(nine), '6 3');
 });
 
 test('model filter uses its own confirmed earnings and job count for every metric', () => {

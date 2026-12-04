@@ -272,7 +272,7 @@ def income_scenario(evidence, network, pressure, warm, origin):
         'dates': result['days'],
         'paidJobs': result['paidJobs'],
         'status': 'conditional' if supported else 'limited',
-        'assumption': 'If predicted load/warm occurs and warm-provider supply stays comparable. Historical paid pace; excludes switching and cold time.',
+        'assumption': 'If predicted load/warm occurs and warm-provider supply stays comparable. Historical pay per hour; excludes switching and cold time.',
     }
 
 
@@ -376,5 +376,5 @@ class PredictiveLab:
             'portfolios': portfolio(e, target),
             'targetUsdPerHour': target,
             'pairSupport': {'maxModels': 2, 'automaticPicker': 'solo', 'jointForecast': False},
-            'method': 'Predicted mean concurrent load per warm provider over the next 15 / 60 minutes. Learned from past-only hourly windows; compared with the last 15-minute mean. Shadow forecasts never switch models.',
+            'method': 'Predicted mean concurrent load per warm provider over the next 15 / 60 minutes. Learned from past-only hourly windows; compared with the last 15-minute mean. Shadow estimates never switch models.',
         }

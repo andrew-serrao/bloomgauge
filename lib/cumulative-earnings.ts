@@ -13,6 +13,10 @@ export type ModelProjection = {
   ratePerHour: number | null;
   detail: string;
   points: { at: number; additional: number }[];
+  /** 'group': under 30 warm minutes on the model, so the rate is what Macs like yours were
+   * paid (model_projection.group_rate). Absent from older builds: own. */
+  source?: 'own' | 'group';
+  groupMacs?: number | null;
 };
 
 // Join at the confirmed total. Forecast values only populate their own series.

@@ -64,6 +64,24 @@ function validPayload(key: string, value: unknown) {
   return true;
 }
 
+/**
+ * A feed's failure in plain words. The Mac records Darkbloom's reply as 'HTTP 503' (network.py;
+ * network_health.py reads the code back), and the history backfill lists its windows ('30d:
+ * HTTP 503; 7d: unavailable'); people never see the code (UI review, Oct 6: "HTTP 503" on
+ * Network traffic and Fleet). No trailing period: the screens add their own.
+ */
+export function feedProblem(error: unknown): string | null {
+  if (typeof error !== 'string' || !error.trim()) return null;
+  const codes = [...error.matchAll(/HTTP (\d{3})/g)].map((m) => Number(m[1]));
+  if (codes.some((c) => c >= 500))
+    return 'Darkbloom’s network data isn’t answering right now';
+  if (codes.includes(429)) return 'Darkbloom is limiting requests right now';
+  if (codes.length) return 'Darkbloom’s network data isn’t available right now';
+  if (/\bunavailable\b/i.test(error))
+    return 'BloomGauge can’t reach Darkbloom’s network data right now';
+  return error.trim().replace(/\.$/, '');
+}
+
 /** A broken optional feed must not crash the Network tab or hide working feeds.
  * Retain that feed's previously loaded payload, explicitly marked stale. */
 export function sanitizeNetworkResponse(
@@ -82,14 +100,17 @@ export function sanitizeNetworkResponse(
       (source.data == null
         ? source.status !== 'ok'
         : validPayload(key, source.data))
-    )
+    ) {
+      if (source.error != null)
+        result[key] = { ...source, error: feedProblem(source.error) };
       continue;
+    }
     const fallback = record(old[key]) ? old[key] : null;
     result[key] = {
       status: fallback?.data ? 'stale' : 'error',
       data: fallback?.data,
       updatedAt: fallback?.updatedAt,
-      error: `The ${key} feed returned an incomplete response.`,
+      error: `The ${key} feed returned an incomplete response`,
     };
   }
   return result;

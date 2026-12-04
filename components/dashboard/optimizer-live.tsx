@@ -11,29 +11,23 @@ import {
   type OptimizerLive,
   type OptimizerCandidate,
 } from '@/lib/optimizer-live';
-import { loadStrategy, type Strategy } from '@/lib/optimizer-manager';
-import { requestOptimizerDetails } from '@/lib/optimizer-details-intent';
 import { useAppNavigation } from './app-navigation';
 import { age, money, num, shortModel } from './shared';
 import { ConfirmationProgress } from './optimizer-confirmation';
-const phases = {
-  off: 'Manual',
+const phases: Record<OptimizerLive['phase'], string> = {
+  off: 'Off',
   waiting: 'Waiting',
-  watching: 'Watching',
+  watching: 'Manager on',
   confirming: 'Confirming a switch',
   switching: 'Switching',
-  measuring: 'Measuring a trial',
-};
-const managerPhases: Partial<Record<keyof typeof phases, string>> = {
-  off: 'Off',
-  watching: 'Manager on',
+  // Only from builds before 58 (a trial): the Manager runs none.
+  measuring: 'Manager on',
 };
 
 export function OptimizerLivePanel({ active }: { active: boolean }) {
   const visible = usePageVisible(),
     navigation = useAppNavigation();
   const [data, setData] = useState<OptimizerLive | null>(null),
-    [strategy, setStrategy] = useState<Strategy | null>(null),
     [error, setError] = useState(''),
     [revision, setRevision] = useState(0),
     [received, setReceived] = useState(0),
@@ -48,17 +42,13 @@ export function OptimizerLivePanel({ active }: { active: boolean }) {
     return startChartPolling({
       intervalMs: 30000,
       timeoutMs: 10000,
-      load: async (signal) => {
-        const [live, strategy] = await Promise.all([
-          sharedGet('/api/optimizer/live', 20000, signal, (r) =>
-            readStatusJSON(r, 'Optimizer status'),
+      load: async (signal) =>
+        readOptimizerLive(
+          await sharedGet('/api/optimizer/live', 20000, signal, (r) =>
+            readStatusJSON(r, 'Manager status'),
           ),
-          loadStrategy(sharedGet, signal),
-        ]);
-        return { live: readOptimizerLive(live), strategy };
-      },
-      onValue: ({ live: value, strategy }) => {
-        setStrategy(strategy);
+        ),
+      onValue: (value) => {
         setData((old) => (old && old.at > value.at ? old : value));
         setReceived(Date.now() / 1000);
         setNow(Date.now() / 1000);
@@ -67,12 +57,11 @@ export function OptimizerLivePanel({ active }: { active: boolean }) {
       onError: (error) =>
         setError(
           error instanceof TypeError
-            ? 'Optimizer connection is unavailable. Retrying automatically.'
+            ? 'Manager connection is unavailable. Retrying automatically.'
             : error.message,
         ),
     });
   }, [active, visible, revision]);
-  const managed = strategy === 'manager';
   const transportFresh =
     !!data && !error && now - data.at <= 45 && now - data.at >= -5;
   const fresh = transportFresh && data.fresh;
@@ -81,8 +70,7 @@ export function OptimizerLivePanel({ active }: { active: boolean }) {
     transportFresh &&
     data?.mode === 'demand' &&
     data.confirmation &&
-    data.phase !== 'switching' &&
-    data.phase !== 'measuring'
+    data.phase !== 'switching'
       ? data.confirmation
       : null;
   const confirmationLabel =
@@ -101,9 +89,9 @@ export function OptimizerLivePanel({ active }: { active: boolean }) {
         : null
     : null;
   const remaining = Math.max(0, Math.ceil(30 - (now - received)));
+  // Decision details is a closed row on Analysis › Network (1.62 polish 17): open it there.
   function details() {
-    requestOptimizerDetails();
-    navigation.navigate('test');
+    navigation.navigate('network#decision-details');
   }
   function candidate(row: OptimizerCandidate, index?: number) {
     return (
@@ -121,11 +109,7 @@ export function OptimizerLivePanel({ active }: { active: boolean }) {
         </div>
         <small>
           {row.group === 'comparison_target'
-            ? row.selectionReason
-              ? row.selectionReason.replaceAll('_', ' ')
-              : row.kind === 'explore'
-                ? 'Trial candidate'
-                : 'Optimizer comparison'
+            ? 'Manager comparison'
             : row.group === 'paid_alternative'
               ? 'Eligible earnings comparison'
               : row.firstBlocker || 'Collecting comparable paid history'}
@@ -134,17 +118,18 @@ export function OptimizerLivePanel({ active }: { active: boolean }) {
     );
   }
   return (
-    <section className="panel optimizer-live-panel" aria-label="Live optimizer">
+    <section
+      className="panel optimizer-live-panel"
+      aria-label="Model comparisons"
+    >
       <div className="optimizer-live-heading">
         <div>
-          <div className="eyebrow">OPTIMIZER</div>
-          <h2>{managed ? 'Model comparisons' : 'Next candidates'}</h2>
+          <div className="eyebrow">MODELS</div>
+          <h2>Model comparisons</h2>
         </div>
         <span className="optimizer-phase-label">
           {transportFresh && visible
-            ? (confirmationLabel ??
-              (managed ? managerPhases[data.phase] : null) ??
-              phases[data.phase])
+            ? (confirmationLabel ?? phases[data.phase])
             : 'Details updating'}
         </span>
       </div>
@@ -167,24 +152,14 @@ export function OptimizerLivePanel({ active }: { active: boolean }) {
             {data.currentPaidBasis.liveGuardUsdPerHour != null ||
             data.currentPaidBasis.recentGuardUsdPerHour != null ||
             data.currentPaidBasis.basis === 'recent_paid'
-              ? 'recent paid pace'
+              ? 'paid recently'
               : data.currentPaidBasis.basis === 'matched_history'
                 ? 'matched paid history'
                 : 'limited paid history'}
           </small>
         )}
         {(!confirmation || error || data?.reason !== confirmation.reason) && (
-          <p role="status">
-            {error ||
-              data?.reason ||
-              'Waiting for the optimizer’s first reading…'}
-          </p>
-        )}
-        {transportFresh && data?.measurement && data.phase === 'measuring' && (
-          <small>
-            {num(data.measurement.warmSeconds / 60, 1)} /{' '}
-            {num(data.measurement.trialMinutes, 0)} warm minutes measured
-          </small>
+          <p role="status">{error || data?.reason || 'Waiting'}</p>
         )}
         {confirmation && (
           <ConfirmationProgress value={confirmation} now={now} />
@@ -192,12 +167,11 @@ export function OptimizerLivePanel({ active }: { active: boolean }) {
       </div>
       {fresh ? (
         <div className="optimizer-live-rankings">
-          {managed && (
-            <p className="optimizer-live-caveat">
-              For reference: the manager doesn’t switch on these. It holds its
-              home model and moves only on strong network evidence.
-            </p>
-          )}
+          <p className="optimizer-live-caveat">
+            For reference: the manager doesn’t switch on these. It runs
+            Recommended, which moves only after another model has clearly paid
+            more for 15 minutes.
+          </p>
           <p className="optimizer-live-caveat">
             {data.planningMinutes != null
               ? `Switching advantage · next ${num(data.planningMinutes / 60, 1)}h`
@@ -206,7 +180,7 @@ export function OptimizerLivePanel({ active }: { active: boolean }) {
           </p>
           {!!groups.target.length && (
             <div>
-              <h3>Optimizer candidate</h3>
+              <h3>Manager candidate</h3>
               <ul>{groups.target.map((r) => candidate(r))}</ul>
               <p className="optimizer-live-caveat">
                 {target
@@ -260,12 +234,10 @@ export function OptimizerLivePanel({ active }: { active: boolean }) {
       ) : (
         <p className="optimizer-live-empty">
           {data?.phase === 'off'
-            ? managed
-              ? 'Automatic control is off. Model choices are yours.'
-              : 'Manual mode leaves model choices to you. Enable the optimizer to follow candidates.'
+            ? 'Automatic control is off. Model choices are yours.'
             : data
-              ? 'Candidate comparisons are waiting for fresh, matching readings.'
-              : 'Candidate rankings will appear after a verified evaluation.'}
+              ? 'Waiting for fresh readings'
+              : 'Waiting'}
         </p>
       )}
       <div className="optimizer-live-footer">
@@ -281,7 +253,7 @@ export function OptimizerLivePanel({ active }: { active: boolean }) {
         </small>
         <button
           type="button"
-          aria-label="Refresh optimizer status"
+          aria-label="Refresh Manager status"
           title="Refresh display"
           onClick={() => {
             forgetShared('/api/optimizer/live');
@@ -292,7 +264,7 @@ export function OptimizerLivePanel({ active }: { active: boolean }) {
         </button>
       </div>
       <button type="button" className="optimizer-live-open" onClick={details}>
-        Open full optimizer
+        Decision details
         <ArrowRight size={16} aria-hidden="true" />
       </button>
     </section>

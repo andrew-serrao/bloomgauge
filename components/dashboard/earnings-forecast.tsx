@@ -5,6 +5,22 @@ import {
   type EarningsOutlookModel,
   type ForecastEvaluation,
 } from '@/lib/earnings-outlook';
+import { caveats, whyLabel, type NetworkView } from '@/lib/macs-like-yours';
+import {
+  badgeText,
+  CANT_RUN,
+  estimateLabel,
+  forecastEstimate,
+  listPriced,
+  NONE_LOADED,
+  noPayText,
+  networkDemandDetail,
+  networkDemandLine,
+  networkPayDetail,
+  networkPayLine,
+  networkRateText,
+} from '@/lib/network-estimate';
+import { requestMacsLikeYours } from './macs-like-yours';
 import { money, num, shortModel, plural } from './shared';
 
 function forecastMoney(rate: number | null) {
@@ -37,6 +53,7 @@ export function EarningsForecastView({
   evaluation,
   persistence,
   onHistory,
+  network,
 }: {
   models: EarningsOutlookModel[];
   selected: EarningsOutlookModel | undefined;
@@ -46,10 +63,19 @@ export function EarningsForecastView({
   evaluation?: ForecastEvaluation;
   persistence?: string;
   onHistory: () => void;
+  /** The Macs like yours view, for models this Mac has no forecast on (display only). */
+  network: NetworkView | null;
 }) {
+  // Only where this Mac has no next-hour rate: the strongest other figure, naming its source
+  // (lib/network-estimate.ts). It never replaces or feeds this Mac's forecast.
+  const estimate = (m: EarningsOutlookModel) =>
+    forecastEstimate(m, network, now, stale);
   const selectedReading = selected
     ? forecastReading(selected, now, stale)
     : null;
+  const se = selected ? estimate(selected) : null;
+  const weekend = [0, 6].includes(new Date(now * 1000).getDay());
+  const anyNetwork = models.some((m) => !!estimate(m));
   const f = selectedReading?.forecast;
   const score = evaluation?.models.find((m) => m.model === selected?.model);
   const max = Math.max(
@@ -60,9 +86,11 @@ export function EarningsForecastView({
     <>
       <p className="outlook-intro">
         An experimental one-hour baseline for each model, if already warm and
-        kept ready on this Mac. Recent paid pace and whole historical hours
+        kept ready on this Mac. Recent paid ¢/h and whole historical hours
         include quiet periods. These estimates do not yet predict changes in
         demand.
+        {anyNetwork &&
+          ' Where this Mac has too little history on a model, an estimate from other sources shows instead, marked with where it comes from. It is not this Mac’s forecast.'}
       </p>
       <div className="outlook-body forecast-body">
         <div className="outlook-comparison">
@@ -72,12 +100,16 @@ export function EarningsForecastView({
           >
             {models.map((model) => {
               const r = forecastReading(model, now, stale),
-                p = r.forecast;
+                p = r.forecast,
+                e = estimate(model),
+                evidence = p
+                  ? `${plural(p.support.completedHours, 'complete hour')} · ${plural(p.support.distinctDates, 'date')}`
+                  : 'Awaiting forecast evidence';
               return (
                 <button
                   key={model.model}
                   type="button"
-                  className={`outlook-model ${r.rate != null ? 'supported' : 'limited'}`}
+                  className={`outlook-model ${r.rate != null ? 'supported' : 'limited'}${e ? ' network' : ''}`}
                   aria-pressed={selected?.model === model.model}
                   onClick={() => onSelect(model.model)}
                 >
@@ -87,8 +119,18 @@ export function EarningsForecastView({
                     {model.serving && <small>Serving</small>}
                   </span>
                   <span className="outlook-rate">
-                    <strong>{forecastMoney(r.rate)}</strong>
-                    <small> / hr</small>
+                    {e && !e.pay ? (
+                      <small className="outlook-no-rate">
+                        {e.noPay === 'no-fit' ? CANT_RUN : 'No estimate yet'}
+                      </small>
+                    ) : (
+                      <>
+                        <strong>
+                          {networkRateText(e, money) ?? forecastMoney(r.rate)}
+                        </strong>
+                        <small> / hr</small>
+                      </>
+                    )}
                   </span>
                   <span className="outlook-bar" aria-hidden="true">
                     <i
@@ -99,19 +141,41 @@ export function EarningsForecastView({
                     />
                   </span>
                   <span className="outlook-quality">
-                    {r.label}
+                    {e?.pay ? (
+                      <>
+                        <b className="network-badge">{badgeText(e.pay)}</b>
+                        {networkPayLine(e.pay, money)}
+                      </>
+                    ) : e?.noPay === 'no-fit' ? (
+                      `${CANT_RUN}${e.why && whyLabel[e.why] ? `: ${whyLabel[e.why]}` : ''}`
+                    ) : e ? (
+                      noPayText(e)
+                    ) : (
+                      r.label
+                    )}
                     {!model.eligible && !model.serving
                       ? ' · Not currently eligible'
                       : ''}
                   </span>
-                  <span className="outlook-evidence">
-                    {p?.origin != null
-                      ? `${time(p.origin)}–${time(r.end)} · `
-                      : ''}
-                    {p
-                      ? `${plural(p.support.completedHours, 'complete hour')} · ${plural(p.support.distinctDates, 'date')}`
-                      : 'Awaiting forecast evidence'}
-                  </span>
+                  {e ? (
+                    <span className="outlook-evidence">
+                      {e.demand && (
+                        <span className="outlook-network-line">
+                          {networkDemandLine(e.demand, num)}
+                        </span>
+                      )}
+                      <span>
+                        This Mac: {r.label} · {evidence}
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="outlook-evidence">
+                      {p?.origin != null
+                        ? `${time(p.origin)}–${time(r.end)} · `
+                        : ''}
+                      {evidence}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -128,17 +192,82 @@ export function EarningsForecastView({
                 <span className="eyebrow">ONE-HOUR OUTLOOK</span>
                 <h3>{shortModel(selected.model)}</h3>
               </div>
-              <strong style={{ color: modelColor(selected.model) }}>
-                {forecastMoney(selectedReading.rate)}
+              <strong
+                className={se ? 'network-rate' : undefined}
+                style={se ? undefined : { color: modelColor(selected.model) }}
+              >
+                {networkRateText(se, money) ??
+                  forecastMoney(selectedReading.rate)}
                 <small> / hr</small>
               </strong>
             </div>
-            <div
-              className={`forecast-status ${selectedReading.saved || selectedReading.expired ? 'saved' : ''}`}
-            >
-              {selectedReading.label}
-            </div>
-            {f?.origin != null && (
+            {se ? (
+              <div className="forecast-status network">
+                {se.pay ? estimateLabel(se.pay) : noPayText(se)}
+              </div>
+            ) : (
+              <div
+                className={`forecast-status ${selectedReading.saved || selectedReading.expired ? 'saved' : ''}`}
+              >
+                {selectedReading.label}
+              </div>
+            )}
+            {se && (
+              <div className="network-estimate">
+                {se.pay ? (
+                  <p>
+                    {networkPayDetail(
+                      se.pay,
+                      shortModel(selected.model),
+                      money,
+                      num,
+                    )}
+                  </p>
+                ) : se.noPay === 'no-fit' ? (
+                  <p>
+                    {CANT_RUN}
+                    {se.why && whyLabel[se.why]
+                      ? `: this model ${whyLabel[se.why]}.`
+                      : '.'}
+                  </p>
+                ) : se.noPay === 'none-loaded' ? (
+                  <p>
+                    {NONE_LOADED}, and no other network, starting-curve or older
+                    figure has it yet.
+                  </p>
+                ) : (
+                  <p>
+                    No network, starting-curve or older figure has this model
+                    yet.
+                  </p>
+                )}
+                {se.demand && (
+                  <p>{networkDemandDetail(se.demand, num, weekend)}</p>
+                )}
+                <ul className="mly-caveats">
+                  {se.pay && listPriced(se.pay) && <li>{caveats.listPrice}</li>}
+                  {se.pay && listPriced(se.pay) && <li>{caveats.newcomer}</li>}
+                  {se.demand?.spike && <li>{caveats.spike}</li>}
+                  <li>
+                    Network demand is how busy this model is across Darkbloom,
+                    not proof that this Mac would get its work.
+                  </li>
+                </ul>
+                <button
+                  type="button"
+                  className="text-link"
+                  onClick={() => requestMacsLikeYours(selected.model)}
+                >
+                  See Macs like yours on this model →
+                </button>
+              </div>
+            )}
+            {se && (
+              <p className="forecast-local">
+                <strong>This Mac: {selectedReading.label}.</strong>
+              </p>
+            )}
+            {!se && f?.origin != null && (
               <p className="forecast-window">
                 {selectedReading.upcoming ? 'Starts ' : ''}
                 {time(f.origin)}–{time(selectedReading.end)} ·{' '}
@@ -162,7 +291,7 @@ export function EarningsForecastView({
             )}
             {f && (
               <>
-                <p className="forecast-assumption">{f.assumption}</p>
+                {!se && <p className="forecast-assumption">{f.assumption}</p>}
                 {f.uncertainty.lower != null && f.uncertainty.upper != null && (
                   <div className="forecast-spread">
                     <span>Historical hourly spread</span>
@@ -246,7 +375,7 @@ export function EarningsForecastView({
       <div className="outlook-optimizer-note">
         <strong>Forecasts are being evaluated</strong>
         <p>
-          These estimates are advisory. The optimizer continues to use its
+          These estimates are advisory. The Manager continues to use its
           existing paid-work checks; a new forecast must prove useful against
           actual future earnings before it can guide automatic switches.
         </p>

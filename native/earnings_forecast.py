@@ -7,8 +7,9 @@ and ready for the next hour. Missing exposure is never a zero-valued hour.
 import copy
 import math
 from datetime import datetime
+from expected_pay import EPOCH, own_tier
 
-METHOD_VERSION = 'paid-hour-baselines-v1'
+METHOD_VERSION = 'paid-hour-blend-v2'
 LOOKBACK_SECONDS = 30 * 86400
 HORIZON_SECONDS = 3600
 REFRESH_SECONDS = 300
@@ -55,6 +56,28 @@ def quantile(values, fraction):
     return values[low] + (values[min(low + 1, len(values) - 1)] - values[low]) * (i - low)
 
 
+def uncertainty(blend, values):
+    if blend is not None:
+        return {
+            'kind': 'backtest_range',
+            'lower': blend['low'],
+            'upper': blend['high'],
+            'nominalCoverage': None,
+            'validationWindows': 0,
+            'empiricalCoverage': None,
+            'label': 'A third to three times the estimate: the usual size of a next-hour miss when this method was tested on paid hours since Oct 25.',
+        }
+    return {
+        'kind': 'descriptive_historical_spread' if len(values) >= 4 else 'unavailable',
+        'lower': quantile(values, 0.25) if len(values) >= 4 else None,
+        'upper': quantile(values, 0.75) if len(values) >= 4 else None,
+        'nominalCoverage': None,
+        'validationWindows': 0,
+        'empiricalCoverage': None,
+        'label': 'Middle half of completed historical warm-hour outcomes; not a prediction interval.',
+    }
+
+
 def build(evidence, signal, origin, issued_at=None):
     issued_at = origin if issued_at is None else issued_at
     cutoff = int((min(origin, issued_at) - SETTLEMENT_SECONDS) // 60) * 60
@@ -62,7 +85,9 @@ def build(evidence, signal, origin, issued_at=None):
     past = [
         m
         for m in evidence.get('minutes', [])
-        if finite(m.get('at')) and origin - LOOKBACK_SECONDS <= m['at'] and m['at'] + 60 <= cutoff
+        if finite(m.get('at'))
+        and max(origin - LOOKBACK_SECONDS, EPOCH) <= m['at']
+        and m['at'] + 60 <= cutoff
     ]
     hours = complete_hours({'minutes': past}, cutoff)
     dates = len({datetime.fromtimestamp(h['origin']).date() for h in hours})
@@ -94,10 +119,21 @@ def build(evidence, signal, origin, issued_at=None):
         and finite(signal.get('coverage'))
         and signal['coverage'] >= 0.8
     )
+    # Any model with an hour warm in the last day: what it paid here is what switching to it
+    # would pay. Only the model being served needs a fresh signal.
+    blend = own_tier(past, cutoff) if signal_fresh or not signal.get('current') else None
     rate = None
     basis = 'unavailable'
     reasons = []
-    if signal.get('current') and signal_fresh and recent_complete:
+    if blend is not None:
+        rate = blend['usdPerHour']
+        basis = 'recent_paid_blend'
+        reason = (
+            'Your pay per warm hour on this model over the last hour. Demand may change; nothing before the Oct 25 spam fix counts.'
+            if blend['basis'].get('lastHour') is not None
+            else 'Your pay per warm hour on this model over the last 3 and 24 hours, averaged. Demand may change; nothing before the Oct 25 spam fix counts.'
+        )
+    elif signal.get('current') and signal_fresh and recent_complete:
         rate = sum(recent[at][0]['usd'] for at in expected) * 4
         basis = 'recent_paid_persistence'
         reason = 'The latest 15 complete settled warm minutes, extended over one hour. Demand may change; this baseline does not predict those changes.'
@@ -131,7 +167,7 @@ def build(evidence, signal, origin, issued_at=None):
         'horizonSeconds': HORIZON_SECONDS,
         'target': 'inference_usd_next_hour_if_already_warm_and_stays_selected_ready',
         'condition': 'already_warm_and_same_model_selected_ready_for_entire_hour',
-        'assumption': 'Assumes this model is already warm and stays selected and ready for the full hour. Loading, switching, base rewards, and unknown exposure are excluded.',
+        'assumption': 'Assumes this model stays loaded and selected for the full hour. Loading, switching, base rewards, and unknown exposure are excluded.',
         'usd': rate,
         'usdPerHour': rate,
         'basis': basis,
@@ -149,16 +185,9 @@ def build(evidence, signal, origin, issued_at=None):
             'lastOutcomeAt': latest,
             'lastPaidMinuteEnd': max((m['at'] + 60 for m in past), default=None),
             'demandAdjusted': False,
+            'warmHours': blend['basis']['warmHours'] if blend else None,
         },
-        'uncertainty': {
-            'kind': 'descriptive_historical_spread' if len(values) >= 4 else 'unavailable',
-            'lower': quantile(values, 0.25) if len(values) >= 4 else None,
-            'upper': quantile(values, 0.75) if len(values) >= 4 else None,
-            'nominalCoverage': None,
-            'validationWindows': 0,
-            'empiricalCoverage': None,
-            'label': 'Middle half of completed historical warm-hour outcomes; not a prediction interval.',
-        },
+        'uncertainty': uncertainty(blend, values),
         'historicalFallback': {
             'basis': 'completed_warm_hours',
             'usdPerWarmHour': historical_rate,
@@ -169,7 +198,7 @@ def build(evidence, signal, origin, issued_at=None):
         'validation': {
             'status': 'experimental_baseline',
             'prospectiveValidated': False,
-            'retrospectiveEvidence': 'Chronological diagnostic comparisons were too sparse to establish general forecasting skill.',
+            'retrospectiveEvidence': 'Chronological diagnostic comparisons were too sparse to establish general accuracy.',
             'creditAvailability': 'A settlement lag is applied; historical first-seen and correction times are unavailable.',
         },
     }
@@ -182,14 +211,14 @@ def presentation(packet, now, held=False):
         result['state'] = 'expired'
         result['usd'] = result['usdPerHour'] = None
         result['reasonCodes'] = [*result['reasonCodes'], 'forecast_window_expired']
-        result['reason'] = 'This forecast window has ended. Waiting for a new complete report.'
+        result['reason'] = 'This estimate window has ended. Waiting for a new complete report.'
     elif held or now >= result['refreshAfter']:
         if result['usd'] is not None:
             result['state'] = 'held'
         result['inputStatus'] = 'held'
         result['reasonCodes'] = [*result['reasonCodes'], 'last_complete_report']
         result['reason'] = (
-            'Showing the last complete forecast for its original time window. ' + result['reason']
+            'Showing the last complete estimate for its original time window. ' + result['reason']
         )
     return result
 

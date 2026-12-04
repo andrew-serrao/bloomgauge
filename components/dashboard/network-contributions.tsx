@@ -4,6 +4,8 @@ import { ContributionChart } from './contribution-chart';
 import { useStudy } from './model-research';
 import { Choice, money, num, RangePicker, type Range } from './shared';
 import { modelColor } from '@/lib/model-earnings';
+import { distinctLabels } from '@/lib/model-label';
+import { paceCents } from '@/lib/earnings-pulse';
 import {
   contributionGroups,
   contributionShares,
@@ -14,25 +16,26 @@ import {
 } from '@/lib/network-contributions';
 
 const options = [
-  { value: 'activity', label: 'Network activity · by model' },
+  { value: 'activity', label: 'Requests by model' },
   { value: 'requests', label: 'Completed requests' },
-  { value: 'tokens', label: 'Output tokens' },
-  { value: 'earnings', label: 'My earnings · by model' },
+  // Network-wide output tokens, never this Mac's Tokens/hour (glossary, Oct 6).
+  { value: 'tokens', label: 'Network tokens/s' },
+  // 1.63: My earnings by model went (it is Earnings › Charts); `earnings` stays readable.
 ];
 const rateUnits = {
-  activity: 'concurrent requests',
+  activity: 'requests running',
   requests: 'requests / min',
-  tokens: 'output tokens / sec',
-  earnings: 'USD / elapsed hour',
+  tokens: 'network tokens/s',
+  earnings: '¢/h · elapsed hours',
 };
 const summaryLabels = {
-  activity: 'Average recorded model activity',
+  activity: 'Requests running, on average',
   requests: 'Recorded completed requests',
-  tokens: 'Recorded output tokens',
+  tokens: 'Recorded network tokens',
   earnings: 'Recorded inference earnings on this Mac',
 };
 const descriptions = {
-  activity: 'Active and queued requests across the network, stacked by model.',
+  activity: 'Requests running or waiting across the network, stacked by model.',
   requests:
     'Completed traffic across the network. The source does not provide a model breakdown for these totals.',
   tokens:
@@ -40,11 +43,14 @@ const descriptions = {
   earnings:
     'Actual model credits on this Mac, including signed corrections. Base rewards are excluded.',
 };
+// One "k" case across Analysis.
 const compact = (v: number) =>
   new Intl.NumberFormat('en-US', {
     notation: 'compact',
     maximumFractionDigits: 1,
-  }).format(v);
+  })
+    .format(v)
+    .replace('K', 'k');
 const timestamp = (at: number) =>
   new Date(at * 1000).toLocaleString([], {
     month: 'short',
@@ -53,9 +59,20 @@ const timestamp = (at: number) =>
     minute: '2-digit',
   });
 
-export function NetworkContributionsPanel({ paused }: { paused: boolean }) {
+export function NetworkContributionsPanel({
+  paused,
+  bare = false,
+  range: cardRange,
+}: {
+  paused: boolean;
+  /** Inside Network's "Activity by model" fold, which names it: no title of its own. */
+  bare?: boolean;
+  /** The period of the card it sits in (Demand over time), whose one picker sets it. */
+  range?: Range;
+}) {
   const [metric, setMetric] = useState<ContributionMetric>('activity'),
-    [range, setRange] = useState<Range>({ preset: '24h' });
+    [ownRange, setRange] = useState<Range>({ preset: '24h' });
+  const range = cardRange ?? ownRange;
   const [inspection, setInspection] = useState<number | null>(null);
   const key = JSON.stringify([metric, range]);
   useEffect(() => setInspection(null), [key]);
@@ -70,9 +87,18 @@ export function NetworkContributionsPanel({ paused }: { paused: boolean }) {
     60000,
   );
   const groups = useMemo(() => (data ? contributionGroups(data) : []), [data]);
+  // Model rows read as on the rest of Network ("GPT-OSS 20B", not the raw id); Other and
+  // Unattributed keep the report's own names.
+  const name = useMemo(() => {
+    const label = distinctLabels(
+      groups.filter((g) => g.id.startsWith('model:')).map((g) => g.id.slice(6)),
+    );
+    return (g: { id: string; name: string }) =>
+      g.id.startsWith('model:') ? label(g.id.slice(6)) : g.name;
+  }, [groups]);
   const series = groups.map((g) => ({
     id: g.id,
-    label: g.name,
+    label: name(g),
     color:
       g.id === 'other' ||
       g.id === 'unattributed' ||
@@ -100,9 +126,11 @@ export function NetworkContributionsPanel({ paused }: { paused: boolean }) {
   const shares = originalValues.some((v) => v !== null && v < 0)
     ? values.map(() => null)
     : contributionShares(values);
-  const format = (v: number) => (metric === 'earnings' ? money(v) : num(v, 1));
+  // My earnings per interval read in ¢/h (the glossary's pay per hour); totals stay in $.
+  const format = (v: number) =>
+    metric === 'earnings' ? paceCents(v) : num(v, 1);
   const axis = (v: number) =>
-    metric === 'earnings' ? money(v, Math.abs(v) < 1 ? 3 : 2) : compact(v);
+    metric === 'earnings' ? `${num(v * 100, 2)}¢` : compact(v);
   const primary = data?.summary.total;
   const hasValues = points.some((p) => p.values.some((v) => v !== null));
   const partialModels = points.some(
@@ -113,15 +141,18 @@ export function NetworkContributionsPanel({ paused }: { paused: boolean }) {
       className="panel network-contributions"
       aria-label="Network traffic and model contributions"
     >
-      <div className="panel-heading">
-        <div>
-          <div className="eyebrow">TRAFFIC & EARNINGS</div>
-          <h2>Where the activity comes from.</h2>
+      {!bare && (
+        <div className="panel-heading">
+          <div>
+            <h2>Activity by model</h2>
+          </div>
+          <span className="contribution-scope">
+            {metric === 'earnings'
+              ? 'This Mac · paid credits'
+              : 'Whole network'}
+          </span>
         </div>
-        <span className="contribution-scope">
-          {metric === 'earnings' ? 'This Mac · paid credits' : 'Whole network'}
-        </span>
-      </div>
+      )}
       <div className="chart-toolbar">
         <Choice
           label="Contribution metric"
@@ -129,12 +160,14 @@ export function NetworkContributionsPanel({ paused }: { paused: boolean }) {
           onChange={(v) => setMetric(v as ContributionMetric)}
           options={options}
         />
-        <RangePicker
-          label="Contribution date range"
-          presets={['1h', '4h', '8h', '24h', '7d', '30d']}
-          value={range}
-          onChange={setRange}
-        />
+        {!cardRange && (
+          <RangePicker
+            label="Contribution date range"
+            presets={['1h', '4h', '8h', '24h', '7d', '30d']}
+            value={range}
+            onChange={setRange}
+          />
+        )}
       </div>
       <p className="contribution-note">{descriptions[metric]}</p>
       {error && (
@@ -226,7 +259,7 @@ export function NetworkContributionsPanel({ paused }: { paused: boolean }) {
                     style={{ background: series[i].color }}
                     aria-hidden="true"
                   />
-                  <span className="contribution-model-name">{g.name}</span>
+                  <span className="contribution-model-name">{name(g)}</span>
                   <strong>
                     {values[i] == null
                       ? 'Unknown'
@@ -246,10 +279,9 @@ export function NetworkContributionsPanel({ paused }: { paused: boolean }) {
 
           <p className="contribution-note">
             {point
-              ? 'Tap or drag along the timeline to inspect another interval.'
-              : 'Tap the chart or use the slider to inspect a time interval.'}{' '}
-            The coverage strip marks complete, partial and missing model
-            readings. Times use your local timezone.
+              ? 'Tap or drag along the timeline to read another interval.'
+              : 'Tap the chart or use the slider to read an interval.'}{' '}
+            The strip under it marks missing readings.
           </p>
           {metric === 'earnings' && (
             <p className="contribution-note">{data.networkMoney.reason}</p>

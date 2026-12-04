@@ -1,0 +1,785 @@
+{
+ "note": "Shared by test_autopilot_advice.py and lib/autopilot-advice.test.mjs: native/autopilot_advice.py's port of lib/pay-zones.ts must give the zones the Model demand card shows. payCurves/reference: Andrew's M5 Pro 48 GB, Oct 1 2026 19:18 CT. 'expected' is lib/pay-zones.ts zonesFor's answer (regenerate it with node if pay-zones.ts changes on purpose). The 9B's M5 Pro|64 bins are synthetic (it launched Oct 15, so no real data exists); they only prove a new model's live row is read under its own short name and that it never borrows the 27B's rows.",
+ "payCurves": {
+  "saturation": 2,
+  "floor": 0.01,
+  "models": {
+   "EigenLabs/Qwen3.8-27B-4bit-mtp": {
+    "level": 0.031735,
+    "exponent": 0.7667,
+    "factor": 0.3946,
+    "hours": 18.6,
+    "periods": 43,
+    "minPressure": 0.0995,
+    "maxPressure": 2.0068
+   },
+   "Qwen3.5-9B": {
+    "level": 0.035528,
+    "exponent": 0.503,
+    "factor": 0.631,
+    "hours": 15.1,
+    "periods": 41,
+    "minPressure": 0.0617,
+    "maxPressure": 2.9299
+   },
+   "gemma-4-26b-qat-4bit": {
+    "level": 0.166459,
+    "exponent": 0.65,
+    "factor": 1,
+    "hours": 311.92,
+    "periods": 697,
+    "minPressure": 0.0596,
+    "maxPressure": 2.2515
+   },
+   "gpt-oss-20b": {
+    "level": 0.02147,
+    "exponent": 0.5336,
+    "factor": 0.6449,
+    "hours": 35.97,
+    "periods": 94,
+    "minPressure": 0.1547,
+    "maxPressure": 2.1562
+   },
+   "nvidia-nemotron-3.5-lightning": {
+    "level": 0.035518,
+    "exponent": 1.096,
+    "factor": 0.6001,
+    "hours": 7.37,
+    "periods": 19,
+    "minPressure": 0.0104,
+    "maxPressure": 3.6724
+   },
+   "qwen3.5-35b-a3b": {
+    "level": 0.111454,
+    "exponent": 0.5925,
+    "factor": 0.5335,
+    "hours": 19.52,
+    "periods": 41,
+    "minPressure": 0.0411,
+    "maxPressure": 3.5635
+   },
+   "qwen3.6-35b-a3b-vl-mtp-mxfp8": {
+    "level": 0.064522,
+    "exponent": 0.6368,
+    "factor": 0.6418,
+    "hours": 2.17,
+    "periods": 5,
+    "minPressure": 0.0893,
+    "maxPressure": 0.2636
+   },
+   "ternary-bonsai-2-27b": {
+    "level": 0.037709,
+    "exponent": 0.6812,
+    "factor": 0.5277,
+    "hours": 1.88,
+    "periods": 7,
+    "minPressure": 0.0725,
+    "maxPressure": 0.7967
+   }
+  }
+ },
+ "reference": {
+  "model": "gemma-4-26b-qat-4bit",
+  "hours": 60,
+  "usdPerHour": 0.080251,
+  "p25": 0.019208,
+  "p75": 0.110139
+ },
+ "classZones": {
+  "generatedAt": 1790900000,
+  "classes": {
+   "M5 Pro|48": {
+    "typical": 0.07,
+    "models": {
+     "qwen3.6-35b-a3b-vl-mtp-mxfp8": [
+      [
+       40,
+       0.01
+      ],
+      [
+       30,
+       0.03
+      ],
+      [
+       20,
+       0.06
+      ],
+      [
+       14,
+       0.08
+      ],
+      [
+       12,
+       0.09
+      ],
+      [
+       3,
+       0.5
+      ],
+      [
+       0,
+       null
+      ],
+      [
+       0,
+       null
+      ]
+     ],
+     "EigenLabs/Qwen3.8-27B-4bit-mtp": [
+      [
+       50,
+       0.001
+      ],
+      [
+       20,
+       0.01
+      ],
+      [
+       5,
+       0.2
+      ],
+      [
+       0,
+       null
+      ],
+      [
+       0,
+       null
+      ],
+      [
+       0,
+       null
+      ],
+      [
+       0,
+       null
+      ],
+      [
+       0,
+       null
+      ]
+     ],
+     "ternary-bonsai-2-27b": [
+      [
+       100,
+       0.002
+      ],
+      [
+       40,
+       0.004
+      ],
+      [
+       13,
+       0.006
+      ],
+      [
+       0,
+       null
+      ],
+      [
+       0,
+       null
+      ],
+      [
+       0,
+       null
+      ],
+      [
+       0,
+       null
+      ],
+      [
+       0,
+       null
+      ]
+     ]
+    },
+    "typicalWindows": 360
+   },
+   "M5 Pro|24": {
+    "typical": null,
+    "models": {
+     "gpt-oss-20b": [
+      [
+       30,
+       0.02
+      ],
+      [
+       0,
+       null
+      ],
+      [
+       0,
+       null
+      ],
+      [
+       0,
+       null
+      ],
+      [
+       0,
+       null
+      ],
+      [
+       0,
+       null
+      ],
+      [
+       0,
+       null
+      ],
+      [
+       0,
+       null
+      ]
+     ]
+    },
+    "typicalWindows": 0
+   },
+   "M5 Max|36": {
+    "typical": 0.09,
+    "models": {
+     "gemma-4-26b-qat-4bit": [
+      [
+       20,
+       0.08
+      ],
+      [
+       20,
+       0.09
+      ],
+      [
+       20,
+       0.1
+      ],
+      [
+       0,
+       null
+      ],
+      [
+       0,
+       null
+      ],
+      [
+       0,
+       null
+      ],
+      [
+       0,
+       null
+      ],
+      [
+       0,
+       null
+      ]
+     ]
+    },
+    "typicalWindows": 300
+   },
+   "M5 Pro|64": {
+    "typical": 0.09,
+    "typicalWindows": 100,
+    "models": {
+     "EigenLabs/Qwen3.8-27B-4bit-mtp": [
+      [
+       30,
+       0.01
+      ],
+      [
+       30,
+       0.03
+      ],
+      [
+       30,
+       0.05
+      ],
+      [
+       20,
+       0.07
+      ],
+      [
+       15,
+       0.12
+      ],
+      [
+       13,
+       0.2
+      ],
+      [
+       0,
+       null
+      ],
+      [
+       0,
+       null
+      ]
+     ],
+     "EigenLabs/Ternary-Bonsai-2-9B-MLX-2bit": [
+      [
+       40,
+       0.01
+      ],
+      [
+       30,
+       0.03
+      ],
+      [
+       20,
+       0.06
+      ],
+      [
+       14,
+       0.09
+      ],
+      [
+       12,
+       0.12
+      ],
+      [
+       3,
+       0.4
+      ],
+      [
+       0,
+       null
+      ],
+      [
+       0,
+       null
+      ]
+     ]
+    }
+   }
+  }
+ },
+ "cases": [
+  {
+   "model": "gemma-4-26b-qat-4bit",
+   "cell": "M5 Pro|48"
+  },
+  {
+   "model": "qwen3.5-35b-a3b",
+   "cell": "M5 Pro|48"
+  },
+  {
+   "model": "EigenLabs/Qwen3.8-27B-4bit-mtp",
+   "cell": "M5 Pro|48"
+  },
+  {
+   "model": "gpt-oss-20b",
+   "cell": "M5 Pro|48"
+  },
+  {
+   "model": "nvidia-nemotron-3.5-lightning",
+   "cell": "M5 Pro|48"
+  },
+  {
+   "model": "Qwen3.5-9B",
+   "cell": "M5 Pro|48"
+  },
+  {
+   "model": "qwen3.6-35b-a3b-vl-mtp-mxfp8",
+   "cell": "M5 Pro|48"
+  },
+  {
+   "model": "ternary-bonsai-2-27b",
+   "cell": "M5 Pro|48"
+  },
+  {
+   "model": "gemma-4-26b",
+   "cell": "M5 Pro|48"
+  },
+  {
+   "model": "qwen3.6-35b-a3b-vl-mtp-mxfp8",
+   "cell": "M5 Pro|64",
+   "noCurves": true
+  },
+  {
+   "model": "qwen3.5-35b-a3b",
+   "cell": "M5 Pro|64",
+   "noCurves": true
+  },
+  {
+   "model": "EigenLabs/Qwen3.8-27B-4bit-mtp",
+   "cell": "M5 Pro|36",
+   "noCurves": true
+  },
+  {
+   "model": "gemma-4-26b-qat-4bit",
+   "cell": "M3 Ultra|512",
+   "noCurves": true
+  },
+  {
+   "model": "mimo-v2.6-flash-mopd",
+   "cell": "M3 Ultra|256",
+   "noCurves": true
+  },
+  {
+   "model": "gemma-4-26b-qat-4bit",
+   "cell": "M5 Max|36",
+   "noCurves": true
+  },
+  {
+   "model": "qwen3.5-35b-a3b",
+   "cell": "M3 Pro|36",
+   "noCurves": true
+  },
+  {
+   "model": "gpt-oss-20b",
+   "cell": "M3 Pro|36",
+   "noCurves": true
+  },
+  {
+   "model": "gpt-oss-20b",
+   "cell": "M5 Pro|24",
+   "noCurves": true
+  },
+  {
+   "model": "EigenLabs/Qwen3.8-27B-4bit-mtp",
+   "cell": "M4 Max|64",
+   "noCurves": true
+  },
+  {
+   "model": "Qwen3.5-9B",
+   "cell": null,
+   "noCurves": true
+  },
+  {
+   "model": "EigenLabs/Qwen3.8-27B-4bit-mtp",
+   "cell": "M5 Pro|64",
+   "noCurves": true
+  },
+  {
+   "model": "gemma-4-26b-qat-4bit",
+   "cell": "M3 Max|64",
+   "noCurves": true
+  },
+  {
+   "model": "qwen3.6-35b-a3b-vl-mtp-mxfp8",
+   "cell": "M6 Pro|48",
+   "noCurves": true
+  },
+  {
+   "model": "EigenLabs/Qwen3.8-27B-4bit-mtp",
+   "cell": "M6 Pro|48",
+   "noCurves": true
+  },
+  {
+   "model": "gemma-4-26b-qat-4bit",
+   "cell": "M5 Ultra|256",
+   "noCurves": true
+  },
+  {
+   "model": "EigenLabs/Ternary-Bonsai-2-9B-MLX-2bit",
+   "cell": "M5 Pro|64",
+   "noCurves": true
+  },
+  {
+   "model": "EigenLabs/Ternary-Bonsai-2-9B-MLX-2bit",
+   "cell": "M4 Pro|48",
+   "noCurves": true
+  },
+  {
+   "model": "ternary-bonsai-2-27b",
+   "cell": "M4 Pro|48",
+   "noCurves": true
+  }
+ ],
+ "expected": [
+  {
+   "typical": 0.080251,
+   "kind": "zones",
+   "fair": 0.102048,
+   "good": 0.315483,
+   "great": 0.935477,
+   "top": 2.2515,
+   "source": "own",
+   "cell": null
+  },
+  {
+   "typical": 0.080251,
+   "kind": "zones",
+   "fair": 0.168312,
+   "good": 0.564445,
+   "great": 1.840615,
+   "top": 3.5635,
+   "source": "own",
+   "cell": null
+  },
+  {
+   "typical": 0.080251,
+   "kind": "zones",
+   "fair": 1.34795,
+   "good": null,
+   "great": null,
+   "top": 2.0068,
+   "source": "own",
+   "cell": null
+  },
+  {
+   "typical": 0.080251,
+   "kind": "zones",
+   "fair": null,
+   "good": null,
+   "great": null,
+   "top": 2.1562,
+   "source": "own",
+   "cell": null
+  },
+  {
+   "typical": 0.080251,
+   "kind": "zones",
+   "fair": 1.107718,
+   "good": null,
+   "great": null,
+   "top": 3.6724,
+   "source": "own",
+   "cell": null
+  },
+  {
+   "typical": 0.080251,
+   "kind": "zones",
+   "fair": 1.263705,
+   "good": null,
+   "great": null,
+   "top": 2.9299,
+   "source": "own",
+   "cell": null
+  },
+  {
+   "typical": 0.080251,
+   "kind": "zones",
+   "fair": 0.25,
+   "good": 0.5,
+   "great": null,
+   "top": 1,
+   "source": "class",
+   "cell": "M5 Pro|48",
+   "from": "network"
+  },
+  {
+   "typical": 0.080251,
+   "kind": "zones",
+   "fair": null,
+   "good": null,
+   "great": null,
+   "top": 0.5,
+   "source": "class",
+   "cell": "M5 Pro|48",
+   "from": "network"
+  },
+  {
+   "typical": 0.080251,
+   "kind": "none",
+   "fair": null,
+   "good": null,
+   "great": null,
+   "top": null,
+   "source": "none",
+   "cell": null
+  },
+  {
+   "typical": 0.00716,
+   "kind": "zones",
+   "fair": 0.1,
+   "good": 0.1,
+   "great": 0.1,
+   "top": 0.25,
+   "source": "class",
+   "cell": "M5 Pro|64",
+   "from": "table"
+  },
+  {
+   "typical": 0.00716,
+   "kind": "zones",
+   "fair": 0.25,
+   "good": 0.5,
+   "great": 1,
+   "top": 1.5,
+   "source": "generic",
+   "cell": null
+  },
+  {
+   "typical": 0.09,
+   "kind": "zones",
+   "fair": 0.25,
+   "good": 0.5,
+   "great": 1,
+   "top": 1.5,
+   "source": "generic",
+   "cell": null
+  },
+  {
+   "typical": 0.00662,
+   "kind": "zones",
+   "fair": 0,
+   "good": 0.1,
+   "great": 0.25,
+   "top": 1,
+   "source": "class",
+   "cell": "M3 Ultra|512",
+   "from": "table"
+  },
+  {
+   "typical": 0.005,
+   "kind": "none",
+   "fair": null,
+   "good": null,
+   "great": null,
+   "top": null,
+   "source": "none",
+   "cell": null
+  },
+  {
+   "typical": 0.09,
+   "kind": "steady",
+   "fair": 0,
+   "good": 0.1,
+   "great": null,
+   "top": 0.5,
+   "source": "class",
+   "cell": "M5 Max|36",
+   "from": "network"
+  },
+  {
+   "typical": null,
+   "kind": "zones",
+   "fair": 0.25,
+   "good": 0.5,
+   "great": 1,
+   "top": 1.5,
+   "source": "generic",
+   "cell": null
+  },
+  {
+   "typical": null,
+   "kind": "zones",
+   "fair": 0.125,
+   "good": 0.25,
+   "great": null,
+   "top": 1.5,
+   "source": "generic",
+   "cell": null
+  },
+  {
+   "typical": null,
+   "kind": "zones",
+   "fair": 0.125,
+   "good": 0.25,
+   "great": null,
+   "top": 1.5,
+   "source": "generic",
+   "cell": null
+  },
+  {
+   "typical": 0.005,
+   "kind": "none",
+   "fair": null,
+   "good": null,
+   "great": null,
+   "top": null,
+   "source": "none",
+   "cell": null
+  },
+  {
+   "typical": null,
+   "kind": "none",
+   "fair": null,
+   "good": null,
+   "great": null,
+   "top": null,
+   "source": "none",
+   "cell": null
+  },
+  {
+   "typical": 0.00716,
+   "kind": "zones",
+   "fair": 0,
+   "good": 0,
+   "great": 0.1,
+   "top": 1.5,
+   "source": "class",
+   "cell": "M5 Pro|64",
+   "from": "network"
+  },
+  {
+   "typical": 0.005,
+   "kind": "zones",
+   "fair": 0.25,
+   "good": 0.5,
+   "great": null,
+   "top": 1,
+   "source": "similar",
+   "cell": "M4 Max|64",
+   "for": "M3 Max|64",
+   "from": "table"
+  },
+  {
+   "typical": 0.07,
+   "kind": "zones",
+   "fair": 0.25,
+   "good": 0.5,
+   "great": null,
+   "top": 1,
+   "source": "similar",
+   "cell": "M5 Pro|48",
+   "for": "M6 Pro|48",
+   "from": "network"
+  },
+  {
+   "typical": 0.07,
+   "kind": "none",
+   "fair": null,
+   "good": null,
+   "great": null,
+   "top": null,
+   "source": "none",
+   "cell": null
+  },
+  {
+   "typical": 0.005,
+   "kind": "zones",
+   "fair": 0.1,
+   "good": 0.25,
+   "great": 0.5,
+   "top": 1,
+   "source": "similar",
+   "cell": "M3 Ultra|256",
+   "for": "M5 Ultra|256",
+   "from": "table"
+  },
+  {
+   "typical": 0.00716,
+   "kind": "zones",
+   "fair": 0,
+   "good": 0,
+   "great": 0.1,
+   "top": 1,
+   "source": "class",
+   "cell": "M5 Pro|64",
+   "from": "network"
+  },
+  {
+   "typical": 0.005,
+   "kind": "none",
+   "fair": null,
+   "good": null,
+   "great": null,
+   "top": null,
+   "source": "none",
+   "cell": null
+  },
+  {
+   "typical": 0.005,
+   "kind": "zones",
+   "fair": null,
+   "good": null,
+   "great": null,
+   "top": 0.5,
+   "source": "similar",
+   "cell": "M5 Pro|48",
+   "for": "M4 Pro|48",
+   "from": "network"
+  }
+ ]
+}

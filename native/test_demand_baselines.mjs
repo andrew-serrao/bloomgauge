@@ -130,3 +130,67 @@ test('comparison coverage and forecast qualification validate independently of a
     true,
   );
 });
+
+// Slack, Oct 1: a new install's Demand & earnings looked like missing data.
+test('a new install shows what fills the chart in until the history is enough', async () => {
+  const { demandHistoryLearning, demandHistoryNote } =
+    await import('../lib/demand-baselines.ts');
+  const day = 86400,
+    now = 30 * day;
+  const period = (at) => ({ ...observation(), at, end: at + 1800, hours: 0.5 });
+  const thin = (from, periods, repeatable = false) => ({
+    ...report(),
+    from,
+    to: now,
+    periods,
+    repeatable,
+  });
+  // Nothing paired yet, or a few periods from the last hours under "All history".
+  assert.equal(demandHistoryLearning(thin(0, []), true), true);
+  assert.equal(
+    demandHistoryLearning(
+      thin(0, [period(now - 7200), period(now - 3600)]),
+      true,
+    ),
+    true,
+  );
+  // A week's range on a Mac that started two hours ago: still learning.
+  assert.equal(
+    demandHistoryLearning(thin(now - 7 * day, [period(now - 7200)]), true),
+    true,
+  );
+  // Enough: the chart is back.
+  assert.equal(
+    demandHistoryLearning(thin(0, [period(now - 7200)], true), true),
+    false,
+  );
+  // An established Mac's last 4 hours: short because the range is, so the chart stays.
+  assert.equal(
+    demandHistoryLearning(
+      thin(now - 4 * 3600, [period(now - 4 * 3600), period(now - 3 * 3600)]),
+      true,
+    ),
+    false,
+  );
+  // A chosen past period, or an older collector without the flag: as before.
+  assert.equal(demandHistoryLearning(thin(0, []), false), false);
+  assert.equal(
+    demandHistoryLearning({ ...thin(0, []), repeatable: undefined }, true),
+    false,
+  );
+  // Why it is empty, what fills it, and when.
+  assert.match(demandHistoryNote, /^Not enough history yet\./);
+  assert.match(demandHistoryNote, /which BloomGauge records every minute/);
+  assert.match(demandHistoryNote, /usually within a day or two\.$/);
+  // The flag is optional but must be a boolean.
+  assert.equal(validBaselineReport({ ...report(), repeatable: true }), true);
+  assert.equal(validBaselineReport({ ...report(), repeatable: 'no' }), false);
+  const { readFileSync } = await import('node:fs');
+  const panel = readFileSync(
+    new URL('../components/dashboard/demand-baselines.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.match(panel, /demandHistoryLearning\(data, range\.end == null\)/);
+  assert.match(panel, /\{learning \? \(/);
+  assert.match(panel, /\{demandHistoryNote\}/);
+});

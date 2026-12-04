@@ -350,5 +350,145 @@ class WarmupControllerTests(unittest.TestCase):
         self.assertIsNone(self.o.idle_since)
 
 
+
+class OutsideSessionTests(WarmupControllerTests):
+    """B57 report (Oct 8): Darkbloom restarted itself (0.9.18's self-update); the new session was
+    never recorded, so tracking never counted and the stall ladder and the Manager stood still.
+    tick_prewarm now records such a session from Darkbloom's own served work (served_warm)
+    first: passive, nothing sent, never 'warming'; BloomGauge's own flows are unchanged."""
+
+    def outside_restart(self, served=True):
+        old = 'the-session-before-the-restart'
+        self.o.warmup = {'session': old, 'model': 'a', 'status': 'ready', 'verifiedAt': NOW - 600}
+        self.raw.update(pid=124, started_at=NOW - 120, written_at=NOW)
+        self.raw['stats'] = (
+            {'requests_served': 7, 'tokens_generated': 900}
+            if served
+            else {'requests_served': 0, 'tokens_generated': 0}
+        )
+        self.o.raw = copy.deepcopy(self.raw)
+        self.o.identity_session = (self.raw['started_at'], 124)  # the roster check every 60 s
+        return old
+
+    def recorded(self):
+        return (
+            self.o.warmup.get('session') == session_key(self.raw)
+            and self.o.warmup.get('status') == 'ready'
+        )
+
+    def nothing_sent(self, *calls):
+        for call in calls:
+            call.assert_not_called()
+        self.o.runner.assert_not_called()
+        self.assertIsNone(self.o.warmup_worker)
+
+    def test_outside_restart_is_recorded_and_counts_so_the_ladder_runs(self):
+        self.outside_restart()
+        self.assertFalse(self.o.tracking(self.raw, NOW, cleared=False)['counting'])
+        with patch('optimizer.local_request') as request, patch('optimizer.prewarm') as warm:
+            self.assertFalse(self.o.tick_prewarm(NOW))
+        self.nothing_sent(request, warm)
+        self.assertTrue(self.recorded())
+        self.assertEqual(self.o.warmup['detail'], 'Loaded · serving output verified.')
+        self.assertTrue(self.o.tracking(self.raw, NOW, cleared=False)['counting'])
+        # The stall ladder's gate (StallControl.tick) now lets it evaluate this session.
+
+        class Reached(Exception):
+            pass
+
+        settings = {**self.o.state, 'mode': 'demand'}
+        live = {**self.o.live, 'account': 'test'}
+        with patch.object(self.o.stall, 'evaluate', side_effect=Reached):
+            with self.assertRaises(Reached):
+                self.o.stall.tick(NOW, settings, live, self.raw, 'a', ['--local-endpoint'], {})
+
+    def test_autopilot_hands_off_and_update_reservation_still_record_passively(self):
+        holds = {'owner': 'autopilot', 'commandRunning': True, 'phase': 'transitioning'}
+        # An enrolled Mac advertising exactly one model (one advertising its inventory never
+        # passes served_warm). The update case calls tick_prewarm directly: _tick skips it
+        # while the reservation lasts, so in production that one still waits.
+        for case in ('autopilot', 'unknown-phase', 'update'):
+            with self.subTest(case=case):
+                self.outside_restart()
+                st = {'owner': 'autopilot', 'phase': 'unknown'} if case == 'unknown-phase' else holds
+                guard = case == 'update'
+                with patch.object(self.o, 'autopilot_state', return_value=st), patch.object(
+                    self.o.update_guard, 'active', return_value=guard
+                ), patch('optimizer.local_request') as request, patch('optimizer.prewarm') as warm:
+                    self.assertFalse(self.o.tick_prewarm(NOW))
+                self.nothing_sent(request, warm)
+                self.assertTrue(self.recorded())
+
+    def test_bloomgauges_own_change_is_left_to_its_own_check(self):
+        # (A command alone, with none of these, was recorded by today's served_warm call too.)
+        for case in ('pending', 'requested', 'worker'):
+            with self.subTest(case=case):
+                self.outside_restart()
+                self.o.state.pop('pending', None)
+                self.o.state.pop('requestedModel', None)
+                self.o.warmup_worker = None
+                if case == 'pending':
+                    self.o.state['pending'] = {'model': 'a', 'previous': 'a', 'at': NOW}
+                elif case == 'requested':
+                    self.o.state['requestedModel'] = 'a'
+                elif case == 'worker':
+                    self.o.warmup_worker = Mock(is_alive=Mock(return_value=True))
+                before = copy.deepcopy(self.o.warmup)
+                with patch('optimizer.local_request'), patch('optimizer.prewarm') as warm:
+                    self.o.tick_prewarm(NOW)
+                warm.assert_not_called()
+                self.assertFalse(self.recorded())
+                self.assertEqual(self.o.warmup, before)
+        self.o.state.pop('pending', None)
+        self.o.state.pop('requestedModel', None)
+        self.o.warmup_worker = None
+
+    def test_no_served_work_yet_keeps_todays_path_and_never_warming_from_the_passive_check(self):
+        self.outside_restart(served=False)
+        self.assertFalse(self.o.served_warm(self.raw, NOW, outside=True))
+        self.assertFalse(self.recorded())
+        # The passive check holds back while BloomGauge's own command runs (under the lock).
+        self.raw['stats'] = {'requests_served': 7, 'tokens_generated': 900}
+        self.o.raw = copy.deepcopy(self.raw)
+        with self.o.command_lock:
+            self.assertFalse(self.o.served_warm(self.raw, NOW, outside=True))
+        self.assertFalse(self.recorded())
+        self.raw['stats'] = {'requests_served': 0, 'tokens_generated': 0}
+        self.o.raw = copy.deepcopy(self.raw)
+        # Three or more models (Darkbloom's own set), a pair with neither model loaded, a stale
+        # reading or a model not loaded: never recorded passively. (A pair with one model loaded
+        # is, since 59: test_readings_per_model.)
+        for changes in (
+            {'advertised_models': ['a', 'b', 'c'], 'stats': {'requests_served': 5, 'tokens_generated': 5}},
+            {'advertised_models': ['a', 'b'], 'warm_models': [], 'stats': {'requests_served': 5, 'tokens_generated': 5}},
+            {'written_at': NOW - 60, 'stats': {'requests_served': 5, 'tokens_generated': 5}},
+            {'warm_models': [], 'stats': {'requests_served': 5, 'tokens_generated': 5}},
+            {'trust': {'status': 'offline'}, 'stats': {'requests_served': 5, 'tokens_generated': 5}},
+        ):
+            with self.subTest(changes=changes):
+                raw = {**self.raw, **changes}
+                self.o.raw = copy.deepcopy(raw)
+                self.assertFalse(self.o.served_warm(raw, NOW, outside=True))
+                self.assertNotEqual(self.o.warmup.get('status'), 'warming')
+        self.o.raw = copy.deepcopy(self.raw)
+        # Today's path for an unserved outside session is unchanged: one local warm-up.
+        with patch('optimizer.local_request'), patch('optimizer.prewarm') as call:
+            self.assertTrue(self.o.tick_prewarm(NOW))
+            self.o.warmup_worker.join(2)
+            call.assert_called_once()
+
+    def test_a_recorded_session_is_not_rechecked(self):
+        self.outside_restart()
+        self.o.warmup = {
+            'session': session_key(self.raw),
+            'model': 'a',
+            'status': 'ready',
+            'verifiedAt': NOW - 5,
+        }
+        with patch.object(self.o, 'served_warm') as served:
+            self.o.tick_prewarm(NOW)
+        served.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()

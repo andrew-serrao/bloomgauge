@@ -1,8 +1,10 @@
 """On-demand, allowlisted support reports. Never export raw logs or identifiers."""
 
 import copy
+import bloom_events
 import bloom_log
 from datetime import datetime, timezone
+import json
 import math
 from pathlib import Path
 import platform
@@ -15,6 +17,11 @@ from model_readiness import session_key
 
 SCHEMA = 'bloom-diagnostics-v1'
 MAX_BYTES = 256 * 1024
+# Recent activity (native/bloom_events.py) and warnings the report carries.
+TIMELINE_EVENTS = 200
+WARNINGS = 30
+# What the dashboard accepts as a timeline word (timelineWord in lib/support-report.ts).
+TIMELINE_WORD = re.compile(r'[A-Za-z0-9][A-Za-z0-9._+-]*')
 CODES = {
     'memory',
     'temperature',
@@ -34,6 +41,7 @@ CODES = {
     'observation',
     'off',
     'switching',
+    'trial-over',
     'completed',
     'failed',
 }
@@ -116,6 +124,66 @@ def number(value, minimum=0, maximum=1e15):
         if type(value) in (int, float) and math.isfinite(value) and minimum <= value <= maximum
         else None
     )
+
+
+# Whole-Mac power keys the telemetry helper reads, in its order (native/telemetry.m powerKeys), and
+# the candidate keys it surveys when none of them reads (surveyKeys): a Mac with no power reading
+# reports which of these it has, and their SMC types, so the right key can be added. The helper
+# test checks both lists against the source.
+POWER_KEYS = ('PSTR', 'PDTR', 'PD0R')
+POWER_SURVEY_KEYS = (
+    'PSTR',
+    'PDTR',
+    'PD0R',
+    'PD1R',
+    'PSVR',
+    'PMVR',
+    'PHPC',
+    'PPBR',
+    'PMVC',
+    'PMTR',
+    'PCPT',
+    'PZD1',
+    'PZD2',
+)
+
+# Which battery test the helper's desktop decision came from (native/telemetry.m desktopFrom): only
+# a desktop may use the DC-in keys. Beta 57 (a Mac Studio M5 Ultra counted as a laptop). In the
+# diagnostics file only: the support site's exact report schema doesn't list it.
+DESKTOP_TESTS = (
+    'battery-installed',
+    'internal-battery',
+    'battery-not-installed',
+    'no-battery',
+    'ultra-chip-battery-installed',
+    'ultra-chip-internal-battery',
+)
+
+
+def power_survey(value):
+    """The helper's power-key survey, re-projected to known keys (each once), a plain SMC type
+    name and a bounded number or None; None when there is no list. An empty list is kept: no
+    candidate key exists on that Mac."""
+    if type(value) is not list:
+        return None
+    rows, seen = [], set()
+    for entry in value[:100]:
+        if type(entry) is not dict or entry.get('key') not in POWER_SURVEY_KEYS:
+            continue
+        if entry['key'] in seen:
+            continue
+        seen.add(entry['key'])
+        smc_type = entry.get('type')
+        rows.append(
+            {
+                'key': entry['key'],
+                'type': smc_type
+                if type(smc_type) is str and re.fullmatch(r'[A-Za-z0-9]{1,4}', smc_type)
+                else 'other',
+                'value': number(entry.get('value'), minimum=-1e6, maximum=1e6),
+            }
+        )
+    return rows
 
 
 def enum(value, allowed):
@@ -277,6 +345,89 @@ class Models:
         }
 
 
+def timeline_model(models, value):
+    """A model as its report alias with the family and size (model-2-Qwen-9B), never its name."""
+    info = models.describe(value)
+    if not info:
+        return None
+    label = [info['alias'], info['family'].split(' ')[0]]
+    if info['parameterBillions'] is not None:
+        label.append('%gB' % info['parameterBillions'])
+    return '-'.join(label)
+
+
+def timeline_value(value):
+    """A short word or a number, the only plain values the dashboard and the site accept."""
+    if type(value) is bool:
+        return None
+    if type(value) in (int, float):
+        return number(value, maximum=1e9)
+    if (
+        isinstance(value, str)
+        and len(value) <= 64
+        and TIMELINE_WORD.fullmatch(value)
+        and 'ts.net' not in value.lower()
+        and not re.search(r'[A-Za-z0-9]{20}', value)
+    ):
+        return value
+    return None
+
+
+def timeline(models, now, include_earnings=False):
+    """Recent activity, each event rebuilt from its allowlisted fields; models become aliases.
+    Pay figures (bloom_events.MONEY_FIELDS) only when the report includes earnings. A problem in
+    here costs the timeline, never the report."""
+    events = []
+    try:
+        for item in bloom_events.report_events(TIMELINE_EVENTS, now=now):
+            if not isinstance(item, dict):
+                continue
+            event = item.get('event')
+            names = bloom_events.EVENTS.get(event) if isinstance(event, str) else None
+            raw = item.get('fields')
+            seconds = number(item.get('ageSeconds'), maximum=315576000)
+            if names is None or not isinstance(raw, dict) or seconds is None:
+                continue
+            model_fields = bloom_events.MODEL_FIELDS.get(event, ())
+            fields = {}
+            for name in names:
+                if name not in raw:
+                    continue
+                if not include_earnings and (event, name) in bloom_events.MONEY_FIELDS:
+                    continue
+                value = (
+                    timeline_model(models, raw[name])
+                    if name in model_fields
+                    else timeline_value(raw[name])
+                )
+                if value is not None:
+                    fields[name] = value
+            events.append({'event': event, 'ageSeconds': seconds, 'fields': fields})
+    except Exception:
+        return []
+    return events
+
+
+def fit_timeline(report):
+    """Keep the report under MAX_BYTES: the oldest timeline events go first."""
+    events = report.get('timeline')
+    if not events:
+        return
+    report['timeline'] = []
+    try:
+        room = MAX_BYTES - len(json.dumps(report, allow_nan=False).encode())
+        kept = 0
+        for item in events:
+            room -= len(json.dumps(item, allow_nan=False).encode()) + 2
+            if room < 0:
+                break
+            kept += 1
+    except Exception:
+        # Sizing must never stop a report: if the rest of it cannot be measured, send no timeline.
+        return
+    report['timeline'] = events[:kept]
+
+
 def source(value, now):
     value = value if isinstance(value, dict) else {}
     return {
@@ -313,6 +464,16 @@ def build_report(collector, include_earnings=False, remote=False, now=None):
             and collector.optimizer.identity_ok
             and 0 <= now - collector.optimizer.identity_at < 180
         )
+        # Verified for this provider session: what warm statistics (Optimizer.tracking) need.
+        identity_session = bool(
+            identity_ok
+            and getattr(collector.optimizer, 'identity_session', None)
+            == (raw.get('started_at'), raw.get('pid'))
+        )
+    try:
+        autopilot_phase = (collector.optimizer.autopilot_state(raw) or {}).get('phase')
+    except Exception:
+        autopilot_phase = None
     network = collector.network.snapshot()
     models = Models()
     provider = snapshot.get('provider') or {}
@@ -373,6 +534,14 @@ def build_report(collector, include_earnings=False, remote=False, now=None):
             'powerSource': enum(
                 hardware.get('powerSource'), {'AC Power', 'Battery Power', 'UPS Power'}
             ),
+            'systemPowerKey': hardware.get('systemPowerKey')
+            if hardware.get('systemPowerKey') in POWER_KEYS
+            else None,
+            'powerSurvey': power_survey(hardware.get('powerSurvey')),
+            'desktop': hardware.get('desktop') if type(hardware.get('desktop')) is bool else None,
+            'desktopBy': hardware.get('desktopBy')
+            if hardware.get('desktopBy') in DESKTOP_TESTS
+            else None,
             'sampleAgeSeconds': age(hardware_at, now),
         },
         'sources': {
@@ -408,6 +577,10 @@ def build_report(collector, include_earnings=False, remote=False, now=None):
             'pendingCommand': bool(state.get('pending')),
             'requestedModel': models.describe(state.get('requestedModel')),
             'warmupStatus': enum(warmup.get('status'), STATUSES),
+            # B57 (Oct 8): which readiness gate holds. Codes only (support_reports.readiness).
+            'warmupCurrentSession': bool(raw) and warmup.get('session') == session_key(raw),
+            'identityCurrentSession': identity_session,
+            'autopilotPhase': autopilot_phase if isinstance(autopilot_phase, str) else None,
             # A recent failure is reported even when this account/provider scope doesn't
             # match now: a new device key or a sign-out must not hide why control stopped.
             'lastSwitchFailure': switch_failure(state.get('lastSwitchFailure'), models, now)
@@ -530,8 +703,11 @@ def build_report(collector, include_earnings=False, remote=False, now=None):
             'message': w['message'][:200],
             'error': w['error'],
         }
-        for w in bloom_log.recent_warnings()[-10:]
+        for w in bloom_log.recent_warnings()[-WARNINGS:]
     ]
+    # Recent Manager, pick and Darkbloom activity. Last, so a model keeps the alias it has above.
+    report['timeline'] = timeline(models, now, include_earnings)
+    fit_timeline(report)
     # A sign-out/identity change during capture invalidates this snapshot.
     with collector.lock:
         if collector.account != account:

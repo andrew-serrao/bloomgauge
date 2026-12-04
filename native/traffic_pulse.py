@@ -131,8 +131,8 @@ class TrafficPulse:
             matched
             and fresh
             and session.get('status') == 'active'
-            and (session.get('performance') or {}).get('status') == 'counting'
-            and tracking.get('counting')
+            and (session.get('performance') or {}).get('status') in ('counting', 'partial')
+            and (tracking.get('counting') or tracking.get('serving'))
             and finite(tracking.get('verifiedAt'))
             and written >= tracking['verifiedAt']
         )

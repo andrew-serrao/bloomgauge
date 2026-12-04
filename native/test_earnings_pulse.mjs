@@ -121,16 +121,8 @@ test('no built-in pace: no rating or routing hint until a baseline exists', asyn
     const basis = pulseReference('history', history, '');
     assert.deepEqual(basis, { value: null, source: null, routing: false });
   }
-  const demand = {
-    model: 'm',
-    at: 100,
-    load: 10,
-    warm: 5,
-    pressure: 2,
-    typicalPressure: 2,
-    typicalSamples: 50,
-    ratio: 1.2,
-  };
+  // The Pulse's Load (the Model demand card's reading): 1.2× usual.
+  const demand = { at: 100, load: 2.4, usual: 2 };
   const none = pulseReference('history', null, '');
   assert.equal(
     pulseDemandView(demand, 4, none.routing ? 0.3 : null, 100).hint,
@@ -140,6 +132,10 @@ test('no built-in pace: no rating or routing hint until a baseline exists', asyn
   const own = pulseReference('history', 0.04, '');
   assert.deepEqual(own, { value: 0.04, source: 'history', routing: true });
   assert.equal(pulseComparison(0.012, own.value).ratio.toFixed(2), '0.30');
+  assert.equal(
+    pulseDemandView(demand, 4, own.routing ? 0.3 : null, 100).hint,
+    'routing',
+  );
   // A typed reference rates the pace but never implies routing trouble.
   assert.deepEqual(pulseReference('reference', 0.04, ''), {
     value: null,

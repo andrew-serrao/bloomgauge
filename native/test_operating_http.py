@@ -26,6 +26,21 @@ class OperatingHTTPTests(unittest.TestCase):
             self.read(self.local, '/api/concurrency-history?session=-1')
         self.assertEqual(e.exception.code, 400)
 
+    def test_first_token_reads_on_mac_and_private_phone_only(self):
+        for server, headers in ((self.local, {}), (self.phone, self.headers)):
+            with self.read(server, '/api/first-token?model=m', headers) as response:
+                result = json.load(response)
+                self.assertEqual((result['model'], result['mac'], result['net']), ('m', [], []))
+        self.denied(self.phone, '/api/first-token')
+
+    def test_disk_writes_reads_on_mac_and_private_phone_only(self):
+        for server, headers in ((self.local, {}), (self.phone, self.headers)):
+            with self.read(server, '/api/disk-writes', headers) as response:
+                result = json.load(response)
+                self.assertIn('available', result)
+                self.assertEqual(response.headers['Cache-Control'], 'no-store')
+        self.denied(self.phone, '/api/disk-writes')
+
     def test_rate_edits_require_owner_exact_origin_action_and_current_version(self):
         path = '/api/energy/tariff'
         c = self.local.RequestHandlerClass.collector

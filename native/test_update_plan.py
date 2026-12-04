@@ -25,9 +25,9 @@ class UpdatePlanTests(unittest.TestCase):
 
     def test_live_update_saves_models_and_rules_without_a_provider_command(self):
         self.o.state['demandProposal'] = {'target': 'b'}
-        self.send(models=['a', 'b', 'c'], demandPolicy={'targetUsdPerHour': 0.15})
+        self.send(models=['a', 'b', 'c'], demandPolicy={'maxDowntimeMinutes': 45})
         self.assertEqual(self.o.state['models'], ['a', 'b', 'c'])
-        self.assertEqual(self.o.state['demandPolicy']['targetUsdPerHour'], 0.15)
+        self.assertEqual(self.o.state['demandPolicy']['maxDowntimeMinutes'], 45)
         self.assertEqual(self.o.state['mode'], 'demand')
         self.assertNotIn('demandProposal', self.o.state)
         self.assertEqual(self.h.cache('optimizer-settings')['models'], ['a', 'b', 'c'])
@@ -71,7 +71,17 @@ class UpdatePlanTests(unittest.TestCase):
         self.send(demandPolicy={'maxSwitchesPerDay': 6})
         self.assertEqual(self.o.state['models'], ['a', 'b'])
         self.assertEqual(self.o.state['demandPolicy']['maxSwitchesPerDay'], 6)
-        self.assertEqual(self.o.state['demandPolicy']['targetUsdPerHour'], 0.12)
+        self.assertEqual(self.o.state['demandPolicy']['maxDowntimeMinutes'], 30)
+
+    def test_a_plan_save_never_changes_switching_on_evidence(self):
+        # Beta 58 (BK Guardian, Oct 9): a page open across the 57 update sends its old policy.
+        self.send(demandPolicy={'managerExcursions': 0})
+        self.send(models=['a', 'b'], demandPolicy={'managerExcursions': 1, 'maxSwitchesPerDay': 6})
+        self.assertEqual(self.o.state['demandPolicy']['managerExcursions'], 0)
+        self.assertEqual(self.o.state['demandPolicy']['maxSwitchesPerDay'], 6)
+        # Its own switch (a policy-only save) still does.
+        self.send(demandPolicy={'managerExcursions': 1})
+        self.assertEqual(self.o.state['demandPolicy']['managerExcursions'], 1)
 
     def test_rejects_invalid_input_stale_control_and_busy_states(self):
         for fields in (
@@ -79,7 +89,7 @@ class UpdatePlanTests(unittest.TestCase):
             {'models': []},
             {'models': ['a', 'a']},
             {'models': 'a,b'},
-            {'demandPolicy': {'targetUsdPerHour': 9}},
+            {'demandPolicy': {'maxDowntimeMinutes': 9}},
             {'demandPolicy': {'unknown': 1}},
             {'models': ['a', 'b'], 'mode': 'week'},
         ):

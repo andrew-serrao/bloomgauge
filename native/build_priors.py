@@ -2,7 +2,7 @@
 the shadow estimator uses for models a Mac hasn't run much.
 
 Run it on a copy of the history database, never the live file:
-  sqlite3 "file:$HOME/Library/Application Support/Bloom Dashboard/history.sqlite3?mode=ro" ".backup /tmp/bloom.sqlite3"
+  sqlite3 "file:$HOME/Library/Application Support/Bloom Dashboard Beta/history.sqlite3?mode=ro" ".backup /tmp/bloom.sqlite3"
   python3 native/build_priors.py /tmp/bloom.sqlite3 --out native/shared-priors.json
   # add opt-in summaries downloaded from bloomformac.com/owner:
   python3 native/build_priors.py /tmp/bloom.sqlite3 --summaries ~/Downloads/pay-summaries.json --out native/shared-priors.json
@@ -12,6 +12,7 @@ Run it on a copy of the history database, never the live file:
 
 import argparse
 import json
+from pathlib import Path
 import subprocess
 import sys
 import time
@@ -30,6 +31,18 @@ MIN_PERIODS = 4
 SUMMARY_HOURS_CAP = 24
 MIN_SUMMARY_MACS = 3
 MAX_LEVEL = 5.0
+# The app's summary covers 30 days of raw warm hours and the site accepts up to 744 of them
+# (lib/pay-summaries.ts). A Mac above the weight cap is capped, not dropped: always-on Macs
+# are the ones that earn most.
+MAX_SUMMARY_HOURS = 24 * 31
+# Which minutes count as warm in each source. This Mac's curves use every warm minute that had
+# settled (OptimizerStore.evidence). An opt-in summary drops Darkbloom's dark minutes where its
+# sender's Mac had a verdict (pay_sharing.dark_minutes) and keeps every warm minute where it
+# had none, and the payload does not say which: the pooled medians mix both.
+DARK_BASIS = {
+    'andrew': 'all warm minutes',
+    'optInMacs': 'not reported: dark minutes dropped only where the Mac had a verdict',
+}
 
 
 def local_curves(store, until):
@@ -61,11 +74,11 @@ def valid_curve(c):
     return (
         isinstance(c, dict)
         and finite(c.get('level'))
-        and 0 < c['level'] <= MAX_LEVEL
+        and 0 <= c['level'] <= MAX_LEVEL
         and finite(c.get('exponent'))
         and 0 <= c['exponent'] <= 2
         and finite(c.get('hours'))
-        and 0 < c['hours'] <= 24 * 7
+        and 0 < c['hours'] <= MAX_SUMMARY_HOURS
         and type(c.get('periods')) is int
         and c['periods'] >= 1
         and (
@@ -79,7 +92,9 @@ def valid_curve(c):
 
 
 def clean(summaries, known):
-    """Drop malformed curves and models Darkbloom has never listed; cap each Mac's weight."""
+    """Drop malformed curves and models Darkbloom has never listed; cap each Mac's weight.
+    A level of 0 is a valid summary (the site accepts 0 to 5): leaving a Mac that earned
+    nothing out would lean the pool high."""
     out, dropped = [], []
     for s in summaries:
         kept = {}
@@ -106,9 +121,14 @@ def merge(base, summaries):
         if all(r.get('optIn') for r in rows) and len(rows) < MIN_SUMMARY_MACS:
             continue
         mean = lambda k: weighted_median([(r[k], r['hours']) for r in rows])
+        level = mean('level')
+        # One Mac's dead model is not a prior: a model that pays nothing needs as many Macs
+        # behind it as a model only opt-in summaries report.
+        if not level and len(rows) < MIN_SUMMARY_MACS:
+            continue
         ranges = [r['range'] for r in rows if r.get('range')]
         out[m] = {
-            'level': round(mean('level'), 5),
+            'level': round(level, 5),
             'exponent': round(mean('exponent'), 4),
             'range': [round(min(r[0] for r in ranges), 3), round(max(r[1] for r in ranges), 3)]
             if ranges
@@ -130,6 +150,22 @@ def by_hardware(base, summaries):
                 {m: c for m, c in source.items() if h in c.get('hardware', [])}
             )
     return {h: merged for h, sources in sorted(classes.items()) if (merged := merge({}, sources))}
+
+
+def macs_by_hardware(base, summaries, classes):
+    """Per hardware class: how many Macs its curves were built from (macsByHardware, shown on
+    the app's Models screen as "built from N Macs"). A Mac counts once in a class, when at
+    least one of its curves there was kept by the merge."""
+    out = {}
+    for h, merged in classes.items():
+        n = sum(
+            1
+            for source in [base] + summaries
+            if any(m in merged and h in c.get('hardware', []) for m, c in source.items())
+        )
+        if n:
+            out[h] = n
+    return out
 
 
 def compare(old, new):
@@ -216,7 +252,7 @@ def main():
     base = local_curves(store, until)
     summaries = []
     if args.summaries:
-        data = json.load(open(args.summaries))
+        data = json.loads(Path(args.summaries).read_text())
         summaries = [
             {
                 m: {**c, 'macs': 1, 'hardware': [s['chipFamily'] + '|' + s['memoryBand']]}
@@ -239,24 +275,30 @@ def main():
                 file=sys.stderr,
             )
     models = merge(base, summaries)
+    classes = by_hardware(base, summaries)
     result = {
         'schema': 1,
         'method': curves.METHOD_VERSION,
         'builtAt': datetime.fromtimestamp(until, timezone.utc).strftime('%Y-%m-%d'),
-        'sources': {'andrew': {'chip': chip(), 'models': len(base)}, 'optInMacs': len(summaries)},
+        'sources': {
+            'andrew': {'chip': chip(), 'models': len(base)},
+            'optInMacs': len(summaries),
+            'darkBasis': DARK_BASIS,
+        },
         'models': dict(sorted(models.items())),
-        'byHardware': by_hardware(base, summaries),
+        'byHardware': classes,
+        'macsByHardware': macs_by_hardware(base, summaries, classes),
     }
     if args.compare:
         print(
-            compare(json.load(open(args.compare)).get('models', {}), result['models']),
+            compare(json.loads(Path(args.compare).read_text()).get('models', {}), result['models']),
             file=sys.stderr,
         )
     text = json.dumps(result, indent=1) + '\n'
     if args.out == '-':
         print(text, end='')
     else:
-        open(args.out, 'w').write(text)
+        Path(args.out).write_text(text)
 
 
 if __name__ == '__main__':

@@ -1,59 +1,11 @@
 'use client';
-import { WebsiteLinks } from './website-links';
 import { useEffect, useRef, useState } from 'react';
-import { Download, FileSearch, ShieldCheck, Share2 } from 'lucide-react';
-import { UpdateSettings } from './update-settings';
-import { openSupportReport } from '@/lib/support-issues';
-import { useAppNavigation } from './app-navigation';
+import { Download, FileSearch, Share2 } from 'lucide-react';
 import {
-  readAutoSend,
-  writeAutoSend,
-  SupportRequestError,
+  hideBadTimeline,
+  timelineLine,
+  type TimelineEntry,
 } from '@/lib/support-report';
-
-/** Opt-in automatic problem reports; the same allowlisted report as a one-tap send. */
-function AutoSendSetting() {
-  const [value, setValue] = useState<boolean | null>(null),
-    [error, setError] = useState('');
-  useEffect(() => {
-    const control = new AbortController();
-    readAutoSend(control.signal)
-      .then(setValue)
-      .catch(() => setValue(false));
-    return () => control.abort();
-  }, []);
-  return (
-    <label className="support-auto-setting">
-      <input
-        type="checkbox"
-        checked={!!value}
-        disabled={value === null}
-        onChange={(event) => {
-          const next = event.target.checked;
-          setError('');
-          writeAutoSend(next, AbortSignal.timeout(10000))
-            .then(setValue)
-            .catch((e) =>
-              setError(
-                e instanceof SupportRequestError && e.status === 'mac_only'
-                  ? 'Turn this on in BloomGauge on your Mac.'
-                  : 'Could not save. Try again.',
-              ),
-            );
-        }}
-      />
-      <span>
-        <strong>Send problem reports automatically</strong>
-        <small>
-          When BloomGauge hits a problem, it sends the same short report you
-          would send with one tap: app version, Mac chip and memory size, and
-          status codes. Never earnings, account details, model names or logs.{' '}
-          {error}
-        </small>
-      </span>
-    </label>
-  );
-}
 
 type Report = {
   schema: 'bloom-diagnostics-v1';
@@ -67,6 +19,7 @@ type Report = {
     recentEvents: unknown[];
   };
   issues: { code: string; description: string }[];
+  timeline?: TimelineEntry[];
 };
 type NativeWindow = Window & {
   webkit?: {
@@ -76,10 +29,13 @@ type NativeWindow = Window & {
   };
 };
 
+/** More › Help, Troubleshooting's last row: an optional diagnostics report to review here, then
+ * save or share with someone you choose. Nothing is uploaded. (Report a problem and the Slack
+ * links are Help's actions; the switches moved to More › Settings › Privacy in beta 56.) */
 export function SupportDiagnostics() {
-  const navigation = useAppNavigation();
   const [includeEarnings, setIncludeEarnings] = useState(false);
   const [report, setReport] = useState<Report | null>(null);
+  const [timelineHidden, setTimelineHidden] = useState(false);
   const [busy, setBusy] = useState(false),
     [saving, setSaving] = useState(false);
   const [error, setError] = useState(''),
@@ -119,6 +75,7 @@ export function SupportDiagnostics() {
     setError('');
     setMessage('');
     setReport(null);
+    setTimelineHidden(false);
     try {
       const response = await fetch('/api/diagnostics/preview', {
         method: 'POST',
@@ -167,7 +124,13 @@ export function SupportDiagnostics() {
           'The report format was not recognized. Refresh BloomGauge before trying again.',
         );
       }
-      if (mounted.current && request.current === controller) setReport(value);
+      // One unexpected timeline value must not hide the rest of the report: the timeline alone
+      // is left out of what is shown, saved and shared.
+      const checked = hideBadTimeline(value);
+      if (mounted.current && request.current === controller) {
+        setReport(checked.report);
+        setTimelineHidden(checked.hidden);
+      }
     } catch (err) {
       if (mounted.current && request.current === controller)
         setError(
@@ -251,69 +214,18 @@ export function SupportDiagnostics() {
     /* Saving remains available when file sharing is unsupported. */
   }
   return (
-    <>
-      <WebsiteLinks />
-      <UpdateSettings />
-      <section className="panel support-panel">
-        <div className="panel-heading">
-          <div>
-            <p className="eyebrow">HELP & FEEDBACK</p>
-            <h2>Get in touch.</h2>
-          </div>
-          <ShieldCheck size={23} aria-hidden="true" />
-        </div>
-        <p>
-          Ask a question, report a problem, or suggest something for
-          BloomGauge. Most setup issues are covered in the{' '}
-          <button
-            type="button"
-            className="text-link"
-            onClick={() => navigation.navigate('guide')}
-          >
-            Guide
-          </button>
-          .
-        </p>
-        <button
-          type="button"
-          className="action"
-          onClick={() => openSupportReport('manual', 'help')}
-        >
-          Report a problem
-        </button>
-        <AutoSendSetting />
-        <p className="footnote">
-          Reports are private, optional and separate from usage sharing.
-          Reporting a problem here lets you review the full report before
-          sending.
-        </p>
-        <div className="support-actions">
-          <a
-            className="action"
-            href="https://darkbloom.slack.com/archives/C0C4HC8HZLN"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Join the BloomGauge Slack channel
-          </a>
-          <a className="action" href="mailto:support@bloomgauge.io">
-            Email support
-          </a>
-        </div>
-        <p className="footnote">
-          You choose what to send. Opening a contact link sends no report or
-          account details.
-        </p>
-        <h3>Optional diagnostics</h3>
-        <p>
-          Prepare a small diagnostics report for troubleshooting. Review it
-          here, then save or share it with someone you choose.
-        </p>
+    <details className="help-row support-panel" id="diagnostics-report">
+      <summary>Prepare a diagnostics report</summary>
+      <p>
+        A small report for troubleshooting. Review it here, then save or share
+        it with someone you choose.
+      </p>
         <div className="support-privacy">
           <strong>Your account stays private.</strong>
           <p>
-            Includes app version, hardware capacity, connection status and
-            recent optimizer decisions. Leaves out credentials, account IDs,
+            Includes app version, hardware capacity, connection status, recent
+            Manager decisions and a timeline of recent activity (mode changes,
+            model picks, restarts). Leaves out credentials, account IDs,
             private links, file paths and raw logs. Models use aliases with
             their family and size.
           </p>
@@ -376,7 +288,7 @@ export function SupportDiagnostics() {
                 </dd>
               </div>
               <div>
-                <dt>Optimizer</dt>
+                <dt>Manager</dt>
                 <dd>{report.optimizer.mode}</dd>
               </div>
               <div>
@@ -384,6 +296,14 @@ export function SupportDiagnostics() {
                 <dd>
                   {report.optimizer.recentDecisions.length} /{' '}
                   {report.optimizer.recentEvents.length}
+                </dd>
+              </div>
+              <div>
+                <dt>Activity timeline</dt>
+                <dd>
+                  {timelineHidden
+                    ? 'Left out: unexpected format'
+                    : timelineLine(report.timeline)}
                 </dd>
               </div>
               <div>
@@ -443,7 +363,6 @@ export function SupportDiagnostics() {
             </p>
           </div>
         )}
-      </section>
-    </>
+    </details>
   );
 }
