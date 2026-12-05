@@ -39,6 +39,7 @@ from model_combinations import (
     same_selection,
     selection_label,
     pair_budget,
+    constrain as capacity_constrain,
     combination_config_error,
     configured_reserve_gb,
     DEFAULT_RESERVE_GB,
@@ -613,12 +614,20 @@ def roster_identity(raw, rows):
 
 
 def memory_budget(
-    hardware, provider, model, weights, gpu_cache=0, held=0, config_reserve=DEFAULT_RESERVE_GB
+    hardware,
+    provider,
+    model,
+    weights,
+    gpu_cache=0,
+    held=0,
+    config_reserve=DEFAULT_RESERVE_GB,
+    capacity=None,
 ):
     """v0.8.16 default load reserves. Cached files overlap available pages: don't add them.
 
     `held`: weights of models the provider has loaded, which a switch releases even when
-    its reported active GPU memory misses them.
+    its reported active GPU memory misses them. `capacity`: daemon-state's, whose load-admission
+    figures can only lower the room (model_combinations.constrain); None keeps the estimate alone.
     """
     total = hardware.get('memoryTotalGB')
     available = hardware.get('memoryAvailableGB')
@@ -631,7 +640,7 @@ def memory_budget(
     activation = 3.5 if model == 'gpt-oss-20b' else 5.5
     # Never more than this Mac served it in (fit_proof, Oct 30): the estimate can ask for more.
     required, proven = fit_proof.cap(model, weights + reserve + activation + 1, time.time())
-    return {
+    budget = {
         # A switch frees what Darkbloom reports as resident. Only when it reports nothing,
         # count the loaded models' weights: `held` is the CLI estimate, weights x 1.2.
         'afterUnloadGB': min(
@@ -644,6 +653,7 @@ def memory_budget(
         'reserveGB': reserve,
         **({'provenGB': proven} if proven is not None else {}),
     }
+    return capacity_constrain(budget, capacity, total, resident, gpu_cache)
 
 
 def unknown_flag(token):
@@ -1739,6 +1749,41 @@ class Optimizer:
         except (OSError, ValueError, KeyError, TypeError, plistlib.InvalidFileException):
             return DEFAULT_RESERVE_GB
 
+    def credit_budget(self, target, budget, live, raw, rows, rules, now, disputed):
+        """The file-cache credit on `budget` (a move to `target`), in place: reclaimableGB and why
+        it is withheld, as demand_decision counts it for every row and ManagerControl.pair_rows
+        for a pair, so a move the Manager decides is one dispatch admits. `disputed`: a list that
+        keeps G10's answer once per decision ([] before it is asked)."""
+        credit = self.purge_credit(target, live, now)
+        withheld = None
+        if needs_clearing(budget, credit, rules['memoryHeadroomGB']):
+            # B38: it fits only after clearing macOS's file cache. Not when Darkbloom's
+            # pressure after the load would pass PRESSURE_TARGET, or while Darkbloom's
+            # own memory figures disagree with this estimate (G10).
+            total = (live.get('hardware') or {}).get('memoryTotalGB')
+            if not credit_fits(budget, credit, rules['memoryHeadroomGB'], total, target):
+                withheld = 'pressure'
+            else:
+                if not disputed:
+                    disputed.append(self.memory_disputed(raw, live, rows, now))
+                withheld = 'disputed' if disputed[0] else None
+            if withheld:
+                budget['cacheCreditWithheld'] = withheld
+                credit = 0
+            else:
+                budget['fitsAfterClearing'] = True
+        budget['reclaimableGB'] = credit
+        if not credit and not withheld:
+            # Without the permission: what enabling cache cleanup could add.
+            budget['cleanupCouldFreeGB'] = self.purge_credit(
+                target, live, now, require_permission=False
+            )
+        held = self.purge_shortfall(target, now)
+        if held:  # a cleanup for it didn't free enough: no credit until then
+            budget['cacheShortfallAt'] = held
+            budget['cacheShortfallUntil'] = held + shortfall_hold(self.state.get('purgeShortfall'))
+        return budget
+
     def purge_credit(self, target, live, now, require_permission=True):
         """File cache that the purge before every switch may free, in GB: the one credit every
         fit check counts (cache_recovery.file_cache_credit, B38).
@@ -1879,6 +1924,7 @@ class Optimizer:
                 cache,
                 held,
                 reserve,
+                raw.get('capacity'),
             )
         # Knobs BloomGauge can't model stop automatic moves (controlError), not restores.
         if self.combo_config_error(voluntary=False):
@@ -1890,6 +1936,7 @@ class Optimizer:
             [rows[m]['memoryGB'] for m in models],
             cache,
             reserve,
+            raw.get('capacity'),
         )
 
     def confirmation_scope(self, state, raw):
@@ -1961,35 +2008,9 @@ class Optimizer:
                 self.selection_budget(row['id'], live, raw) if row['available'] else None
             )
             if row['loadBudget'] and row['id'] != current:
-                budget = row['loadBudget']
-                credit = self.purge_credit(row['id'], live, now)
-                withheld = None
-                if needs_clearing(budget, credit, rules['memoryHeadroomGB']):
-                    # B38: it fits only after clearing macOS's file cache. Not when Darkbloom's
-                    # pressure after the load would pass PRESSURE_TARGET, or while Darkbloom's
-                    # own memory figures disagree with this estimate (G10).
-                    total = (live.get('hardware') or {}).get('memoryTotalGB')
-                    if not credit_fits(budget, credit, rules['memoryHeadroomGB'], total, row['id']):
-                        withheld = 'pressure'
-                    else:
-                        if not disputed:
-                            disputed.append(self.memory_disputed(raw, live, rows, now))
-                        withheld = 'disputed' if disputed[0] else None
-                    if withheld:
-                        budget['cacheCreditWithheld'] = withheld
-                        credit = 0
-                    else:
-                        budget['fitsAfterClearing'] = True
-                budget['reclaimableGB'] = credit
-                if not credit and not withheld:
-                    # Without the permission: what enabling cache cleanup could add.
-                    budget['cleanupCouldFreeGB'] = self.purge_credit(
-                        row['id'], live, now, require_permission=False
-                    )
-                held = self.purge_shortfall(row['id'], now)
-                if held:  # a cleanup for it didn't free enough: no credit until then
-                    budget['cacheShortfallAt'] = held
-                    budget['cacheShortfallUntil'] = held + shortfall_hold(self.state.get('purgeShortfall'))
+                self.credit_budget(
+                    row['id'], row['loadBudget'], live, raw, rows, rules, now, disputed
+                )
         decision = self.demand_auto.evaluate(
             live.get('account', ''),
             live.get('device', ''),
@@ -2509,7 +2530,14 @@ class Optimizer:
         reserve = self.config_reserve()
         for m in candidates:
             m['loadBudget'] = memory_budget(
-                h, live.get('provider', {}), m['id'], m.get('memoryGB'), gpu_cache, 0, reserve
+                h,
+                live.get('provider', {}),
+                m['id'],
+                m.get('memoryGB'),
+                gpu_cache,
+                0,
+                reserve,
+                raw.get('capacity'),
             )
         try:
             self.read_options()

@@ -66,6 +66,12 @@ from demand_targets import GEMMA
 # fact check, Oct 1: gemma next to another model gets less work, not none, ~0.53x $/h in-class):
 # the stated reason is "earns about half" (hold_error, model_combinations).
 SOLO_MODELS = frozenset({GEMMA})
+# An exact pair Recommended may weigh (ManagerControl.pair_rows, PR #10 ported to Recommended):
+# OptimizerStore's own proof for that pair key (tested: >= 6 ready hours on >= 2 dates in >= 3
+# full two-hour blocks; eligible: and >= 20 paid jobs), and most of those minutes with both
+# members warm. A pair's minutes count while it is advertised, even with one member still cold,
+# so without the warm share a pair that mostly served alone would be priced as a pair.
+PAIR_MIN_BOTH_WARM_PERCENT = 90
 # The demand-spike lane's saved keys (B14/B40; retired Oct 6, deleted in 58): dropped once (book).
 SPIKE_KEYS = ('spikeBars', 'spikeBarsFrom', 'spikeHolds', 'spikesPaused')
 HOME_LOOKBACK = 14 * 86400  # history_rates (the excursions' realized rate of the model left)
@@ -310,7 +316,8 @@ def log_event(o, account, device, at, kind, model, text, *rest):
 
 def hold_error(selection):
     """Why the manager can't hold this serving selection, or None: one model, or a pair
-    without a solo-only model (SOLO_MODELS). Pairs are held and restored, never scored."""
+    without a solo-only model (SOLO_MODELS). A pair is scored only on its own proven pay
+    (ManagerControl.pair_rows); otherwise it is held and restored, never scored."""
     models = members(selection)
     if len(models) == 1 or (len(models) == 2 and not set(models) & SOLO_MODELS):
         return None
@@ -322,6 +329,20 @@ def hold_error(selection):
     return (
         'Automatic control needs one serving model, or a pair without Gemma. Choose it in Manual '
         'on Control → Now.'
+    )
+
+
+def pair_proven(evidence):
+    """This Mac's own record for one exact pair key (OptimizerStore.evidence) is proof enough
+    for Recommended to weigh that pair: True or False. Never True on missing or odd fields."""
+    if not isinstance(evidence, dict):
+        return False
+    warm = evidence.get('bothWarmPercent')
+    return (
+        evidence.get('tested') is True
+        and evidence.get('eligible') is True
+        and finite(warm)
+        and warm >= PAIR_MIN_BOTH_WARM_PERCENT
     )
 
 
@@ -1761,8 +1782,11 @@ def decide(decision, state, context, now):
     if trial and not home and trial.get('from'):
         home = {'model': trial['from'], 'source': 'current'}  # your trial goes back where it began
     name = (home or {}).get('model')
-    # Recommended names single models: a serving pair it started from is only the model it ran.
-    follow = (home or {}).get('source') == recommend.SOURCE and len(members(name)) == 1
+    # Recommended names single models and exact pairs with their own proven pay (pair_rows); a
+    # serving pair it started from without that is only the model it ran.
+    follow = (home or {}).get('source') == recommend.SOURCE and (
+        len(members(name)) == 1 or ((context.get('rows') or {}).get(name) or {}).get('pair') is True
+    )
     held = held_home(home)
     # What the Manager calls the model it runs, in its sentences.
     called = (
@@ -1938,6 +1962,7 @@ def decide(decision, state, context, now):
     for selection in {name, current} - {None}:
         if len(members(selection)) == 2:  # a held pair reads "a + b", not its internal key
             reason = reason.replace(selection, selection_label(selection))
+    reason = readable(reason)  # and a pair Recommended names (lead_note): "a + b" too
     # Display names, never raw ids (beta 56 glossary): "Holding home model Gemma 4 26B".
     named = {name, current, target, *context.get('rows', {})} - {None}
     catalog = [*(context.get('catalog') or ()), *context.get('rows', {}).values()]
@@ -2624,6 +2649,92 @@ class ManagerControl:
 
     # ---- decisions (pure; GET previews call this too) ----
 
+    def pair_rows(self, settings, live, raw, rows, current, rules, now):
+        """Rows for the exact pairs Recommended may weigh beside single models (PR #10, ported
+        from the old home choice to Recommended): [{'id', 'available', 'downloaded', 'pair',
+        'loadBudget'}], each admitted now. A pair qualifies only on its own record, never on its
+        members' (two solo figures added are not what a pair earns: they share requests and
+        memory bandwidth): this Mac's evidence for that exact pair key passes pair_proven; both
+        members are rows Recommended could name alone (available, downloaded, not retired, in
+        the plan's models when it names any); hold_error allows it; neither the pair nor either
+        model is held back after a failed load or a build Darkbloom paid nothing for (a pair
+        holding one fails or earns the same way); the provider settings can hold two models
+        (combo_config_error); and the restore's own memory check passes now (selection_budget,
+        the file-cache credit as demand_decision counts it, Optimizer.credit_budget, then
+        admission with your memory headroom). `rows`: fit()'s. Any failure leaves pairs out: nothing changes.
+        The evidence is read for fit()'s models, so its one-minute cache serves both."""
+        o = self.o
+        m = settings.get('manager') or {}
+        selected = set(settings.get('models') or ())
+        solo = {
+            r['id']
+            for r in rows or ()
+            if isinstance(r, dict)
+            and isinstance(r.get('id'), str)
+            and len(members(r['id'])) == 1
+            and r.get('available')
+            and r.get('downloaded')
+            and not r.get('retired')
+            and (not selected or r['id'] in selected)
+        }
+        if len(solo) < 2:
+            return []
+        account, device = live.get('account', ''), live.get('device', '')
+        try:
+            models = sorted({r['id'] for r in rows} | ({current} if current else set()))
+            earned, _ = o.demand_auto.evidence(account, device, models, now)
+        except Exception:
+            log.exception('Pair evidence unavailable; Recommended weighs single models only')
+            return []
+        try:
+            unpaid = set(unpaid_builds.of(o, now) or ())
+        except Exception:
+            log.exception('Unpaid builds unavailable; pairs are left out')
+            return []
+        keys = sorted(
+            k
+            for k, e in (earned or {}).items()
+            if len(members(k)) == 2
+            and set(members(k)) <= solo
+            and not hold_error(k)
+            and not any(blocked(m, x, now) or x in unpaid for x in (k, *members(k)))
+            and pair_proven(e)
+        )
+        if not keys:
+            return []
+        try:
+            if o.combo_config_error():
+                return []
+            if raw is None:
+                with o.lock:
+                    raw = copy.deepcopy(getattr(o, 'raw', None) or {})
+        except Exception:
+            log.exception('Could not read the provider settings for pairs')
+            return []
+        headroom = (rules or {}).get('memoryHeadroomGB')
+        headroom = headroom if finite(headroom) and headroom >= 0 else 1
+        rules = {**(rules or {}), 'memoryHeadroomGB': headroom}
+        disputed = []  # G10, asked once for all pairs (Optimizer.credit_budget)
+        out = []
+        for key in keys:
+            try:
+                budget = o.selection_budget(key, live, raw)
+                if not budget:
+                    continue
+                row = {
+                    'id': key,
+                    'available': True,
+                    'downloaded': True,
+                    'pair': True,
+                    'loadBudget': copy.deepcopy(budget),
+                }
+                o.credit_budget(key, row['loadBudget'], live, raw, rows, rules, now, disputed)
+                if admission(row, rules) is None:
+                    out.append(row)
+            except Exception:
+                log.exception('Could not check %s for Recommended', key)
+        return out
+
     def fit(self, settings, live, raw, rows, current, now):
         """(rows, never): the Manager's candidates with each model this Mac can never load
         unavailable in model_fit's words (fit_rows), and never = {model: reason}
@@ -2883,10 +2994,15 @@ class ManagerControl:
         # unavailable row from here on (model_fit; fit_rows).
         rows, never = self.fit(settings, live, raw, rows, current, now)
         home = self.home(settings, live, current, now, rows, raw, never)
+        # Exact pairs with their own proven pay that fit now (pair_rows): Recommended weighs them
+        # beside single models, and a move to one is admitted against its row. Home, trips and
+        # switch rules keep reading the single-model rows.
+        pairs = self.pair_rows(settings, live, raw, rows, current, decision.get('policy'), now)
+        ranked = [*rows, *pairs]
         context = {
             'current': current,
             'home': home,
-            'rows': {r['id']: r for r in rows},
+            'rows': {r['id']: r for r in ranked},
             'rules': decision.get('policy') or {},
             'blocked': {
                 k: v for k, v in (m.get('blocked') or {}).items() if finite(v) and v > now
@@ -2930,7 +3046,7 @@ class ManagerControl:
                 self.o,
                 account,
                 device,
-                rows,
+                ranked,
                 current,
                 (home or {}).get('model'),
                 settings.get('models') or (),
@@ -2945,7 +3061,7 @@ class ManagerControl:
                 context['recommended'] = found
         except Exception:
             log.exception('Recommended failed; the Manager card goes without it')
-        context['home'] = self.follow(m, home, found, rows, current, context, settings, now)
+        context['home'] = self.follow(m, home, found, ranked, current, context, settings, now)
         trip = m.get('excursion') or {}
         if explore.is_explore(trip) and trip.get('target') == current:
             context['exploreJobs'] = self.jobs_since(account, device, current, trip.get('startedAt'))

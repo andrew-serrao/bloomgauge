@@ -65,9 +65,72 @@ def selection_label(selection):
     return ' + '.join(members(selection)) or 'Unknown selection'
 
 
+def provider_room(capacity, total, reserve, resident, gpu_cache):
+    """The room after unloading by Darkbloom's own load-admission figures (daemon-state
+    `capacity`), in GB on the same footing as a budget's afterUnloadGB (the load reserve
+    included), or None when there is none to read: an older provider without those figures, a
+    load under way (`load_transition_active`, whose figures are mid-change) or odd figures.
+    None leaves BloomGauge's estimate alone, as before these figures were read, so a stuck or
+    odd reading can never strand a restore.
+
+    `load_usable_gb` is room beside the serving model after Darkbloom's reserve (below zero when
+    it is over-committed); a switch unloads that model, so its measured active and cache GPU
+    memory come back. When usable room is missing, `free_for_load_gb + load_headroom_gb` is
+    Darkbloom's own equivalent. Never below zero nor more than physical memory less the reserve
+    (PR #10, tested on a 256 GB Mac)."""
+    if not isinstance(capacity, dict) or capacity.get('load_transition_active') is True:
+        return None
+    if not all(finite(v) and v >= 0 for v in (total, reserve, resident, gpu_cache)):
+        return None
+    usable = capacity.get('load_usable_gb')
+    free = capacity.get('free_for_load_gb')
+    headroom = capacity.get('load_headroom_gb')
+    active = capacity.get('gpu_memory_active_gb')
+    cache = capacity.get('gpu_memory_cache_gb')
+    active = active if finite(active) and active >= 0 else resident
+    cache = cache if finite(cache) and cache >= 0 else gpu_cache
+    if finite(usable):
+        room = usable + active + cache
+    elif finite(free) and free >= 0 and finite(headroom) and headroom >= 0:
+        room = free + headroom
+    else:
+        return None
+    return max(0, min(room, total - reserve)) + reserve
+
+
+def constrain(budget, capacity, total, resident, gpu_cache):
+    """`budget` with Darkbloom's own room (provider_room) when it reports one: the smaller of
+    the two counts, so its figures can only make a load wait, never admit one BloomGauge's
+    estimate refuses (a stale or differently timed snapshot must not authorize a load).
+    requiredGB is left as it is; without a room to read the budget is unchanged."""
+    if budget is None:
+        return None
+    room = provider_room(capacity, total, budget.get('reserveGB'), resident, gpu_cache)
+    if room is None:
+        return budget
+    return {
+        **budget,
+        'afterUnloadGB': min(budget['afterUnloadGB'], room),
+        'providerAfterUnloadGB': room,
+        'estimatedAfterUnloadGB': budget['afterUnloadGB'],
+    }
+
+
+def finite(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
 def pair_budget(
-    hardware, provider, models, weights, gpu_cache=0, config_reserve=DEFAULT_RESERVE_GB
+    hardware,
+    provider,
+    models,
+    weights,
+    gpu_cache=0,
+    config_reserve=DEFAULT_RESERVE_GB,
+    capacity=None,
 ):
+    """The load budget for a pair (Optimizer.selection_budget, admission). `capacity`:
+    daemon-state's, which can only lower the room (constrain); None keeps the estimate alone."""
     total = hardware.get('memoryTotalGB')
     available = hardware.get('memoryAvailableGB')
     resident = provider.get('memoryGB')
@@ -87,12 +150,13 @@ def pair_budget(
     # (with its 2 GiB floor) leaves the OS.
     reserve = max(config_reserve, total * 0.1, 2)
     activation = max(3.5 if m == 'gpt-oss-20b' else 5.5 for m in models)
-    return {
+    budget = {
         'afterUnloadGB': min(total, available + resident + gpu_cache),
         'requiredGB': sum(weights) + reserve + activation + len(models),
         'reserveGB': reserve,
         'weightsGB': sum(weights),
     }
+    return constrain(budget, capacity, total, resident, gpu_cache)
 
 
 def provider_version(home):

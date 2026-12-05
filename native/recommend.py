@@ -84,18 +84,30 @@ def solo(model):
     return isinstance(model, str) and bool(model) and len(members(model)) == 1
 
 
+def pair(row):
+    """An exact pair row the Manager admitted for Recommended (ManagerControl.pair_rows): its own
+    proven pay, both members nameable alone, and room in memory now."""
+    return (
+        isinstance(row, dict)
+        and row.get('pair') is True
+        and isinstance(row.get('id'), str)
+        and len(members(row['id'])) == 2
+    )
+
+
 def loadable(rows, selected):
-    """`rows` (the Manager's rows after its fit rule) that are available, not retired and single,
-    in `selected` when it names any: {model: downloaded}."""
+    """`rows` (the Manager's rows after its fit rule, and its admitted pair rows) that are
+    available, not retired and single or an admitted pair, in `selected` when it names any (a
+    pair: both its models): {model: downloaded}."""
     pool = set(selected or ())
     return {
         r['id']: bool(r.get('downloaded'))
         for r in rows or ()
         if isinstance(r, dict)
-        and solo(r.get('id'))
+        and (solo(r.get('id')) or pair(r))
         and r.get('available')
         and not r.get('retired')
-        and (not pool or r['id'] in pool)
+        and (not pool or set(members(r['id'])) <= pool)
     }
 
 
@@ -160,11 +172,14 @@ def pick(estimates, rows, current, home, selected, previous, x, now):
         and isinstance(e, dict)
         and finite(e.get('usdPerHour'))
         and (m == current or e.get('switchable') is not False)
+        # A pair has no catalog price, so only this Mac's own pay for that exact pair prices it;
+        # never a class or network figure, and never its members' figures added.
+        and (solo(m) or e.get('tier') == 'own')
     }
     if not usable or (isinstance(current, str) and current and current not in usable):
         # Without an estimate for what serves there is nothing to hold a challenger's lead
         # against, so nothing is recommended (and Following moves nothing). That includes a pair
-        # serving: estimates are per single model, so a pair key never has one.
+        # serving with no estimate of its own (one it has is its own pay: a pair has no price).
         return None
     serving = usable.get(current)
     serving_pay = serving['usdPerHour'] if serving else None
