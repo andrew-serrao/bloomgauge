@@ -1,0 +1,41 @@
+name: Help test clustering (two Thunderbolt 5 Macs)
+description: Volunteer to help test Darkbloom clustering support in BloomGauge.
+labels: [clustering]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Today BloomGauge notices a Darkbloom pair and keeps its hands off, but it doesn't manage pairs yet. We're looking for people with two Macs linked over Thunderbolt 5 who are willing to try test builds and report what they see. Test builds aren't official releases, so you'd build them from source on your own Macs.
+  - type: input
+    id: macs
+    attributes:
+      label: Your two Macs (chip and memory each)
+      placeholder: "M4 Max 128 GB + M4 Max 128 GB"
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version on each Mac
+    validations:
+      required: true
+  - type: dropdown
+    id: clustered
+    attributes:
+      label: Have you run a Darkbloom cluster on these Macs yet?
+      options:
+        - "Yes, it's working"
+        - "Yes, but it had problems"
+        - "Not yet"
+    validations:
+      required: true
+  - type: checkboxes
+    id: build
+    attributes:
+      label: Building from source
+      options:
+        - label: I'm comfortable building the app from source with the steps in the README.
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else we should know?

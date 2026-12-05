@@ -19,7 +19,10 @@ jobs:
     # more there); start one from the Actions tab when needed.
     if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' }}
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 45
+    env:
+      # Some tests read local day boundaries; they are written for the maintainer's zone.
+      TZ: America/Chicago
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -33,7 +36,9 @@ jobs:
       - name: Typecheck
         run: pnpm run check
       - name: JavaScript tests
-        run: node --test native/test_*.mjs lib/*.test.mjs
+        # Same as package.json "test": the resolver lets lib/*.ts import each other without extensions.
+        run: node --import ./tools/ts-resolve.mjs --test native/test_*.mjs lib/*.test.mjs
       - name: Backend tests
         # The system Python, as in native/setup-dev.sh. Release builds bundle their own runtime.
-        run: /usr/bin/python3 -m unittest discover -s native -p 'test_*.py'
+        # One process per file, 3 at a time; the long replay/simulation files run in `pnpm test`.
+        run: ./tools/ci-python-tests.sh

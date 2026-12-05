@@ -1,0 +1,56 @@
+name: Bug report
+description: Something in BloomGauge doesn't work as expected.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this. Please never paste auth tokens, account or device IDs, private Tailscale names or addresses, or raw logs.
+  - type: input
+    id: version
+    attributes:
+      label: BloomGauge version
+      description: Shown in More → Help & feedback, under App updates.
+      placeholder: "1.65.9"
+    validations:
+      required: true
+  - type: input
+    id: mac
+    attributes:
+      label: Mac chip, memory and macOS version
+      placeholder: "M4 Max, 128 GB, macOS 26.2"
+    validations:
+      required: true
+  - type: input
+    id: provider
+    attributes:
+      label: Darkbloom provider version
+      description: Output of `darkbloom status`, version line only.
+  - type: dropdown
+    id: build
+    attributes:
+      label: Where did this build come from?
+      options:
+        - Official download from bloomgauge.io
+        - Built from this source on my own Mac
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        3. See ...
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshots or diagnostics
+      description: A diagnostics report (More → Help & feedback) helps. Please read it before attaching it.

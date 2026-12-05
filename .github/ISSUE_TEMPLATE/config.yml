@@ -1,0 +1,14 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Darkbloom help for Mac providers
+    url: https://bloomgauge.io/help
+    about: No jobs while online, stuck draining, which model to run. Many common questions are answered here.
+  - name: BloomGauge channel on the Darkbloom Slack
+    url: https://darkbloom.slack.com/archives/C0C4HC8HZLN
+    about: Quick questions and chat with other Mac providers.
+  - name: Report a security problem privately
+    url: https://github.com/andrew-serrao/bloomgauge/security/advisories/new
+    about: Please don't open a public issue for security problems. See SECURITY.md.
+  - name: Problems with Darkbloom itself
+    url: https://www.darkbloom.ai/
+    about: The Darkbloom provider, coordinator, console and payouts are run by Darkbloom, not BloomGauge.

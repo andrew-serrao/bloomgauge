@@ -1,0 +1,24 @@
+name: Idea or feature request
+description: Suggest something BloomGauge could do better.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the problem or the moment where the app got in your way.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+  - type: textarea
+    id: tried
+    attributes:
+      label: What have you tried so far?
+  - type: input
+    id: mac
+    attributes:
+      label: Mac chip and memory (if it matters)
+      placeholder: "M3 Ultra, 256 GB"

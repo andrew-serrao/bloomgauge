@@ -8,6 +8,8 @@ Darkbloom pays Mac owners to serve AI inference on idle hardware. What you earn 
 
 All features are free. Earnings vary with hardware and demand, and BloomGauge does not promise any improvement.
 
+**[Download from bloomgauge.io](https://bloomgauge.io)** · [Help](https://bloomgauge.io/help) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](#license)
+
 ![The Pulse meter: this Mac's live pay rate on its own money scale (its last 7 days, all models), with the last hour of pay](docs/images/pulse.jpg)
 
 ## Features
@@ -36,6 +38,12 @@ All features are free. Earnings vary with hardware and demand, and BloomGauge do
 ## Install
 
 Download the signed, notarized build from [bloomgauge.io](https://bloomgauge.io), drag it into Applications, and open it. Setup is one screen. BloomGauge keeps the best-paying model loaded for your Mac. It won’t switch models until you turn switching on; you can turn the Manager off any time.
+
+## About this repository
+
+This is the public source of BloomGauge. Day-to-day work happens in a private repository, and a fresh copy of the app source is published here as a single commit, usually around each release. The [Releases](https://github.com/andrew-serrao/bloomgauge/releases) page says which app version each copy matches. The website backend and bloomgauge.io are not part of this repository.
+
+To use BloomGauge, download the official build from [bloomgauge.io](https://bloomgauge.io). It is signed, notarized and updates itself. Build from source if you want to read, test or change the code (see [Development](#development)).
 
 ## For AI assistants and coding agents
 

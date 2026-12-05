@@ -176,8 +176,10 @@ class PhoneTrustTests(unittest.TestCase):
             raise RuntimeError('unexpected')
 
         self.remote.refresh = broken
-        # Two rounds, then stop (after the second error is logged).
-        self.remote.stop.wait = lambda seconds: len(calls) > 1 and self.remote.stop.set()
+        # Two rounds, then stop (after the second error is logged). The loop sleeps on
+        # `wake`, so that is the wait to replace: replacing `stop.wait` left the real 5 s
+        # wait in place, and a busy CI runner could count extra rounds.
+        self.remote.wake.wait = lambda seconds: len(calls) > 1 and self.remote.stop.set()
         with self.assertLogs('bloom.remote', 'ERROR'):
             self.remote.start()
             for _ in range(200):

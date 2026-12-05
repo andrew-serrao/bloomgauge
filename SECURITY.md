@@ -8,6 +8,10 @@ Use GitHub's **Report a vulnerability** button on this repository's Security tab
 
 Include the affected version, the impact, and the steps to reproduce. Leave out any real credentials or account details.
 
+## Supported versions
+
+Fixes go into the latest release on [bloomgauge.io](https://bloomgauge.io). The app updates itself, so please check you're on the newest version before reporting. Builds made from this source on your own Mac are supported as far as the code goes, but only official builds get updates.
+
 ## Scope
 
 In scope:
