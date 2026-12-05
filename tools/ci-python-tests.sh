@@ -14,7 +14,7 @@ for f in test_*.py; do
 done | grep -v '^skipped' > "$out/files"
 grep -c . "$out/files" | sed 's/$/ test files/'
 # -n 1 with the file as $2 (not -I{}): macOS xargs refuses a long -I command line.
-xargs -n 1 -P 3 sh -c 'f=$2; s=$(date +%s); if /usr/bin/python3 -m unittest -q "${f%.py}" >"$1/$f.log" 2>&1; then r=ok; else r=FAILED; fi; echo "$r $(( $(date +%s) - s ))s $f"' _ "$out" < "$out/files" | tee "$out/summary"
+xargs -n 1 -P 3 sh -c 'f=$2; s=$(date +%s); if /usr/bin/python3 -m unittest discover -q -s . -p "$f" >"$1/$f.log" 2>&1; then r=ok; else r=FAILED; fi; echo "$r $(( $(date +%s) - s ))s $f"' _ "$out" < "$out/files" | tee "$out/summary"
 ran=$(grep -c . "$out/summary"); want=$(grep -c . "$out/files")
 [ "$ran" -eq "$want" ] || { echo "Only $ran of $want test files ran"; exit 1; }
 # A file that fails is run once more on its own: some tests time real threads and can lose a
@@ -22,7 +22,7 @@ ran=$(grep -c . "$out/summary"); want=$(grep -c . "$out/files")
 failed=0; hard=""
 for f in $(grep '^FAILED' "$out/summary" | awk '{print $3}'); do
   echo "::group::$f (first run)"; tail -60 "$out/$f.log"; echo "::endgroup::"
-  if /usr/bin/python3 -m unittest -q "${f%.py}" >"$out/$f.retry.log" 2>&1; then
+  if /usr/bin/python3 -m unittest discover -q -s . -p "$f" >"$out/$f.retry.log" 2>&1; then
     echo "::warning::$f failed under parallel load but passed when run alone (flaky)"
   else
     failed=$((failed + 1)); hard="$hard $f"; echo "::group::$f (run alone)"; tail -60 "$out/$f.retry.log"; echo "::endgroup::"
