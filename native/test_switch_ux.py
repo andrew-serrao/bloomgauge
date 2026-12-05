@@ -203,7 +203,9 @@ class OneStepSwitchTests(Harness):
         self.assertTrue(phone[QWEN]['afterAutopilot'])  # the phone too since 1.60
         view = self.autopilot(mac)
         reply = self.turn_off(mac, view, switchTo={'model': QWEN, 'verifyRuntime': False})
-        self.assertIn('then switching to', reply['command']['detail'])
+        # The command runs on its own thread: on a busy Mac it can be done before the reply
+        # is written, so the reply shows either the running or the finished line.
+        self.assertRegex(reply['command']['detail'], 'then switching to|^Autopilot is off. Switching to ')
         command = view.view()['command']
         self.assertEqual(command['status'], 'done')
         self.assertTrue(command['detail'].startswith('Autopilot is off. Switching to '), command)
@@ -245,7 +247,9 @@ class OneStepSwitchTests(Harness):
         reply = self.turn_off(
             mac, view, source='phone', switchTo={'model': QWEN, 'verifyRuntime': False}
         )
-        self.assertIn('then switching to', reply['command']['detail'])
+        # The command runs on its own thread: on a busy Mac it can be done before the reply
+        # is written, so the reply shows either the running or the finished line.
+        self.assertRegex(reply['command']['detail'], 'then switching to|^Autopilot is off. Switching to ')
         command = view.view()['command']
         self.assertEqual(command['status'], 'done')
         self.assertTrue(command['detail'].startswith('Autopilot is off. Switching to '), command)

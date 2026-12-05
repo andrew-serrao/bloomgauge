@@ -19,15 +19,15 @@ ran=$(grep -c . "$out/summary"); want=$(grep -c . "$out/files")
 [ "$ran" -eq "$want" ] || { echo "Only $ran of $want test files ran"; exit 1; }
 # A file that fails is run once more on its own: some tests time real threads and can lose a
 # race on a busy 3-core runner. Passing alone is reported as flaky, not hidden.
-failed=0
+failed=0; hard=""
 for f in $(grep '^FAILED' "$out/summary" | awk '{print $3}'); do
   echo "::group::$f (first run)"; tail -60 "$out/$f.log"; echo "::endgroup::"
   if /usr/bin/python3 -m unittest -q "${f%.py}" >"$out/$f.retry.log" 2>&1; then
     echo "::warning::$f failed under parallel load but passed when run alone (flaky)"
   else
-    failed=$((failed + 1)); echo "::group::$f (run alone)"; tail -60 "$out/$f.retry.log"; echo "::endgroup::"
+    failed=$((failed + 1)); hard="$hard $f"; echo "::group::$f (run alone)"; tail -60 "$out/$f.retry.log"; echo "::endgroup::"
   fi
 done
 echo "Slowest:"; sort -t' ' -k2 -rn "$out/summary" | head -8
-echo "$failed file(s) failed"
+echo "$failed file(s) failed even when run alone:${hard:- none}"
 [ "$failed" -eq 0 ]
