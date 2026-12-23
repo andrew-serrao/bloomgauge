@@ -133,10 +133,11 @@ STATUSES = _words(
 # sent or refused first: command_models, command_switch, restart_service, run_force_restart,
 # bootstrap_service and enable_service (launchctl) in optimizer.py, provider_control.py,
 # darkbloom_setup.py (login, logout), autopilot_view.py, guardian_idle.py write_cli (idle);
-# hold and release (`darkbloom addon hold|release`) in guardian_pause.py.
+# hold and release (`darkbloom addon hold|release`) in guardian_pause.py, sandbox-pause,
+# sandbox-resume and sandbox-setup (`darkbloom sandbox pause|resume|setup`) in sandbox_control.py.
 COMMAND_KINDS = _words(
     'start stop restart restart-force switch models status autopilot-on autopilot-off idle '
-    'login logout bootstrap enable hold release'
+    'login logout bootstrap enable hold release sandbox-pause sandbox-resume sandbox-setup'
 )
 
 # RESULTS: how a command ended (darkbloom.cmd result). 'refused*' means it was not sent: the
