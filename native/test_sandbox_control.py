@@ -84,7 +84,14 @@ class ParseTests(unittest.TestCase):
         return {'schema': 1, 'state': 'ready', **changes}
 
     def test_unknown_schema_or_missing_state_is_nothing(self):
-        for document in (None, [], {}, {'state': 'ready'}, self.doc(schema=2), self.doc(state=None)):
+        for document in (
+            None,
+            [],
+            {},
+            {'state': 'ready'},
+            self.doc(schema=2),
+            self.doc(state=None),
+        ):
             self.assertIsNone(sc.parse(document), document)
 
     def test_an_unknown_state_is_read_but_not_known(self):
@@ -112,7 +119,9 @@ class ParseTests(unittest.TestCase):
     def test_undocumented_fields_are_used_only_when_well_formed(self):
         good = sc.parse(self.doc(workspaces={'count': 2}, cache={'used_bytes': 5, 'max_bytes': 10}))
         self.assertEqual((good['workspaces'], good['cache']), (2, {'usedBytes': 5, 'maxBytes': 10}))
-        bad = sc.parse(self.doc(workspaces={'count': True}, cache={'used_bytes': 11, 'max_bytes': 10}))
+        bad = sc.parse(
+            self.doc(workspaces={'count': True}, cache={'used_bytes': 11, 'max_bytes': 10})
+        )
         self.assertEqual((bad['workspaces'], bad['cache']), (None, None))
         self.assertIsNone(sc.parse(self.doc(workspaces=3, cache='big'))['cache'])
 
@@ -147,13 +156,20 @@ class ViewTests(Base):
     def test_exit_1_with_a_valid_document_is_not_installed(self):
         control = self.control('not_installed')
         view = control.view()
-        self.assertEqual((view['state'], view['canPause'], view['blocker']), ('not_installed', False, sc.NOT_INSTALLED))
+        self.assertEqual(
+            (view['state'], view['canPause'], view['blocker']),
+            ('not_installed', False, sc.NOT_INSTALLED),
+        )
 
     def test_unreadable_status_sends_nothing(self):
         for raw in ('not json', '{"schema": 2, "state": "ready"}', '', '[]'):
             control = self.control('ready', raw=raw, status_exit=0)
             view = control.view()
-            self.assertEqual((view['available'], view['reason'], view['blocker']), (True, 'unreadable', sc.UNREADABLE), raw)
+            self.assertEqual(
+                (view['available'], view['reason'], view['blocker']),
+                (True, 'unreadable', sc.UNREADABLE),
+                raw,
+            )
             with self.assertRaises(sc.SandboxError):
                 control.action({'action': 'pause', 'requestId': rid()})
             self.assertEqual(self.sent(), [])
@@ -180,7 +196,10 @@ class ViewTests(Base):
             ('paused', dict(canPause=False, canResume=True, canSlots=True, canRepair=False)),
             ('stopped', dict(canPause=False, canResume=False, canSlots=False, canRepair=False)),
             ('error', dict(canPause=False, canResume=False, canSlots=False, canRepair=False)),
-            ('not_enrolled', dict(canPause=False, canResume=False, canSlots=False, canRepair=False)),
+            (
+                'not_enrolled',
+                dict(canPause=False, canResume=False, canSlots=False, canRepair=False),
+            ),
         ):
             self.history.cache(sc.KEY, {'requests': [], 'totals': None, 'running': None})
             view = self.control(scenario).view()
@@ -190,7 +209,9 @@ class ViewTests(Base):
 
     def test_phone_view_offers_no_installer(self):
         view = self.control('ready').view(remote=True)
-        self.assertEqual((view['canPause'], view['canSlots'], view['canRepair']), (True, False, False))
+        self.assertEqual(
+            (view['canPause'], view['canSlots'], view['canRepair']), (True, False, False)
+        )
 
 
 class PauseResumeTests(Base):
@@ -198,7 +219,9 @@ class PauseResumeTests(Base):
         control = self.control('ready')
         view = self.act(control, action='pause')
         self.assertEqual(self.result(view), ('done', sc.DONE['pause']))
-        self.assertEqual(self.db.sandbox['calls'][-3:], [['status', '--json'], ['pause'], ['status', '--json']])
+        self.assertEqual(
+            self.db.sandbox['calls'][-3:], [['status', '--json'], ['pause'], ['status', '--json']]
+        )
         self.assertEqual(self.db.sandbox['state'], 'paused')
 
     def test_resume(self):
@@ -258,7 +281,10 @@ class PauseResumeTests(Base):
             view = self.act(control, action='pause')
             self.assertEqual(self.result(view), ('failed', sc.EXIT_WORDS[code]), code)
         control = self.control('ready', exit=1)
-        self.assertEqual(self.result(self.act(control, action='pause')), ('failed', 'Darkbloom couldn’t do this.'))
+        self.assertEqual(
+            self.result(self.act(control, action='pause')),
+            ('failed', 'Darkbloom couldn’t do this.'),
+        )
 
     def test_a_timeout_is_outcome_unknown_and_logged_as_one(self):
         control = self.control('ready', hang=True)
@@ -402,7 +428,9 @@ class SlotsTests(Base):
         control = self.control('ready')
         with self.assertRaises(sc.SandboxError) as caught:
             control.action({'requestId': rid(), **self.slots(5, 1, was=(4, 2))})
-        self.assertEqual(str(caught.exception), 'The Sandbox changed. Look at it again before sending this.')
+        self.assertEqual(
+            str(caught.exception), 'The Sandbox changed. Look at it again before sending this.'
+        )
         self.assertEqual(self.sent(), [])
 
     def test_counts_outside_the_range_or_not_numbers(self):
@@ -422,7 +450,9 @@ class SlotsTests(Base):
                 control.argv('slots', counts)
         # The fake is as strict: a setup missing a count is a usage error.
         self.db.sandbox = sandbox_scenario('ready')
-        done = self.db.run([str(self.db.bin), 'sandbox', 'setup', '--yes', '--no-browser', '--macos-slots', '1'])
+        done = self.db.run(
+            [str(self.db.bin), 'sandbox', 'setup', '--yes', '--no-browser', '--macos-slots', '1']
+        )
         self.assertEqual(done.returncode, 64)
 
     def test_not_while_a_job_runs(self):
@@ -441,7 +471,9 @@ class SlotsTests(Base):
     def test_setup_exit_codes(self):
         cases = (('not_enrolled_exit', 3), ('cant_host', 2), ('exit', 130))
         for name, code in cases:
-            over = {'exit': code} if name == 'exit' else {'enrolled': code != 3, 'can_host': code != 2}
+            over = (
+                {'exit': code} if name == 'exit' else {'enrolled': code != 3, 'can_host': code != 2}
+            )
             control = self.control('ready', **over)
             view = self.act(control, **self.slots(5, 1))
             self.assertEqual(self.result(view), ('failed', sc.EXIT_WORDS[code]), name)
@@ -510,7 +542,9 @@ class RepairTests(Base):
         self.assertEqual(view['result']['status'], 'failed')
 
     def test_a_saved_zero_total_is_refused_too(self):
-        self.history.cache(sc.KEY, {'requests': [], 'totals': {'linux': 0, 'macos': 0}, 'running': None})
+        self.history.cache(
+            sc.KEY, {'requests': [], 'totals': {'linux': 0, 'macos': 0}, 'running': None}
+        )
         control = self.control('stopped')
         with self.assertRaises(sc.SandboxError):
             control.action({'action': 'repair', 'requestId': rid()})
@@ -525,7 +559,10 @@ class PhoneTests(Base):
 
     def test_slots_and_repair_from_the_phone_send_no_command(self):
         for scenario, data in (
-            ('ready', {'action': 'slots', 'linux': 1, 'macos': 1, 'expected': {'linux': 3, 'macos': 2}}),
+            (
+                'ready',
+                {'action': 'slots', 'linux': 1, 'macos': 1, 'expected': {'linux': 3, 'macos': 2}},
+            ),
             ('stopped', {'action': 'repair'}),
         ):
             control = self.control(scenario, report_slots=['linux', 'macos'])
@@ -574,7 +611,12 @@ class RestartTests(Base):
         self.assertEqual((view['result']['status'], view['checking']), ('done', False))
 
     def test_a_damaged_record_is_ignored(self):
-        for saved in ('x', [], {'requests': 'x', 'totals': 'x', 'running': 3}, {'requests': [{'id': 1}], 'totals': {'linux': True, 'macos': 1}}):
+        for saved in (
+            'x',
+            [],
+            {'requests': 'x', 'totals': 'x', 'running': 3},
+            {'requests': [{'id': 1}], 'totals': {'linux': True, 'macos': 1}},
+        ):
             self.history.cache(sc.KEY, saved)
             control = self.control('ready')
             self.assertEqual((control.requests, control.totals), ([], None), saved)
@@ -593,7 +635,11 @@ class HTTPTests(test_remote.RemoteHTTPBase):
         self.history = History(self.mac.home / 'http.sqlite3')
         self.addCleanup(self.history.close)
         o = types.SimpleNamespace(
-            home=self.mac.home, binary=self.db.bin, runner=self.db.run, h=self.history, update_guard=Guard()
+            home=self.mac.home,
+            binary=self.db.bin,
+            runner=self.db.run,
+            h=self.history,
+            update_guard=Guard(),
         )
         self.control = sc.SandboxControl(o)
         self.collector = self.local.RequestHandlerClass.collector
@@ -617,7 +663,9 @@ class HTTPTests(test_remote.RemoteHTTPBase):
         super().tearDown()
 
     def post(self, server, headers, **data):
-        return self.read(server, sc.PATH, headers, json.dumps({'requestId': rid(), **data}).encode())
+        return self.read(
+            server, sc.PATH, headers, json.dumps({'requestId': rid(), **data}).encode()
+        )
 
     def sent(self):
         return [c for c in self.db.sandbox.get('calls', []) if c[0] != 'status']
@@ -627,7 +675,9 @@ class HTTPTests(test_remote.RemoteHTTPBase):
             with self.read(server, sc.PATH, headers) as response:
                 view = json.load(response)
             self.assertEqual((view['state'], view['remote']), ('ready', remote))
-        self.denied(self.phone, sc.PATH, {**self.headers, 'Tailscale-User-Login': 'other@example.com'})
+        self.denied(
+            self.phone, sc.PATH, {**self.headers, 'Tailscale-User-Login': 'other@example.com'}
+        )
 
     def test_the_phone_pauses_and_the_answer_is_the_new_status(self):
         with self.post(self.phone, self.write, action='pause') as response:
@@ -657,7 +707,9 @@ class HTTPTests(test_remote.RemoteHTTPBase):
             {'X-Bloom-Action': 'model-slots'},
         ):
             self.denied(self.phone, sc.PATH, {**self.write, **change}, body)
-        self.denied(self.phone, sc.PATH, {k: v for k, v in self.write.items() if k != 'Origin'}, body)
+        self.denied(
+            self.phone, sc.PATH, {k: v for k, v in self.write.items() if k != 'Origin'}, body
+        )
         self.denied(self.local, sc.PATH, {**self.mac_headers, 'X-Bloom-Action': 'optimizer'}, body)
         handler = self.local.RequestHandlerClass
         handler.session_token = 'secret'

@@ -649,7 +649,10 @@ class SandboxControl:
             return 'failed', NOT_REACHED
         if code in EXIT_WORDS:
             return 'failed', EXIT_WORDS[code]
-        return 'failed', OTHER_EXIT if kind in ('slots', 'repair') else 'Darkbloom couldn’t do this.'
+        return 'failed', OTHER_EXIT if kind in (
+            'slots',
+            'repair',
+        ) else 'Darkbloom couldn’t do this.'
 
     def run(self, request_id, kind, counts):
         status, detail = 'unknown', UNREAD_AFTER
