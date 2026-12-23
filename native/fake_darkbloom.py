@@ -465,6 +465,37 @@ class Process:
         self.addon = False  # this provider serves add-on holds (daemon-state `addon_hold`)
 
 
+def sandbox_scenario(name='ready', **over):
+    """The Sandbox add-on's state for FakeDarkbloom.sandbox: ready, running, paused, stuck (a slot
+    stays taken with no job: `agent_sessions` true, `workspaces.count` 0), stopped (no `slots`),
+    error, not_enrolled, not_installed, too_old, job_starts (a job starts as setup begins) or
+    hang (pause, resume and setup never answer). `exit`: a code every command ends with. Fields can be overridden: `raw` is the exact
+    stdout of `status` (with `status_exit`)."""
+    s = {
+        'state': 'ready', 'detail': None, 'version': '1.4.2', 'installed': True, 'accepting': True,
+        'linux': 3, 'macos': 2, 'used': {'linux': 0, 'macos': 0}, 'jobs_running': 0,
+        'report_slots': ['linux', 'macos'], 'images': [], 'agent_sessions': True,
+        'workspaces': None, 'cache': None, 'enrolled': True, 'can_host': True, 'too_old': False,
+        'job_on_setup': False, 'hang': False, 'repairs': True, 'raw': None, 'exit': 0,
+    }  # fmt: skip
+    s.update(
+        {
+            'running': {'state': 'running', 'jobs_running': 1, 'used': {'linux': 0, 'macos': 1}},
+            'paused': {'state': 'paused'},
+            'stuck': {'used': {'linux': 0, 'macos': 1}, 'workspaces': 0},
+            'stopped': {'state': 'stopped', 'report_slots': [], 'jobs_running': None, 'accepting': False},
+            'error': {'state': 'error', 'detail': 'The agent stopped answering', 'report_slots': [], 'jobs_running': None, 'accepting': False},
+            'not_enrolled': {'state': 'waiting_for_approval', 'enrolled': False, 'report_slots': []},
+            'not_installed': {'state': 'not_installed', 'installed': False},
+            'too_old': {'too_old': True},
+            'job_starts': {'job_on_setup': True},
+            'hang': {'hang': True},
+        }.get(name, {})
+    )
+    s.update(over)
+    return s
+
+
 class FakeDarkbloom:
     """The provider side of one Mac. `mac` supplies the clock and the memory readings."""
 
@@ -506,6 +537,10 @@ class FakeDarkbloom:
         self.holds = {}  # add-on name -> {id, addon, state, since, lease_until, lock}
         self.hold_calls = []  # (at, action, outcome) of every `darkbloom addon` that ran
         self.hold_ids = 0
+        # The Sandbox add-on's `darkbloom sandbox status|pause|resume|setup` (docs/provider in
+        # d-inference, add-on 1.4.2): None keeps today's exit 64 (no such command); a dict from
+        # sandbox_scenario() answers them. The folder ~/DarkbloomSandbox is the test's to make.
+        self.sandbox = None
         # False: a provider without live-switch metadata (`darkbloom switch` exits 64 before
         # anything is sent, SwitchCommand.swift requireLiveState); the CLI exists since 0.9.10.
         self.live_switch = live_switch
@@ -737,6 +772,8 @@ class FakeDarkbloom:
             return self.switch_command(argv, command[1:], kwargs)
         if command[:1] == ['addon'] and self.addon_cli:
             return self.addon_command(argv, command[1:], kwargs)
+        if command[:1] == ['sandbox'] and self.sandbox is not None:
+            return self.sandbox_command(argv, command[1:], kwargs)
         if command[:1] == ['autopilot'] and self.autopilot_cli():
             return self.autopilot_command(argv, command[1:], kwargs)
         raise subprocess.CalledProcessError(64, argv, stderr='Error: Unknown command')
@@ -1263,6 +1300,94 @@ class FakeDarkbloom:
                     changed = True
         if changed and proc:
             self.write_state()
+
+    def sandbox_status(self):
+        """(stdout, exit status) of `sandbox status --json`. Carries the fields BloomGauge must
+        never pass on (host id, console link, disk paths) so tests can prove it drops them."""
+        s = self.sandbox
+        if s.get('raw') is not None:  # any text at all, for the unreadable cases
+            return s['raw'], s.get('status_exit', 0)
+        if s['state'] == 'not_installed':
+            return json.dumps({'schema': 1, 'installed': False, 'state': 'not_installed'}), 1
+        doc = {
+            'schema': 1, 'installed': True, 'version': s['version'], 'state': s['state'],
+            'detail': s['detail'], 'accepting': s['accepting'], 'jobs_running': s['jobs_running'],
+            'last_update_check': '2026-01-01T00:00:00Z',
+            'host_id': 'host-0000', 'console_url': 'https://console.example.test/h/host-0000',
+            'disks': [{'name': 'disk-a', 'path': '/Volumes/Example/Sandbox', 'root': '/Example'}],
+            'images': s['images'], 'agent_sessions': s['agent_sessions'],
+        }  # fmt: skip
+        if s['jobs_running'] is None:
+            del doc['jobs_running']
+        if s['workspaces'] is not None:
+            doc['workspaces'] = {'count': s['workspaces'], 'root': '/Example/workspaces'}
+        if s['cache'] is not None:
+            doc['cache'] = {'used_bytes': s['cache'][0], 'max_bytes': s['cache'][1], 'root': '/Example/cache'}
+        if s['report_slots']:
+            reports = s['state'] in ('ready', 'running', 'paused', 'updating')
+            doc['slots'] = {}
+            for name in s['report_slots']:
+                doc['slots'][name] = {'total': s[name]}
+                if reports:
+                    doc['slots'][name]['free'] = s[name] - s['used'][name]
+        return json.dumps(doc), 0
+
+    def sandbox_command(self, argv, args, kwargs):
+        """`darkbloom sandbox status --json|pause|resume|setup ...` as the docs describe them: pause
+        and resume exit 0 also when already so, 1 not installed, 64 add-on too old; setup refuses
+        without both counts (the real one may apply a larger plan), exits 1 not installed, 3 not
+        enrolled, 2 can't host, 4 a job is running (nothing changed), and repairs a stopped or
+        errored add-on. `hang` raises the timeout; `job_on_setup` starts a job as setup begins."""
+        s = self.sandbox
+        name = args[0] if args else ''
+        with self.lock:
+            s.setdefault('calls', []).append(list(args))
+        if name == 'status':
+            out, code = self.sandbox_status()
+            return self.fail(argv, kwargs, code, '', out) if code else self.done(argv, kwargs, out)
+        if name not in ('pause', 'resume', 'setup'):
+            return self.usage_error(argv, kwargs, "Unexpected argument '%s'" % name)
+        if s.get('hang'):
+            raise subprocess.TimeoutExpired(argv, kwargs.get('timeout') or 0)
+        if s.get('exit'):  # any other exit code (130 interrupted), with text that must never be logged
+            return self.fail(argv, kwargs, s['exit'], 'SECRET-STDERR-TEXT', 'SECRET-STDOUT-TEXT')
+        if s['state'] == 'not_installed' or (name == 'setup' and s['state'] in ('waiting_for_approval', 'waitlisted', 'enrolling')):
+            return self.fail(argv, kwargs, 1, 'The Sandbox needs a person at the screen.')
+        if name != 'setup':
+            if s['too_old']:
+                return self.usage_error(argv, kwargs, 'Unknown command: %s' % name)
+            if name == 'pause' and s['state'] in ('ready', 'running', 'downloading_images', 'paused'):
+                s['state'] = 'paused'
+            elif name == 'resume' and s['state'] == 'paused':
+                s['state'] = 'running' if s['jobs_running'] else 'ready'
+            return self.done(argv, kwargs)
+        values, given, _ = self.options(
+            argv, args[1:], {'--linux-slots': None, '--macos-slots': None}, ('--yes', '--no-browser')
+        )
+        if None in values.values() or given != {'--yes', '--no-browser'}:
+            return self.usage_error(argv, kwargs, 'setup needs --yes, --no-browser and both slot counts')
+        try:
+            linux, macos = int(values['--linux-slots']), int(values['--macos-slots'])
+        except ValueError:
+            return self.usage_error(argv, kwargs, 'slot counts must be whole numbers')
+        if not (0 <= linux <= 16 and 0 <= macos <= 2 and linux + macos):
+            return self.usage_error(argv, kwargs, 'Linux slots 0-16, macOS slots 0-2, not both 0')
+        if not s['enrolled']:
+            return self.fail(argv, kwargs, 3, 'This Mac is not enrolled.')
+        if not s['can_host']:
+            return self.fail(argv, kwargs, 2, 'This Mac cannot host Sandbox jobs.')
+        if s['job_on_setup'] and not s['jobs_running']:
+            s['jobs_running'], s['used']['macos'] = 1, min(1, s['macos'])
+            s['state'] = 'running'
+        if s['jobs_running']:
+            return self.fail(argv, kwargs, 4, 'A job is running. Nothing was changed.')
+        if s['state'] in ('stopped', 'error') and not s['repairs']:
+            return self.fail(argv, kwargs, 1, 'The Sandbox could not be repaired.')
+        s.update(linux=linux, macos=macos, used={'linux': 0, 'macos': 0})
+        if s['state'] in ('stopped', 'error'):
+            s['state'], s['detail'] = 'ready', None
+            s['report_slots'] = ['linux', 'macos']
+        return self.done(argv, kwargs)
 
     def addon_command(self, argv, args, kwargs):
         """`darkbloom addon status|hold|release` (AddonCommand.swift): plain-text output, a
