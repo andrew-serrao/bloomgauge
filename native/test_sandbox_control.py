@@ -182,6 +182,7 @@ class ViewTests(Base):
             ('error', dict(canPause=False, canResume=False, canSlots=False, canRepair=False)),
             ('not_enrolled', dict(canPause=False, canResume=False, canSlots=False, canRepair=False)),
         ):
+            self.history.cache(sc.KEY, {'requests': [], 'totals': None, 'running': None})
             view = self.control(scenario).view()
             self.assertEqual({k: view[k] for k in can}, can, scenario)
         # Repair needs saved or reported totals: a first look at a stopped Sandbox has none.
@@ -290,9 +291,17 @@ class PauseResumeTests(Base):
 
     def test_a_missing_command_is_reported(self):
         control = self.control('ready')
-        self.o.runner = mock.Mock(side_effect=FileNotFoundError())
+        run = self.db.run
+
+        def runner(argv, **kwargs):
+            if argv[2:3] == ['pause']:
+                raise FileNotFoundError()
+            return run(argv, **kwargs)
+
+        self.o.runner = runner
         view = self.act(control, action='pause')
-        self.assertEqual(self.result(view)[0], 'unknown')  # the status read fails too
+        self.assertEqual(self.result(view), ('failed', sc.MISSING))
+        self.assertEqual(self.emit.call_args.kwargs['result'], 'failed')
 
     def test_stderr_and_stdout_are_never_logged(self):
         control = self.control('ready', exit=2)
@@ -552,6 +561,7 @@ class RestartTests(Base):
             control.action({'action': 'pause', 'requestId': rid()})
         self.assertEqual(self.sent(), [])
         self.db.sandbox['raw'] = None
+        self.clock[0] += sc.CHECK_SECONDS + 1
         view = control.view()
         self.assertFalse(view['checking'])
         self.assertIn('ready', view['result']['detail'])
@@ -610,7 +620,7 @@ class HTTPTests(test_remote.RemoteHTTPBase):
         return self.read(server, sc.PATH, headers, json.dumps({'requestId': rid(), **data}).encode())
 
     def sent(self):
-        return [c for c in self.db.sandbox['calls'] if c[0] != 'status']
+        return [c for c in self.db.sandbox.get('calls', []) if c[0] != 'status']
 
     def test_get_on_the_mac_and_the_owners_phone(self):
         for server, headers, remote in ((self.local, {}, False), (self.phone, self.headers, True)):
@@ -694,8 +704,9 @@ class FakeTests(unittest.TestCase):
         mac = Mac()
         self.addCleanup(mac.stop)
         self.assertIsNone(mac.darkbloom.sandbox)
-        done = mac.darkbloom.run([str(mac.darkbloom.bin), 'sandbox', 'status', '--json'])
-        self.assertEqual(done.returncode, 64)
+        with self.assertRaises(subprocess.CalledProcessError) as caught:
+            mac.darkbloom.run([str(mac.darkbloom.bin), 'sandbox', 'status', '--json'])
+        self.assertEqual(caught.exception.returncode, 64)
 
 
 if __name__ == '__main__':
