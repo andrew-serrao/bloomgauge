@@ -136,6 +136,7 @@ stall_recovery.py
 stall_control.py
 nudge_key.py
 model_slots.py
+sandbox_control.py
 model_standing.py
 pay_now.py
 manual_selection.py

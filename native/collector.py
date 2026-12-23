@@ -75,6 +75,7 @@ import darkbloom_card
 import nudge_key
 import agent_access
 import model_slots
+import sandbox_control
 import switch_rules
 import update_remote
 import app_restart
@@ -802,6 +803,9 @@ class Collector:
         # the person confirms (Mac or phone), then a plain restart (model_slots.py).
         self.model_slots = model_slots.attach(self.optimizer)
         self.optimizer.model_slots = self.model_slots  # the Guardian card names a rotation
+        # More → This Mac → Sandbox: status, Pause and Resume, jobs at a time, Repair through the
+        # `darkbloom sandbox` commands, after the person confirms (sandbox_control.py).
+        self.sandbox_control = sandbox_control.attach(self.optimizer)
         # Control → Manager Switching Rules (beta 52): your own points for leaving home and coming back,
         # on the Mac and the owner's phone; the Manager's own RuleData (switch_rules.py).
         self.switch_rules = switch_rules.attach(self.optimizer)
@@ -3097,6 +3101,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if model_slots.handle_post(self):  # Mac or owner's phone; own action header
             return
+        if sandbox_control.handle_post(self):  # Mac; the phone only pauses and resumes
+            return
         if switch_rules.handle_post(self):  # Mac or owner's phone; own action header
             return
         if app_restart.handle_post(self):  # Mac, owner's phone or the app; own action header
@@ -3918,6 +3924,8 @@ class Handler(BaseHTTPRequestHandler):
         if browser_view.handle_get(self, path):  # the link only on the Mac, with the cookie
             return
         if model_slots.handle_get(self, path):
+            return
+        if sandbox_control.handle_get(self, path):
             return
         if switch_rules.handle_get(self, path):
             return
