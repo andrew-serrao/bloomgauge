@@ -230,7 +230,7 @@ class SandboxWatch:
         self.binary = pathlib.Path(binary)
         self.run = run or subprocess.run
         self.clock = clock or time.time
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()  # refresh() reads current() while holding it
         self.reading = None  # the last good one, with 'readAt'
         self.checked_at = None  # last attempt, ok or not
 
