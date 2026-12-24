@@ -1,6 +1,5 @@
-/* More › This Mac › Sandbox: the pay list and the Terminal lines; the rest is the standard rows. */
-.sandbox-pay,
-.sandbox-terminal {
+/* More › This Mac › Sandbox: the pay list; the rest is the standard rows. */
+.sandbox-pay {
   margin: 0;
   padding: 0;
   list-style: none;
@@ -15,9 +14,6 @@
 }
 .sandbox-pay li span {
   color: var(--text-2);
-}
-.sandbox-terminal code {
-  overflow-wrap: anywhere;
 }
 .sandbox-slots {
   margin: 0 0 8px;

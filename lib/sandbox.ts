@@ -29,14 +29,6 @@ export const MACOS_MAX = 2;
 export const RANGE_TEXT =
   'Choose 0 to 16 Linux jobs and 0 to 2 macOS jobs at a time, not both 0.';
 export const SAME_TEXT = 'These are the jobs at a time already set.';
-export const TERMINAL_LINES: readonly { label: string; command: string }[] = [
-  { label: 'First setup or approval', command: 'darkbloom sandbox setup' },
-  { label: 'Schedule', command: 'darkbloom sandbox schedule' },
-  { label: 'Remove', command: 'darkbloom sandbox remove' },
-  { label: 'Log', command: 'darkbloom sandbox log' },
-];
-export const TERMINAL_NOTE =
-  'Run these in Terminal on this Mac. `darkbloom sandbox --help` lists the rest.';
 
 export type Platform = 'linux' | 'macos';
 export const PLATFORMS: readonly Platform[] = ['linux', 'macos'];

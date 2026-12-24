@@ -102,8 +102,8 @@ KINDS = ('pause', 'resume', 'slots', 'repair')
 RECORDED = (*KINDS, 'auto')  # the kinds a saved request can have
 STATUSES = ('working', 'done', 'failed', 'unknown')
 
-NOT_INSTALLED = 'The Sandbox isn’t set up on this Mac. Set it up in Terminal first.'
-NOT_ENROLLED = 'The Sandbox isn’t approved yet. Finish that in Terminal first.'
+NOT_INSTALLED = 'The Sandbox isn’t set up on this Mac. Set it up with Darkbloom first.'
+NOT_ENROLLED = 'The Sandbox isn’t approved yet. Finish that with Darkbloom first.'
 UNREADABLE = 'BloomGauge can’t read the Sandbox right now, so it sent nothing. Try again soon.'
 UNKNOWN_STATE = 'BloomGauge doesn’t know this Sandbox state, so it sends no commands.'
 PHONE = 'Change this on the Mac.'
@@ -113,7 +113,7 @@ CHANGED = 'The Sandbox changed. Look at it again before sending this.'
 JOBS = 'A Sandbox job is running. Try again when it finishes.'
 NO_TOTALS = (
     'BloomGauge doesn’t know how many jobs this Sandbox runs at a time, so it sent nothing. '
-    'Run `darkbloom sandbox setup` in Terminal.'
+    'Set the Sandbox up with Darkbloom again.'
 )
 RANGE = 'Choose 0 to 16 Linux jobs and 0 to 2 macOS jobs at a time, not both 0.'
 BAD_REQUEST = 'Refresh BloomGauge and try again.'
@@ -132,7 +132,7 @@ EXIT_WORDS = {
     2: 'This Mac can’t host Sandbox jobs. Nothing was changed.',
     3: 'This Mac isn’t enrolled in the Sandbox. Nothing was changed.',
     4: 'A Sandbox job started, so nothing was changed. Try again when it finishes.',
-    64: 'This version of the Sandbox is too old for this. Update it in Terminal.',
+    64: 'This version of the Sandbox is too old for this. Update Darkbloom first.',
     130: 'Interrupted. Nothing more was sent.',
 }
 OTHER_EXIT = 'Darkbloom’s Sandbox installer didn’t finish. It is safe to run again.'

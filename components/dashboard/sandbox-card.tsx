@@ -22,8 +22,6 @@ import {
   SANDBOX_PATH,
   SANDBOX_TITLE,
   SLOTS_CONFIRM,
-  TERMINAL_LINES,
-  TERMINAL_NOTE,
   UNCONFIRMED,
   autoRequest,
   cacheMeter,
@@ -318,16 +316,6 @@ export function SandboxCardView({
             onChange={on.auto}
           />
         )}
-        <FoldRow label="More in Terminal" line="Setup, schedule, remove, log">
-          <p className="small muted">{TERMINAL_NOTE}</p>
-          <ul className="sandbox-terminal">
-            {TERMINAL_LINES.map((t) => (
-              <li key={t.command}>
-                {t.label}: <code>{t.command}</code>
-              </li>
-            ))}
-          </ul>
-        </FoldRow>
       </StdRows>
       {asking && (
         <div
