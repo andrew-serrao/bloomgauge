@@ -135,6 +135,13 @@ class ParseTests(unittest.TestCase):
         self.assertEqual((bad['workspaces'], bad['cache']), (None, None))
         self.assertIsNone(sc.parse(self.doc(workspaces=3, cache='big'))['cache'])
 
+    def test_with_no_slot_reported_at_all_nothing_says_a_slot_is_taken_or_free(self):
+        for slots in ({}, {n: {'total': 0, 'free': 0} for n in sc.PLATFORMS}):
+            reading = sc.parse(self.doc(slots=slots, jobs_running=0))
+            self.assertIsNone(sc.extra_taken(reading), slots)
+        one = sc.parse(self.doc(slots={'macos': {'total': 1, 'free': 1}}, jobs_running=0))
+        self.assertIs(sc.extra_taken(one), False)
+
 
 class ViewTests(Base):
     def test_the_view_drops_the_host_id_the_console_link_and_paths(self):
@@ -1068,6 +1075,26 @@ class StuckTests(Base):
         self.assertEqual(self.sent(), [])
 
 
+EPISODE = {
+    'id': 5, 'tries': 3, 'attempts': 2, 'next': 9.0, 'noticed': False, 'healthyAt': 7.0,
+}  # fmt: skip
+
+
+def pause_and_lose_the_status(test, control):
+    """Another device's Pause, whose own status read afterwards is unreadable."""
+    run, before = test.db.run, test.o.runner
+
+    def runner(argv, **kwargs):
+        done = run(argv, **kwargs)
+        if argv[2:3] == ['status'] and test.sent()[-1:] == [['pause']]:
+            return subprocess.CompletedProcess(argv, 0, 'not json', '')
+        return done
+
+    test.o.runner = runner
+    test.act(control, 'phone', action='pause')
+    test.o.runner = before
+
+
 class ReviewTests(Base):
     """What the review found: repair's answers, the gates of the automatic repair, the episode."""
 
@@ -1156,6 +1183,9 @@ class ReviewTests(Base):
         def pause(control):
             self.act(control, action='pause')
 
+        def pause_with_no_status_after(control):
+            pause_and_lose_the_status(self, control)
+
         def pause_that_times_out(control):
             self.db.sandbox['hang'] = True
             pause(control)
@@ -1165,7 +1195,12 @@ class ReviewTests(Base):
             control.unsure_at = self.clock[0]
 
         run = self.db.run
-        for change in (pause, pause_that_times_out, unknown_outcome):
+        for change in (
+            pause,
+            pause_with_no_status_after,
+            pause_that_times_out,
+            unknown_outcome,
+        ):
             self.o.runner = run
             self.o.state.clear()
             control = self.control('stuck')
@@ -1182,6 +1217,48 @@ class ReviewTests(Base):
             self.o.runner = runner
             self.step(control, 1, seconds=15)  # not due: the only read is the forced one
             self.assertEqual((todo, self.repairs()), ([], []), change.__name__)
+            if change is not unknown_outcome:
+                self.assertEqual(self.sent(), [['pause']], change.__name__)
+
+    def test_a_pause_during_the_read_of_a_pressed_repair_sends_no_installer(self):
+        control = self.control('stuck')
+        self.step(control, 6)
+        run, todo = self.db.run, [True]
+
+        def runner(argv, **kwargs):
+            done = run(argv, **kwargs)  # the status from before the pause, answered after it
+            if argv[2:3] == ['status'] and todo:
+                todo.pop()
+                pause_and_lose_the_status(self, control)
+            return done
+
+        self.o.runner = runner
+        with self.assertRaises(sc.manager.Busy) as caught:
+            control.action({'action': 'repair', 'requestId': rid()})
+        self.assertEqual(str(caught.exception), sc.CHANGED)
+        self.assertEqual((todo, self.sent()), ([], [['pause']]))
+
+    def test_a_slow_older_status_does_not_replace_a_newer_one(self):
+        control = self.control('stuck')
+        run, todo = self.db.run, [True]
+
+        def runner(argv, **kwargs):
+            done = run(argv, **kwargs)
+            if argv[2:3] == ['status'] and todo:
+                todo.pop()
+                self.db.sandbox['state'] = 'paused'
+                self.clock[0] += 5
+                control.look(force=True)  # started later, answers first
+            return done
+
+        self.o.runner = runner
+        slow = control.look(force=True)
+        self.assertEqual((slow['state'], slow['readAt']), ('paused', self.clock[0]))
+        self.assertEqual(control.watch.current()[0], slow)
+        self.assertEqual(control.view()['state'], 'paused')
+        self.clock[0] -= 3600  # the clock was set back: a new answer still counts
+        self.db.sandbox['state'] = 'ready'
+        self.assertEqual(control.look(force=True)['state'], 'ready')
 
     def test_a_repair_that_freed_the_slot_is_not_one_that_failed(self):
         run = self.db.run
@@ -1221,7 +1298,8 @@ class ReviewTests(Base):
 
             self.o.runner = runner
             view = self.act(control, action='repair')
-            self.assertEqual(self.result(view), ('unknown', sc.UNREAD_AFTER), after)
+            self.assertEqual(self.result(view), ('unknown', sc.NOT_SHOWN), after)
+        self.assertNotIn('answer', sc.NOT_SHOWN)  # the Sandbox did answer
 
     def test_slots_that_did_not_take_are_not_done(self):
         control = self.control('ready')
@@ -1285,13 +1363,16 @@ class ReviewTests(Base):
 
     def test_a_saved_episode_missing_its_id_or_healthy_time_still_loads(self):
         for left_out in ('id', 'healthyAt'):
-            episode = {
-                'id': 5, 'tries': 3, 'attempts': 2, 'next': 9.0, 'noticed': False, 'healthyAt': 7.0,
-            }  # fmt: skip
+            episode = dict(EPISODE)
             del episode[left_out]
             self.history.cache(sc.KEY, {'episode': episode})
             control = self.control('ready')
             self.assertEqual((control.episode['attempts'], control.episode['next']), (2, 9.0))
+
+    def test_a_saved_episode_with_no_tries_is_a_fresh_one(self):
+        self.assertEqual(sc.load_episode(EPISODE)['tries'], 3)
+        episode = {k: v for k, v in EPISODE.items() if k != 'tries'}
+        self.assertEqual(sc.load_episode(episode), sc.new_episode())
 
     def test_a_saved_working_request_with_nothing_running_is_unknown(self):
         record = {

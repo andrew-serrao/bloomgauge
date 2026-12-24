@@ -135,6 +135,10 @@ TIMED_OUT = (
     'sent until the Sandbox answers again.'
 )
 UNREAD_AFTER = 'The Sandbox didn’t answer afterwards, so the outcome is unknown. Look again soon.'
+NOT_SHOWN = (
+    'The installer finished, but the Sandbox doesn’t show yet whether the slot is free. '
+    'Look again in a minute.'
+)
 MISSING = 'The darkbloom command is missing. Nothing was changed.'
 EXIT_WORDS = {
     2: 'This Mac can’t host Sandbox jobs. Nothing was changed.',
@@ -268,8 +272,8 @@ def parse(document):
 class SandboxWatch:
     """The latest status reading, shaped like darkbloom_pair.PairWatch. refresh() runs
     `darkbloom sandbox status --json` at most every CHECK_SECONDS (force: now, and returns only
-    what this attempt read); a failed read keeps the last one, which goes stale after
-    STALE_SECONDS."""
+    what this attempt read, or an attempt started after it); a failed read keeps the last one,
+    which goes stale after STALE_SECONDS."""
 
     def __init__(self, home, binary, run=None, clock=None):
         self.home = pathlib.Path(home)
@@ -279,6 +283,7 @@ class SandboxWatch:
         self.lock = threading.RLock()  # refresh() reads current() while holding it
         self.reading = None  # the last good one, with 'readAt'
         self.checked_at = None  # last attempt, ok or not
+        self.started = self.landed = 0  # attempts so far; the one `reading` came from
 
     def present(self):
         try:
@@ -306,6 +311,8 @@ class SandboxWatch:
             if not (due or force):
                 return self.current(now)[0]
             self.checked_at = now
+            self.started += 1
+            attempt = self.started
         reading = None
         if self.binary.exists():
             try:
@@ -324,8 +331,9 @@ class SandboxWatch:
         if reading is not None:
             reading['readAt'] = now
             with self.lock:
-                self.reading = reading
-            return dict(reading)
+                if attempt > self.landed:  # a slow, older answer never replaces a newer one
+                    self.landed, self.reading = attempt, reading
+                return self.current(now)[0]
         return None if force else self.current(now)[0]
 
 
@@ -783,6 +791,8 @@ class SandboxControl:
         with self.lock:
             old = next((r for r in self.requests if r['id'] == request_id), None)
             old = dict(old) if old else None
+            # From before the status read: a pause made during it must stop a repair.
+            seen = self.request_ids() if kind == 'repair' else None
         if old is not None:
             if old['signature'] != signature:
                 raise SandboxError('This request ID was already used for another change.')
@@ -812,20 +822,20 @@ class SandboxControl:
             counts = dict(self.known_totals(reading))
             if not any(counts.values()):
                 raise SandboxError(NO_TOTALS)  # both 0 is refused by `setup`
-        self.begin(request_id, signature, kind, counts, 'user', self.stuck(reading))
+        self.begin(request_id, signature, kind, counts, 'user', self.stuck(reading), seen)
         log.info('Sandbox: %s requested from the %s', kind, 'phone' if remote else 'Mac')
         return self.view(remote)
 
     def begin(self, request_id, signature, kind, counts, why, stuck=False, seen=None):
         """Record one command and start its worker; manager.Busy if another is running. `seen`: the
-        request IDs when a repair by itself was decided; also Busy when another was made since, or
+        request IDs from before a repair's status read; also Busy when another was made since, or
         the outcome of one is unknown."""
         now = self.now()
         with self.lock:
             if self.busy_locked():
                 raise manager.Busy(RUNNING)
             if seen is not None and (self.unsure_at is not None or seen != self.request_ids()):
-                raise manager.Busy(RUNNING)
+                raise manager.Busy(CHANGED)
             if request_id and any(r['id'] == request_id for r in self.requests):
                 raise manager.Busy(RUNNING)  # the same request, sent twice at once
             self.requests = (
@@ -960,7 +970,7 @@ class SandboxControl:
                 if stuck_now(reading):
                     return 'failed', STILL_TAKEN
                 if reading['accepting'] is not True or extra_taken(reading) is not False:
-                    return 'unknown', UNREAD_AFTER  # nothing says the slot is free
+                    return 'unknown', NOT_SHOWN
         if ok:
             return 'done', DONE[kind]
         if code == 0:
