@@ -3,6 +3,7 @@
 Everything runs against fake_darkbloom's Sandbox in temporary folders: no real `darkbloom`
 command, no real add-on. Names, hosts and paths in the fake's documents are placeholders."""
 
+import copy
 import json
 import logging
 import subprocess
@@ -47,6 +48,9 @@ class Base(unittest.TestCase):
             runner=self.db.run,
             h=self.history,
             update_guard=self.guard,
+            lock=threading.RLock(),
+            state={},
+            save=lambda: None,
         )
         self.clock = [1_800_000_000.0]
         (self.mac.home / sc.FOLDER).mkdir()
@@ -60,7 +64,12 @@ class Base(unittest.TestCase):
 
     def again(self):
         """A new SandboxControl on the same store, as after BloomGauge restarts."""
-        return sc.SandboxControl(self.o, clock=lambda: self.clock[0])
+        return sc.SandboxControl(
+            self.o,
+            clock=lambda: self.clock[0],
+            identity=lambda: ('owner', 'device'),
+            rng=lambda: 1.0,  # the longest back-off
+        )
 
     def sent(self):
         """The `sandbox` arguments sent so far, the status reads left out."""
@@ -72,7 +81,8 @@ class Base(unittest.TestCase):
     def act(self, control, source='mac', **data):
         data.setdefault('requestId', rid())
         control.action(data, source)
-        control.worker.join(10)
+        if control.worker is not None:
+            control.worker.join(10)
         return control.view(source != 'mac')
 
     def result(self, view):
@@ -640,6 +650,9 @@ class HTTPTests(test_remote.RemoteHTTPBase):
             runner=self.db.run,
             h=self.history,
             update_guard=Guard(),
+            lock=threading.RLock(),
+            state={},
+            save=lambda: None,
         )
         self.control = sc.SandboxControl(o)
         self.collector = self.local.RequestHandlerClass.collector
@@ -739,6 +752,14 @@ class HTTPTests(test_remote.RemoteHTTPBase):
         self.assertEqual(caught.exception.code, 503)
         self.assertNotIn('secret detail', json.dumps(json.load(caught.exception)))
 
+    def test_the_mac_turns_the_switch_on_and_the_phone_cannot(self):
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.post(self.phone, self.write, action='auto', on=True)
+        body = json.load(caught.exception)
+        self.assertEqual((caught.exception.code, body['error']), (400, sc.PHONE))
+        with self.post(self.local, self.mac_headers, action='auto', on=True) as response:
+            self.assertTrue(json.load(response)['autoRepair'])
+
     def test_setup_preview_offers_nothing(self):
         handler = self.local.RequestHandlerClass
         handler.setup_preview = True
@@ -749,6 +770,309 @@ class HTTPTests(test_remote.RemoteHTTPBase):
         finally:
             handler.setup_preview = False
         self.assertEqual(self.db.sandbox.get('calls', []), [])
+
+
+class StuckTests(Base):
+    """A slot taken with no job (plan 3b): the rule, the switch, the back-off, the one notice."""
+
+    def switch(self, on=True):
+        self.o.state[sc.SETTING] = {'enabled': on, 'at': 1, 'source': 'mac'}
+
+    def step(self, control, n=1, seconds=61):
+        for _ in range(n):
+            self.clock[0] += seconds
+            control.tick()
+            if control.worker is not None:
+                control.worker.join(10)
+
+    def repairs(self):
+        return [c for c in self.sent() if c[:2] == ['setup', '--yes']]
+
+    def test_five_minutes_of_readings_make_it_stuck_and_less_does_not(self):
+        control = self.control('stuck')
+        self.step(control, 5)  # readings over 244 s
+        self.assertFalse(control.view()['stuck'])
+        self.step(control)  # 305 s, six readings
+        self.assertTrue(control.view()['stuck'])
+        self.assertTrue(control.view()['canRepair'])
+
+    def test_agent_sessions_true_with_no_workspace_is_stuck_but_a_workspace_is_not(self):
+        control = self.control('stuck', agent_sessions=True, workspaces=0)
+        self.step(control, 6)
+        self.assertTrue(control.view()['stuck'])
+        busy = self.control('stuck', workspaces=1)
+        self.step(busy, 8)
+        self.assertFalse(busy.view()['stuck'])
+
+    def test_a_job_running_for_the_taken_slot_is_not_stuck(self):
+        control = self.control('running')
+        self.step(control, 8)
+        self.assertFalse(control.view()['stuck'])
+
+    def test_one_healthy_reading_resets_the_run(self):
+        control = self.control('stuck')
+        self.step(control, 4)
+        self.db.sandbox['used'] = {'linux': 0, 'macos': 0}
+        self.step(control)
+        self.db.sandbox['used'] = {'linux': 0, 'macos': 1}
+        self.step(control, 5)
+        self.assertFalse(control.view()['stuck'])
+        self.step(control)
+        self.assertTrue(control.view()['stuck'])
+
+    def test_a_gap_between_readings_restarts_the_run(self):
+        control = self.control('stuck')
+        self.step(control, 5)
+        self.step(control, 1, seconds=sc.GAP_SECONDS + 60)
+        self.assertFalse(control.view()['stuck'])
+
+    def test_switch_off_sends_nothing(self):
+        control = self.control('stuck', repairs=False)
+        self.step(control, 12)
+        self.assertEqual(self.sent(), [])
+        self.assertFalse(control.view()['autoRepair'])
+        self.o.state[sc.SETTING] = 'garbage'  # an unreadable setting is off
+        self.step(control, 2)
+        self.assertEqual(self.sent(), [])
+
+    def test_switch_on_repairs_with_unchanged_counts_and_says_recovery(self):
+        self.switch()
+        control = self.control('stuck')
+        self.step(control, 6)
+        self.assertEqual(len(self.repairs()), 1)
+        self.assertIn('--linux-slots', self.repairs()[0])
+        self.assertEqual(self.repairs()[0][-4:], ['--linux-slots', '3', '--macos-slots', '2'])
+        events = [c for c in self.cmd_events() if c['kind'] == 'sandbox-setup']
+        self.assertEqual([e['why'] for e in events], ['recovery'])
+        self.assertFalse(control.view()['stuck'])  # the slot was freed
+
+    def cmd_events(self):
+        return [c.kwargs for c in self.emit.call_args_list if c.args[0] == 'darkbloom.cmd']
+
+    def test_the_button_says_user(self):
+        control = self.control('stuck')
+        self.step(control, 6)
+        self.act(control, action='repair')
+        events = [c for c in self.cmd_events() if c['kind'] == 'sandbox-setup']
+        self.assertEqual([e['why'] for e in events], ['user'])
+
+    def next_attempt(self, control):
+        """Tick a minute at a time until one more repair has been sent; the back-off it set."""
+        before = control.episode['attempts']
+        for _ in range(60):
+            self.step(control)
+            if control.episode['attempts'] > before:
+                return control.episode['next'] - self.clock[0]
+        self.fail('no repair was sent')
+
+    def test_backoff_grows_and_one_hour_of_health_resets_it(self):
+        self.switch()
+        control = self.control('stuck', repairs=False)
+        self.assertAlmostEqual(self.next_attempt(control), 60, delta=2)
+        # the slot stays taken for good; each try waits at most the ceiling (rng is 1.0 here)
+        for want in (120, 240, 480, 960, 1800, 1800):
+            self.assertAlmostEqual(self.next_attempt(control), want, delta=2)
+        self.db.sandbox['used'] = {'linux': 0, 'macos': 0}
+        self.step(control)
+        self.step(control, 1, seconds=sc.HEALTHY_RESET_SECONDS)
+        self.assertEqual(control.episode['attempts'], 0)
+
+    def test_the_numbers_equal_the_guardians(self):
+        try:
+            import guardian_budget
+        except ImportError:  # the public build
+            self.skipTest('no guardian modules')
+        self.assertEqual(sc.BACKOFF_BASE_SECONDS, guardian_budget.BACKOFF_BASE_SECONDS)
+        self.assertEqual(sc.BACKOFF_CAP_SECONDS, guardian_budget.BACKOFF_CAP_SECONDS)
+        self.assertEqual(sc.HEALTHY_RESET_SECONDS, guardian_budget.HEALTHY_RESET_SECONDS)
+        import stall_recovery
+
+        self.assertEqual(sc.STUCK_SECONDS, stall_recovery.SILENCE_SECONDS)
+
+    def test_exit_4_is_not_an_attempt(self):
+        self.switch()
+        control = self.control('stuck', repairs=False, exit=4)
+        self.step(control, 6)
+        self.assertEqual(len(self.repairs()), 1)
+        self.assertEqual(control.episode['attempts'], 0)
+
+    def test_a_timeout_blocks_sends_until_a_fresh_status(self):
+        self.switch()
+        control = self.control('stuck', repairs=False)
+        self.step(control, 6)
+        with mock.patch.object(sc, 'SETUP_TIMEOUT', 1):
+            self.db.sandbox['hang'] = True
+            self.clock[0] = control.episode['next'] + 1
+            control.tick()
+            control.worker.join(30)
+        self.assertIsNotNone(control.unsure_at)
+        count = len(self.repairs())
+        self.db.sandbox['hang'] = False
+        self.clock[0] = control.episode['next'] + 1
+        control.unsure_at = self.clock[0] + 1000  # no status has answered since
+        control.tick()
+        self.assertEqual(len(self.repairs()), count)
+
+    def test_one_notice_per_episode_after_the_second_failed_repair(self):
+        self.switch()
+        control = self.control('stuck', repairs=False)
+        self.step(control, 6)
+        self.assertEqual(control.notices, [])
+        self.clock[0] = control.episode['next'] + 1
+        self.step(control, 1, seconds=0)
+        self.step(control, 1)
+        self.assertEqual(len(control.notices), 1)
+        self.clock[0] = control.episode['next'] + 1
+        self.step(control, 3, seconds=0)
+        self.step(control, 3)
+        self.assertEqual(len(control.notices), 1)
+        push = mock.Mock()
+        push.enqueue_notice.return_value = True
+        control.send_pending('owner', 'device', push, self.clock[0])
+        self.assertEqual(push.enqueue_notice.call_count, 1)
+        self.assertEqual(control.notices, [])
+        self.assertEqual(push.enqueue_notice.call_args.args[2], sc.NOTICE_TITLE)
+
+    def test_a_pause_ends_the_episode(self):
+        control = self.control('stuck', repairs=False)
+        self.step(control, 6)
+        self.assertIsNotNone(control.episode['id'])
+        send = control.send
+
+        def later(*a, **k):
+            code = send(*a, **k)
+            self.clock[0] += 1  # the next reading is a moment after the one before
+            return code
+
+        control.send = later
+        self.act(control, action='pause')
+        self.assertIsNone(control.episode['id'])
+        self.assertEqual(control.episode['attempts'], 0)
+
+    def test_after_a_restart_the_switch_attempts_and_next_try_are_the_same(self):
+        saved = {}
+        self.o.save = lambda: saved.update(copy.deepcopy(self.o.state))
+        control = self.control('stuck', repairs=False)
+        self.act(control, action='auto', on=True)
+        self.step(control, 6)
+        later = self.again()
+        self.o.state = saved
+        self.assertTrue(sc.enabled(self.o.state))
+        self.assertEqual(
+            (later.episode['attempts'], later.episode['next']),
+            (control.episode['attempts'], control.episode['next']),
+        )
+        self.assertGreaterEqual(later.episode['attempts'], 1)
+
+    def test_a_failed_save_leaves_the_switch_as_it_was(self):
+        def boom():
+            raise OSError('disk')
+
+        self.o.save = boom
+        control = self.control('stuck')
+        with self.assertRaises(OSError):
+            control.action({'action': 'auto', 'requestId': rid(), 'on': True})
+        self.assertFalse(sc.enabled(self.o.state))
+        self.assertEqual(self.emit.call_args.kwargs, {'name': 'sandbox', 'result': 'failed'})
+
+    def test_only_auto_logs_a_setting_change(self):
+        control = self.control('ready')
+        self.act(control, action='pause')
+        self.assertEqual([c for c in self.emit.call_args_list if c.args[0] == 'setting.change'], [])
+        view = self.act(control, action='auto', on=True)
+        self.assertTrue(view['autoRepair'])
+        self.assertEqual(
+            self.emit.call_args_list[-1], mock.call('setting.change', name='sandbox', result='ok')
+        )
+        self.assertEqual(self.result(view), ('done', sc.AUTO_DONE[True]))
+
+    def test_auto_is_the_macs_and_idempotent(self):
+        control = self.control('ready')
+        with self.assertRaises(sc.SandboxError) as caught:
+            control.action({'action': 'auto', 'requestId': rid(), 'on': True}, 'phone')
+        self.assertEqual(str(caught.exception), sc.PHONE)
+        self.assertFalse(sc.enabled(self.o.state))
+        data = {'action': 'auto', 'requestId': rid(), 'on': True}
+        control.action(dict(data))
+        self.o.state.clear()
+        control.action(dict(data))  # a retry: answered again, not applied again
+        self.assertFalse(sc.enabled(self.o.state))
+        with self.assertRaises(sc.SandboxError):
+            control.action({**data, 'on': False})
+        for bad in ({'on': 1}, {'on': None}, {'extra': 1}):
+            with self.assertRaises(sc.SandboxError):
+                control.action({'action': 'auto', 'requestId': rid(), 'on': True, **bad})
+
+    def test_repair_is_refused_when_nothing_is_wrong(self):
+        control = self.control('ready')
+        with self.assertRaises(sc.SandboxError) as caught:
+            control.action({'action': 'repair', 'requestId': rid()})
+        self.assertIn('doesn’t need', str(caught.exception))
+        self.assertEqual(self.sent(), [])
+
+    def test_no_repair_by_itself_during_an_app_update(self):
+        self.switch()
+        control = self.control('stuck', repairs=False)
+        self.guard.held = True
+        self.step(control, 8)
+        self.assertEqual(self.sent(), [])
+
+
+class PayTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.history.db.executescript(
+            'CREATE TABLE IF NOT EXISTS opt_identity(device TEXT,provider TEXT);'
+            'CREATE TABLE IF NOT EXISTS opt_other_credits(account TEXT,id INTEGER,provider TEXT,'
+            'at REAL,kind TEXT,micro_usd INTEGER,PRIMARY KEY(account,id));'
+            "INSERT INTO opt_identity VALUES('device','mine');"
+        )
+
+    def credits(self, *rows):
+        self.history.db.executemany(
+            'INSERT INTO opt_other_credits VALUES(?,?,?,?,?,?)',
+            [('owner', i, *r) for i, r in enumerate(rows)],
+        )
+
+    def test_this_macs_rows_only_with_no_mac_labelled_all_macs(self):
+        now = self.clock[0]
+        self.credits(
+            ('mine', now - 100, 'sandbox', 2_000_000),
+            ('', now - 200, 'sandbox', 1_000_000),
+            ('other', now - 300, 'sandbox', 9_000_000),
+            ('mine', now - 400, 'other', 9_000_000),
+            ('mine', now - 500, 'sandbox', 0),
+            ('mine', now - 9 * 86400, 'sandbox', 4_000_000),
+        )
+        pay = self.control('ready').view()['pay']
+        self.assertEqual(pay['weekMicroUsd'], 3_000_000)
+        self.assertEqual(
+            [(r['microUsd'], r['allMacs']) for r in pay['rows']],
+            [(2_000_000, False), (1_000_000, True), (4_000_000, False)],
+        )
+
+    def test_the_latest_five_rows_and_none_when_empty(self):
+        self.assertIsNone(self.control('ready').view()['pay'])
+        now = self.clock[0]
+        self.credits(*[('mine', now - i, 'sandbox', 1000) for i in range(8)])
+        control = self.again()
+        self.assertEqual(len(control.view()['pay']['rows']), 5)
+
+    def test_no_table_or_no_identity_is_none(self):
+        self.history.db.execute('DROP TABLE opt_other_credits')
+        self.assertIsNone(self.control('ready').view()['pay'])
+
+    def test_inference_held_only_while_the_sandbox_holds_it(self):
+        control = self.control('running')
+        self.assertIsNone(control.view()['inferenceHeld'])
+        pause = mock.Mock()
+        self.o.pause_on_battery = pause
+        pause.foreign.return_value = [{'addon': 'Darkbloom Sandbox'}]
+        self.assertTrue(self.again().view()['inferenceHeld'])
+        pause.foreign.return_value = []
+        self.assertFalse(self.again().view()['inferenceHeld'])
+        pause.foreign.side_effect = RuntimeError('x')
+        self.assertIsNone(self.again().view()['inferenceHeld'])
 
 
 class FakeTests(unittest.TestCase):
