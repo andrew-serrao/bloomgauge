@@ -213,7 +213,7 @@ STALL_STEPS = _words('probe restart unstarted escape hold')
 SETTINGS = _words(
     'switch-rules switch-rules-week model-slots notifications notifications-native '
     'demand-alerts-notifications browser-view remote nudge-key energy-tariff guardian-alarm '
-    'usage pay-sharing feature-counts setup-counts machines pay-levels agent-access'
+    'usage pay-sharing feature-counts setup-counts machines pay-levels agent-access sandbox'
 )
 # ESTIMATE_SOURCES: where an expected-pay estimate's inputs came from (estimate.input source):
 # this Mac's own history, Macs of its class, or the network as a whole (Projections lane, Oct 27).

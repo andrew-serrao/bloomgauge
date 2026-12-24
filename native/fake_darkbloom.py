@@ -467,7 +467,8 @@ class Process:
 
 def sandbox_scenario(name='ready', **over):
     """The Sandbox add-on's state for FakeDarkbloom.sandbox: ready, running, paused, stuck (a slot
-    stays taken with no job: `agent_sessions` true, `workspaces.count` 0), stopped (no `slots`),
+    stays taken with no job: `agent_sessions` true, `workspaces.count` 0; `repairs` False and setup
+    doesn't free it), stopped (no `slots`),
     error, not_enrolled, not_installed, too_old, job_starts (a job starts as setup begins) or
     hang (pause, resume and setup never answer). `exit`: a code every command ends with. Fields can be overridden: `raw` is the exact
     stdout of `status` (with `status_exit`)."""
@@ -1383,7 +1384,9 @@ class FakeDarkbloom:
             return self.fail(argv, kwargs, 4, 'A job is running. Nothing was changed.')
         if s['state'] in ('stopped', 'error') and not s['repairs']:
             return self.fail(argv, kwargs, 1, 'The Sandbox could not be repaired.')
-        s.update(linux=linux, macos=macos, used={'linux': 0, 'macos': 0})
+        s.update(linux=linux, macos=macos)
+        if s['repairs']:  # `repairs` False: a stuck slot stays taken after setup (the unproven case)
+            s['used'] = {'linux': 0, 'macos': 0}
         if s['state'] in ('stopped', 'error'):
             s['state'], s['detail'] = 'ready', None
             s['report_slots'] = ['linux', 'macos']

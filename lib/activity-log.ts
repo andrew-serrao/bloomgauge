@@ -402,6 +402,7 @@ export const WORDS: Record<string, Record<string, string>> = {
     machines: 'My Macs',
     'pay-levels': 'Pay levels',
     'agent-access': 'Let your agent make changes',
+    sandbox: 'Sandbox repair',
     other: 'A setting',
   },
   control: {

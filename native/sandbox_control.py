@@ -23,8 +23,19 @@ installer has its own process group and may outlive the command, so nothing more
 fresh status answers. A command found running when the app starts is "outcome unknown" too.
 
 Saved. One record in the history's cache (KEY): the latest requests with their answers, the
-command now running, and the last slot totals read (Repair needs them when a stopped Sandbox
-reports none). The switch for repairing by itself and the stuck-slot watch are not here yet.
+command now running, the last slot totals read (Repair needs them when a stopped Sandbox
+reports none), the stuck-slot episode (since when, repairs sent, next try, notice sent) and the
+notices waiting to go out. The switch for repairing by itself is one setting in the optimizer's
+own (SETTING), off until the person turns it on.
+
+Stuck slot. The Sandbox reports no stuck slot, so one is derived from its documented counts: more
+slots taken than jobs running, in ready or running, on every reading for 5 minutes (at least 5
+readings), with no workspace open. The only documented repair is running `setup` again with the
+same counts; that this frees a slot is unproven. With the switch on, that repair is sent by itself
+(why='recovery'), never while a job runs, the Sandbox is paused or updating, an app update runs or
+another Sandbox command runs, with a back-off between tries (the numbers of guardian_budget, copied
+here so this module stays public-safe; a test keeps them equal). Pay and "inference held" are read
+for the card only.
 
 Public-safe: imports no Guardian module.
 """
@@ -35,6 +46,8 @@ import json
 import logging
 import math
 import pathlib
+import random
+import sqlite3
 import subprocess
 import threading
 import time
@@ -56,6 +69,24 @@ STATUS_TIMEOUT = 15  # `sandbox status` answers within 10 s
 PAUSE_TIMEOUT = 60  # pause and resume are bound to 60 s
 SETUP_TIMEOUT = 15 * 60
 REQUESTS_KEPT = 16
+TICK_SECONDS = 15  # the watch's pass; the status itself is read every CHECK_SECONDS
+PAY_SECONDS = 60  # the pay rows are read at most this often
+PAY_DAYS = 7
+PAY_ROWS = 5
+SETTING = 'sandboxRepair'  # the optimizer settings' key: {'enabled', 'at', 'source'}
+# A slot is stuck after this long of every reading showing one (stall_recovery.SILENCE_SECONDS, the
+# stall ladder's first step) and at least STUCK_READINGS of them; a gap between readings longer
+# than GAP_SECONDS starts the count again.
+STUCK_SECONDS = 5 * 60
+STUCK_READINGS = 5
+GAP_SECONDS = 3 * CHECK_SECONDS
+# The back-off between repairs: guardian_budget's numbers (BACKOFF_BASE_SECONDS, BACKOFF_CAP_SECONDS,
+# HEALTHY_RESET_SECONDS), copied so this module needs no Guardian module; a test keeps them equal.
+BACKOFF_BASE_SECONDS = 60
+BACKOFF_CAP_SECONDS = 30 * 60
+HEALTHY_RESET_SECONDS = 60 * 60
+NOTICE_AFTER = 2  # repairs that did not free the slot before the one notice
+NOTICE_KEEP_SECONDS = 24 * 3600
 LINUX_MAX = 16
 MACOS_MAX = 2
 PLATFORMS = ('linux', 'macos')
@@ -68,6 +99,7 @@ ENROLLING = ('waiting_for_approval', 'waitlisted', 'enrolling')  # `setup` opens
 CAN_PAUSE = ('ready', 'running', 'downloading_images')
 HEALTHY = ('ready', 'running', 'paused', 'downloading_images', 'updating')
 KINDS = ('pause', 'resume', 'slots', 'repair')
+RECORDED = (*KINDS, 'auto')  # the kinds a saved request can have
 STATUSES = ('working', 'done', 'failed', 'unknown')
 
 NOT_INSTALLED = 'The Sandbox isn’t set up on this Mac. Set it up in Terminal first.'
@@ -111,6 +143,12 @@ DONE = {
     'slots': 'Done. The Sandbox now runs the jobs at a time you chose.',
     'repair': 'Done. The Sandbox is running again.',
 }
+AUTO_DONE = {
+    True: 'On. BloomGauge repairs the Sandbox when a slot is stuck.',
+    False: 'Off. BloomGauge no longer repairs the Sandbox by itself.',
+}
+NOTICE_TITLE = 'Sandbox slot stuck'
+NOTICE_BODY = 'A Sandbox slot is stuck and a repair didn’t free it.'
 WORKING = {
     'pause': 'Pausing the Sandbox…',
     'resume': 'Resuming the Sandbox…',
@@ -283,6 +321,65 @@ class SandboxWatch:
         return None if force else self.current(now)[0]
 
 
+def stuck_now(reading):
+    """This one reading shows a stuck slot: over both platforms together more slots are taken than
+    jobs are running, in ready or running, accepting jobs, with no workspace open (`workspaces`
+    counts only when it is a whole number). A slot being cleaned between jobs looks the same,
+    which is why a slot counts as stuck only after STUCK_SECONDS of readings (SandboxControl)."""
+    if reading['state'] not in ('ready', 'running') or reading['accepting'] is not True:
+        return False
+    slots, jobs = reading['slots'], reading['jobsRunning']
+    if slots is None or jobs is None or reading['workspaces']:
+        return False
+    taken = 0
+    for name in PLATFORMS:
+        if slots[name]['free'] is None:  # free is reported only while the agent reports
+            return False
+        taken += slots[name]['total'] - slots[name]['free']
+    return taken > jobs
+
+
+def new_episode():
+    """One stuck slot's story: `id` (when it began), the unbroken run of stuck readings (`since`,
+    `last`, `readings`), the repairs sent (`attempts`), the earliest the next automatic try
+    (`next`), whether its notice is queued (`noticed`) and when the slot was first seen well again
+    (`healthyAt`; an hour later the episode is over)."""
+    return {
+        'id': None, 'since': None, 'last': None, 'readings': 0, 'attempts': 0, 'next': 0,
+        'noticed': False, 'healthyAt': None,
+    }  # fmt: skip
+
+
+def load_episode(saved):
+    """The saved episode, type-checked; anything off is a fresh one. The run of readings is not
+    kept: nothing watched while the app was closed."""
+    out = new_episode()
+    if not isinstance(saved, dict):
+        return out
+    at = lambda v: v is None or (number(v) and v >= 0)  # noqa: E731
+    if (
+        (saved.get('id') is None or count(saved.get('id')) is not None)
+        and count(saved.get('attempts')) is not None
+        and number(saved.get('next'))
+        and isinstance(saved.get('noticed'), bool)
+        and at(saved.get('healthyAt'))
+    ):
+        out.update(
+            id=saved['id'],
+            attempts=saved['attempts'],
+            next=saved['next'],
+            noticed=saved['noticed'],
+            healthyAt=saved['healthyAt'],
+        )
+    return out
+
+
+def enabled(state):
+    """The switch for repairing by itself: off unless it was saved on (an unreadable one is off)."""
+    setting = state.get(SETTING) if isinstance(state, dict) else None
+    return isinstance(setting, dict) and setting.get('enabled') is True
+
+
 # -- the controller -----------------------------------------------------------------------------
 
 
@@ -295,8 +392,10 @@ def number(value):
 
 
 class SandboxControl:
-    def __init__(self, optimizer, clock=None):
+    def __init__(self, optimizer, clock=None, identity=None, rng=None):
         self.o = optimizer
+        self.identity = identity or (lambda: ('', ''))  # (account, device) for the pay rows
+        self.rng = rng or random.random
         self.now = clock or (lambda: time.time())  # looked up at each call: a test's clock applies
         self.lock = threading.Lock()
         self.watch = SandboxWatch(
@@ -318,7 +417,7 @@ class SandboxControl:
             if isinstance(r, dict)
             and isinstance(r.get('id'), str)
             and isinstance(r.get('signature'), str)
-            and r.get('kind') in KINDS
+            and r.get('kind') in RECORDED
             and r.get('status') in STATUSES
             and isinstance(r.get('detail'), str)
             and number(r.get('at'))
@@ -329,6 +428,18 @@ class SandboxControl:
             if isinstance(totals, dict) and all(count(totals.get(n)) is not None for n in PLATFORMS)
             else None
         )
+        self.episode = load_episode(saved.get('episode'))
+        unsure = saved.get('unsureAt')
+        self.unsure_at = unsure if number(unsure) else None  # a command may still be running
+        notices = saved.get('notices') if isinstance(saved.get('notices'), list) else []
+        self.notices = [
+            {k: n[k] for k in ('key', 'title', 'body', 'at')}
+            for n in notices
+            if isinstance(n, dict)
+            and all(isinstance(n.get(k), str) for k in ('key', 'title', 'body'))
+            and number(n.get('at'))
+        ][-8:]
+        self.pay_cache = None  # (read at, pay)
         self.worker = None
         self.running = None  # {'id', 'kind', 'at'}: the command sent and not yet answered
         self.checking = False  # started with a command running: wait for a fresh status
@@ -357,6 +468,9 @@ class SandboxControl:
                     'requests': copy.deepcopy(self.requests),
                     'totals': self.totals,
                     'running': self.running,
+                    'episode': dict(self.episode),
+                    'unsureAt': self.unsure_at,
+                    'notices': list(self.notices),
                 }
             self.o.h.cache(KEY, data)
         except Exception:
@@ -376,6 +490,11 @@ class SandboxControl:
             if reading['totals'] is not None and reading['totals'] != self.totals:
                 self.totals = reading['totals']
                 changed = True
+            if self.observe(reading):
+                changed = True
+            if self.unsure_at is not None and reading['readAt'] > self.unsure_at:
+                self.unsure_at = None  # a status answered after the command that timed out
+                changed = True
             if self.checking:
                 self.checking = False
                 last = self.requests[-1] if self.requests else None
@@ -385,6 +504,41 @@ class SandboxControl:
         if changed:
             self.save()
         return reading
+
+    def observe(self, reading):
+        """Take one new reading into the stuck-slot episode (the caller holds self.lock). Stuck
+        readings must run unbroken: any other reading, or a gap with no reading, ends the run. A
+        pause ends the episode; an hour of well readings does too. True if it changed."""
+        episode, at = self.episode, reading['readAt']
+        before = dict(episode)
+        if reading['state'] == 'paused':
+            self.episode = new_episode()
+        elif stuck_now(reading):
+            if episode['since'] is None or at - episode['last'] > GAP_SECONDS:
+                episode.update(since=at, readings=0)
+            if episode['id'] is None:
+                episode['id'] = int(at)
+            episode.update(last=at, readings=episode['readings'] + 1, healthyAt=None)
+        else:
+            episode.update(since=None, last=None, readings=0)
+            if episode['id'] is not None:
+                if episode['healthyAt'] is None:
+                    episode['healthyAt'] = at
+                elif at - episode['healthyAt'] >= HEALTHY_RESET_SECONDS:
+                    self.episode = new_episode()
+        return self.episode != before
+
+    def stuck(self, reading):
+        """A slot is stuck: this reading shows one, and so has every reading for STUCK_SECONDS."""
+        with self.lock:
+            episode = dict(self.episode)
+        return bool(
+            reading
+            and stuck_now(reading)
+            and episode['since'] is not None
+            and episode['readings'] >= STUCK_READINGS
+            and episode['last'] - episode['since'] >= STUCK_SECONDS
+        )
 
     def known_totals(self, reading):
         """This reading's totals, else the last known ones, else None."""
@@ -414,7 +568,7 @@ class SandboxControl:
             if jobs != 0:
                 return JOBS
         if kind == 'repair':
-            if state not in ('stopped', 'error'):
+            if state not in ('stopped', 'error') and not self.stuck(reading):
                 return 'The Sandbox doesn’t need a repair.'
             if jobs:
                 return JOBS
@@ -489,21 +643,79 @@ class SandboxControl:
             canResume=can['resume'],
             canSlots=can['slots'],
             canRepair=can['repair'],
+            stuck=not stale and self.stuck(reading),
+            autoRepair=enabled(self.o.state),
+            canAuto=not remote,
+            pay=self.pay(now),
+            inferenceHeld=self.inference_held(now),
         )
         return out
+
+    def pay(self, now):
+        """{'weekMicroUsd', 'rows': [{'at', 'microUsd', 'allMacs'}]} for this Mac's Sandbox pay
+        (opt_other_credits, kind 'sandbox': rows naming one of this Mac's providers, or no Mac at
+        all, labelled allMacs), or None when there is none or it can't be read. Kept for PAY_SECONDS."""
+        cached = self.pay_cache
+        if cached and 0 <= now - cached[0] < PAY_SECONDS:
+            return cached[1]
+        pay = None
+        try:
+            account, device = self.identity()
+            if account and device:
+                where = (
+                    "o.account=? AND o.kind='sandbox' AND o.micro_usd>0 AND (o.provider='' OR "
+                    'o.provider IN (SELECT provider FROM opt_identity WHERE device=?))'
+                )
+                with self.o.h.lock:
+                    week = self.o.h.db.execute(
+                        'SELECT SUM(o.micro_usd) FROM opt_other_credits o WHERE ' + where + ' AND '
+                        'o.at>=? AND o.at<=?',
+                        (account, device, now - PAY_DAYS * 86400, now + 60),
+                    ).fetchone()[0]
+                    rows = self.o.h.db.execute(
+                        'SELECT o.at,o.micro_usd,o.provider FROM opt_other_credits o WHERE '
+                        + where
+                        + ' ORDER BY o.at DESC LIMIT ?',
+                        (account, device, PAY_ROWS),
+                    ).fetchall()
+                if rows:
+                    pay = {
+                        'weekMicroUsd': int(week or 0),
+                        'rows': [
+                            {'at': float(r[0]), 'microUsd': int(r[1]), 'allMacs': not r[2]}
+                            for r in rows
+                        ],
+                    }
+        except (sqlite3.Error, TypeError, ValueError, OverflowError):
+            log.info('Sandbox: the pay rows could not be read')
+        self.pay_cache = (now, pay)
+        return pay
+
+    def inference_held(self, now):
+        """True while the Sandbox add-on holds Darkbloom for a job (daemon-state, through the
+        pause on battery's reading of add-on holds), False when it doesn't, None when unknown
+        (a build without that module, or no fresh state)."""
+        pause = getattr(self.o, 'pause_on_battery', None)
+        if pause is None:
+            return None
+        try:
+            return any('sandbox' in str(h.get('addon') or '').lower() for h in pause.foreign(now))
+        except Exception:
+            return None
 
     # -- changing it --
 
     def action(self, data, source='mac'):
-        """{'action': 'pause'|'resume'|'repair', 'requestId'} or {'action': 'slots', 'requestId',
-        'linux', 'macos', 'expected': {'linux', 'macos'}} (the counts the person saw). Checked
-        here against a fresh status, sent by a worker; a retried request ID is answered again,
-        never sent twice. `slots` and `repair` run Darkbloom's installer: the Mac window only."""
+        """{'action': 'pause'|'resume'|'repair', 'requestId'}, {'action': 'slots', 'requestId',
+        'linux', 'macos', 'expected': {'linux', 'macos'}} (the counts the person saw) or {'action':
+        'auto', 'requestId', 'on'} (the switch for repairing by itself). Checked here against a
+        fresh status, sent by a worker; a retried request ID is answered again, never sent twice.
+        `slots`, `repair` and `auto` are the Mac window's: they run Darkbloom's installer."""
         if not isinstance(data, dict):
             raise SandboxError(BAD_REQUEST)
         kind = data.get('action')
-        keys = {'requestId'} | ({'linux', 'macos', 'expected'} if kind == 'slots' else set())
-        if kind not in KINDS or set(data) != keys | {'action'}:
+        extra = {'slots': {'linux', 'macos', 'expected'}, 'auto': {'on'}}.get(kind, set())
+        if kind not in RECORDED or set(data) != {'action', 'requestId'} | extra:
             raise SandboxError(BAD_REQUEST)
         try:
             request_id = str(uuid.UUID(data['requestId']))
@@ -519,6 +731,8 @@ class SandboxControl:
                 or any(type(v) is not int for v in (*counts.values(), *expected.values()))
             ):
                 raise SandboxError(BAD_REQUEST)
+        if kind == 'auto' and type(data['on']) is not bool:
+            raise SandboxError(BAD_REQUEST)
         remote = source != 'mac'
         signature = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
         with self.lock:
@@ -528,8 +742,10 @@ class SandboxControl:
             if old['signature'] != signature:
                 raise SandboxError('This request ID was already used for another change.')
             return self.view(remote, result=old)  # a lost reply: the same answer, nothing sent
-        if remote and kind in ('slots', 'repair'):
+        if remote and kind in ('slots', 'repair', 'auto'):
             raise SandboxError(PHONE)
+        if kind == 'auto':
+            return self.set_auto(request_id, signature, data['on'])
         if self.busy():
             raise manager.Busy(RUNNING)
         if self.o.update_guard.active():
@@ -551,6 +767,12 @@ class SandboxControl:
             counts = dict(self.known_totals(reading))
             if not any(counts.values()):
                 raise SandboxError(NO_TOTALS)  # both 0 is refused by `setup`
+        self.begin(request_id, signature, kind, counts, 'user', self.stuck(reading))
+        log.info('Sandbox: %s requested from the %s', kind, 'phone' if remote else 'Mac')
+        return self.view(remote)
+
+    def begin(self, request_id, signature, kind, counts, why, stuck=False):
+        """Record one command and start its worker; manager.Busy if another is running."""
         now = self.now()
         with self.lock:
             if self.worker is not None and self.worker.is_alive():
@@ -570,11 +792,45 @@ class SandboxControl:
             )[-REQUESTS_KEPT:]
             self.running = {'id': request_id, 'kind': kind, 'at': now}
             self.worker = threading.Thread(
-                target=self.run, args=(request_id, kind, counts), daemon=True
+                target=self.run, args=(request_id, kind, counts, why, stuck), daemon=True
             )
             self.worker.start()  # under the lock: busy() never sees it unstarted
-        log.info('Sandbox: %s requested from the %s', kind, 'phone' if remote else 'Mac')
-        return self.view(remote)
+
+    def set_auto(self, request_id, signature, on):
+        """Save the switch for repairing by itself (the person's, in the Mac window); the only
+        change here that is a setting, so the only one that logs setting.change. A failed save
+        leaves the switch as it was."""
+        o, now = self.o, self.now()
+        if not self.watch.present():
+            raise SandboxError(NOT_INSTALLED)
+        result = 'failed'
+        try:
+            with o.lock:
+                before = copy.deepcopy(o.state)
+                o.state[SETTING] = {'enabled': on, 'at': now, 'source': 'mac'}
+                try:
+                    o.save()
+                except Exception:
+                    o.state = before
+                    raise
+            result = 'ok'
+        finally:
+            bloom_events.emit('setting.change', name='sandbox', result=result)
+        with self.lock:
+            record = {
+                'id': request_id,
+                'signature': signature,
+                'kind': 'auto',
+                'status': 'done',
+                'detail': AUTO_DONE[on],
+                'at': now,
+            }
+            self.requests = (self.requests + [record])[-REQUESTS_KEPT:]
+            if on:
+                self.episode['next'] = 0  # the first repair is not held back by an old back-off
+        self.save()
+        log.info('Sandbox: repair by itself turned %s', 'on' if on else 'off')
+        return self.view(False, result=record)
 
     def argv(self, kind, counts):
         """The `darkbloom sandbox` arguments: setup always carries both counts, `--yes` and
@@ -594,9 +850,10 @@ class SandboxControl:
             '--macos-slots', str(counts['macos']),
         ], SETUP_TIMEOUT  # fmt: skip
 
-    def send(self, kind, counts):
-        """One command, one darkbloom.cmd event. Its exit code, 'timeout' or 'missing'. Its
-        output is read and dropped, never logged."""
+    def send(self, kind, counts, why='user'):
+        """One command, one darkbloom.cmd event (`why`: 'user' for a button, 'recovery' for the
+        repair by itself). Its exit code, 'timeout' or 'missing'. Its output is read and dropped,
+        never logged."""
         args, timeout = self.argv(kind, counts)
         started = time.monotonic()
         result, outcome = 'failed', 'missing'
@@ -618,7 +875,7 @@ class SandboxControl:
             bloom_events.emit(
                 'darkbloom.cmd',
                 kind='sandbox-' + ('setup' if kind in ('slots', 'repair') else kind),
-                why='user',
+                why=why,
                 result=result,
                 seconds=time.monotonic() - started,
             )
@@ -654,12 +911,13 @@ class SandboxControl:
             'repair',
         ) else 'Darkbloom couldn’t do this.'
 
-    def run(self, request_id, kind, counts):
+    def run(self, request_id, kind, counts, why='user', stuck=False):
         status, detail = 'unknown', UNREAD_AFTER
         try:
             self.save()  # the running command is on disk before anything is sent
-            code = self.send(kind, counts)
+            code = self.send(kind, counts, why)
             status, detail = self.outcome(kind, code, self.look(force=True), counts)
+            self.sent_repair(kind, code, stuck)
         except Exception:
             log.exception('Sandbox: %s failed', kind)
             status, detail = 'unknown', UNREAD_AFTER
@@ -672,14 +930,121 @@ class SandboxControl:
             self.save()
             log.info('Sandbox: %s %s', kind, status)
 
+    def sent_repair(self, kind, code, stuck):
+        """What a finished command means for the stuck-slot episode. A timeout leaves the outcome
+        unknown (the installer may still run): nothing is sent until a status answers after it.
+        A repair of a stuck slot is an attempt, and sets the back-off, unless it never ran (the
+        command is missing) or a job had started (exit 4: wait for the next reading)."""
+        with self.lock:
+            if code == 'timeout':
+                self.unsure_at = self.now()
+            if kind == 'repair' and stuck and code not in (4, 'missing'):
+                episode = self.episode
+                episode['attempts'] += 1
+                ceiling = min(
+                    BACKOFF_CAP_SECONDS,
+                    BACKOFF_BASE_SECONDS * 2 ** (episode['attempts'] - 1),
+                )
+                episode['next'] = self.now() + self.rng() * ceiling
+
+    # -- the stuck-slot watch --
+
+    def tick(self):
+        """One pass of the collector's Sandbox loop: read the status (at most every
+        CHECK_SECONDS), queue the one notice of an episode, and, only with the switch on, repair a
+        stuck slot by itself. Nothing is sent while a command runs, the outcome of one is unknown,
+        an app update runs, or the back-off hasn't run out; _repair then asks again, fresh."""
+        if not self.watch.present():
+            return
+        reading = self.look()
+        now = self.now()
+        if reading is None or self.watch.current(now)[1] or not self.stuck(reading):
+            return
+        self.queue_notice(now)
+        if not enabled(self.o.state):
+            return
+        with self.lock:
+            wait = self.checking or self.unsure_at is not None or now < self.episode['next']
+        if wait or self.busy() or self.o.update_guard.active():
+            return
+        self.repair_by_itself()
+
+    def repair_by_itself(self):
+        fresh = self.look(force=True)  # the decision is made on a reading from now
+        if not self.stuck(fresh) or self.refusal('repair', fresh, False, False):
+            return
+        counts = dict(self.known_totals(fresh))
+        if not any(counts.values()):
+            return
+        try:
+            self.begin(str(uuid.uuid4()), '', 'repair', counts, 'recovery', True)
+        except manager.Busy:
+            return
+        log.info('Sandbox: repairing a stuck slot by itself')
+
+    def queue_notice(self, now):
+        """The episode's one notice, once a second repair has not freed the slot."""
+        with self.lock:
+            episode = self.episode
+            if episode['noticed'] or episode['attempts'] < NOTICE_AFTER or self.busy_locked():
+                return
+            episode['noticed'] = True
+            self.notices = (
+                self.notices
+                + [
+                    {
+                        'key': 'sandbox-stuck-%s' % episode['id'],
+                        'title': NOTICE_TITLE,
+                        'body': NOTICE_BODY,
+                        'at': now,
+                    }
+                ]
+            )[-8:]
+        self.save()
+
+    def busy_locked(self):
+        """busy() for a caller that holds self.lock."""
+        return self.worker is not None and self.worker.is_alive()
+
+    def send_pending(self, account, device, push, now):
+        """Hand queued notices to the 'problems' channel (collector.notification_loop)."""
+        with self.lock:
+            items = list(self.notices)
+        done = []
+        for item in items:
+            if now - item['at'] > NOTICE_KEEP_SECONDS:
+                done.append(item['key'])
+                continue
+            try:
+                if push.enqueue_notice(account, item['key'], item['title'], item['body']) or (
+                    push.has_event(account, item['key'])
+                ):
+                    done.append(item['key'])
+            except Exception:
+                log.exception('Sandbox: notice failed')
+        if done:
+            with self.lock:
+                self.notices = [n for n in self.notices if n['key'] not in done]
+            self.save()
+
+    def loop(self, stop):
+        """The collector's Sandbox thread: a pass every TICK_SECONDS until `stop` is set."""
+        while not stop.is_set():
+            try:
+                self.tick()
+            except Exception:
+                log.exception('Sandbox watch failed')  # never stops the app
+            stop.wait(TICK_SECONDS)
+
 
 # -- the collector's routes ---------------------------------------------------------------------
 
 
-def attach(optimizer):
-    """The collector's Sandbox control (None if it can't start: the rest of the app runs on)."""
+def attach(optimizer, identity=None):
+    """The collector's Sandbox control (None if it can't start: the rest of the app runs on).
+    `identity` gives (account, device), for the pay rows."""
     try:
-        return SandboxControl(optimizer)
+        return SandboxControl(optimizer, identity=identity)
     except Exception:
         log.exception('The Sandbox card is unavailable')
         return None
@@ -710,6 +1075,11 @@ def unavailable(remote=False, reason='unavailable', now=None):
         'canResume': False,
         'canSlots': False,
         'canRepair': False,
+        'stuck': False,
+        'autoRepair': False,
+        'canAuto': False,
+        'pay': None,
+        'inferenceHeld': None,
         'result': None,
         'lastRequestId': None,
         'remote': bool(remote),
