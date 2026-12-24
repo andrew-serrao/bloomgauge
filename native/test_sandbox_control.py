@@ -985,6 +985,22 @@ class StuckTests(Base):
         self.step(control, 6)
         self.assertEqual(len(self.repairs()), 3)
 
+    def test_a_repair_that_cannot_be_sent_reads_the_status_once_a_minute(self):
+        self.switch()
+        for over in ({'jobs_running': 1, 'used': {'linux': 1, 'macos': 1}}, {'linux': 17}):
+            control = self.control('stuck', **over)
+            self.step(control, 240, seconds=15)
+            self.assertTrue(control.view()['stuck'], over)
+            self.assertEqual((len(self.reads()), self.sent()), (60, []), over)
+        self.o.state.clear()
+        control = self.control('stuck')
+        self.step(control, 6)  # stuck, switch off
+        self.switch()
+        self.db.sandbox['raw'] = 'not json'
+        before = len(self.reads())
+        self.step(control, 36, seconds=15)  # nine minutes: the last reading isn't stale yet
+        self.assertLessEqual(len(self.reads()) - before, 10)
+
     def test_one_notice_per_episode_after_the_second_failed_repair(self):
         self.switch()
         control = self.control('stuck', repairs=False)

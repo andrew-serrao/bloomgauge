@@ -15,7 +15,8 @@ folder only has to exist (no folder, no card).
 What it runs, when. Pause and Resume are sent only in the states the docs allow. `setup --yes
 --no-browser --linux-slots L --macos-slots M` is sent only on an installed, enrolled add-on, always
 with both counts (without them it may apply a larger plan by itself), only from the Mac window
-(the installer is kept off the phone, as endpoint setup is), and never while a job runs. Every
+(the installer is kept off the phone, as endpoint setup is), and never while the status shows a job
+running (one that starts in between is left to the installer, which refuses with exit 4). Every
 command is one request: one confirmed press, one command, a retried request ID is answered again
 and never sent twice. Each reads the status fresh before and again after, and the answer is the new
 status, not the exit code. A timeout or an unreadable status afterwards is "outcome unknown": the
@@ -1049,6 +1050,9 @@ class SandboxControl:
             )
             seen = self.request_ids()
         if wait or self.o.update_guard.active():
+            return
+        # Refused on this reading, or a later read failed: the next due read decides, not one a pass.
+        if self.refusal('repair', reading, reading['readAt'] != self.watch.checked_at, False):
             return
         self.repair_by_itself(seen)
 
