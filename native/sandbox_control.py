@@ -111,6 +111,14 @@ RUNNING = 'A Sandbox command is already running.'
 UPDATING = 'BloomGauge is preparing an update. Try again after it finishes.'
 CHANGED = 'The Sandbox changed. Look at it again before sending this.'
 JOBS = 'A Sandbox job is running. Try again when it finishes.'
+NOT_READ = 'BloomGauge can’t read the Sandbox right now. Try again soon.'  # the card's own line
+NOT_SAVED = 'BloomGauge couldn’t save its record, so it sent nothing. Try again.'
+STILL_TAKEN = 'The installer finished, but the slot is still taken.'
+TOO_MANY = (
+    'This Sandbox runs more jobs at a time than BloomGauge sends, so it sent nothing. '
+    'Set the Sandbox up with Darkbloom again.'
+)
+RESULT_SECONDS = 5 * 60  # a finished result stays on the card this long
 NO_TOTALS = (
     'BloomGauge doesn’t know how many jobs this Sandbox runs at a time, so it sent nothing. '
     'Set the Sandbox up with Darkbloom again.'
@@ -365,11 +373,11 @@ def load_episode(saved):
         and at(saved.get('healthyAt'))
     ):
         out.update(
-            id=saved['id'],
+            id=saved.get('id'),
             attempts=saved['attempts'],
             next=saved['next'],
             noticed=saved['noticed'],
-            healthyAt=saved['healthyAt'],
+            healthyAt=saved.get('healthyAt'),
         )
     return out
 
@@ -422,6 +430,9 @@ class SandboxControl:
             and isinstance(r.get('detail'), str)
             and number(r.get('at'))
         ][-REQUESTS_KEPT:]
+        for r in self.requests:  # nothing is running yet: a saved 'working' is an unknown outcome
+            if r['status'] == 'working':
+                r.update(status='unknown', detail=UNREAD_AFTER)
         totals = saved.get('totals')
         self.totals = (  # the last slot totals read: Repair's, when the status reports none
             {n: totals[n] for n in PLATFORMS}
@@ -473,8 +484,10 @@ class SandboxControl:
                     'notices': list(self.notices),
                 }
             self.o.h.cache(KEY, data)
+            return True
         except Exception:
             log.exception('Sandbox: could not save its record')
+            return False
 
     # -- reading --
 
@@ -487,7 +500,7 @@ class SandboxControl:
         self.noted = reading['readAt']
         changed = False
         with self.lock:
-            if reading['totals'] is not None and reading['totals'] != self.totals:
+            if any((reading['totals'] or {}).values()) and reading['totals'] != self.totals:
                 self.totals = reading['totals']
                 changed = True
             if self.observe(reading):
@@ -518,7 +531,9 @@ class SandboxControl:
                 episode.update(since=at, readings=0)
             if episode['id'] is None:
                 episode['id'] = int(at)
-            episode.update(last=at, readings=episode['readings'] + 1, healthyAt=None)
+            episode.update(last=at, readings=episode['readings'] + 1)
+            if episode['readings'] >= STUCK_READINGS and at - episode['since'] >= STUCK_SECONDS:
+                episode['healthyAt'] = None  # one taken-looking reading between jobs is not it
         else:
             episode.update(since=None, last=None, readings=0)
             if episode['id'] is not None:
@@ -541,8 +556,12 @@ class SandboxControl:
         )
 
     def known_totals(self, reading):
-        """This reading's totals, else the last known ones, else None."""
-        return (reading or {}).get('totals') or self.totals
+        """This reading's totals, else the last known ones, else None. Both 0 is no answer: a
+        stopped Sandbox may report an empty `slots`, and `setup` refuses both 0."""
+        for totals in ((reading or {}).get('totals'), self.totals):
+            if totals and any(totals.values()):
+                return totals
+        return None
 
     def refusal(self, kind, reading, stale, remote):
         """The sentence that turns this command away now (nothing sent), else None."""
@@ -572,8 +591,12 @@ class SandboxControl:
                 return 'The Sandbox doesn’t need a repair.'
             if jobs:
                 return JOBS
-        if kind in ('slots', 'repair') and self.known_totals(reading) is None:
-            return NO_TOTALS
+        if kind in ('slots', 'repair'):
+            totals = self.known_totals(reading)
+            if totals is None:
+                return NO_TOTALS
+            if kind == 'repair' and (totals['linux'] > LINUX_MAX or totals['macos'] > MACOS_MAX):
+                return TOO_MANY
         return None
 
     @staticmethod
@@ -595,6 +618,9 @@ class SandboxControl:
             records = copy.deepcopy(self.requests)
             checking = self.checking
         record = result if result is not None else (records[-1] if records else None)
+        if result is None and record and record['status'] != 'working' and not checking:
+            if not 0 <= now - record['at'] < RESULT_SECONDS:
+                record = None  # an old answer is not shown again, here or after a restart
         if record is not None:
             record = {k: v for k, v in record.items() if k != 'signature'}
         out.update(
@@ -605,7 +631,7 @@ class SandboxControl:
             lastRequestId=records[-1]['id'] if records else None,
         )
         if reading is None:
-            return {**out, 'blocker': UNREADABLE}
+            return {**out, 'blocker': NOT_READ}
         busy = self.busy()
         can = {
             kind: not busy and self.refusal(kind, reading, stale, remote) is None for kind in KINDS
@@ -613,7 +639,7 @@ class SandboxControl:
         general = (
             RUNNING
             if busy
-            else UNREADABLE
+            else NOT_READ
             if stale
             else UNKNOWN_STATE
             if not reading['known']
@@ -623,6 +649,7 @@ class SandboxControl:
             if reading['state'] in ENROLLING
             else None
         )
+        shown = reading['state'] in ('stopped', 'error') or self.stuck(reading)
         out.update(
             state=reading['state'],
             known=reading['known'],
@@ -643,6 +670,9 @@ class SandboxControl:
             canResume=can['resume'],
             canSlots=can['slots'],
             canRepair=can['repair'],
+            repairBlocker=None
+            if can['repair'] or not shown
+            else self.refusal('repair', reading, stale, remote),
             stuck=not stale and self.stuck(reading),
             autoRepair=enabled(self.o.state),
             canAuto=not remote,
@@ -777,6 +807,8 @@ class SandboxControl:
         with self.lock:
             if self.worker is not None and self.worker.is_alive():
                 raise manager.Busy(RUNNING)
+            if request_id and any(r['id'] == request_id for r in self.requests):
+                raise manager.Busy(RUNNING)  # the same request, sent twice at once
             self.requests = (
                 self.requests
                 + [
@@ -881,9 +913,10 @@ class SandboxControl:
             )
         return outcome
 
-    def outcome(self, kind, code, reading, counts):
+    def outcome(self, kind, code, reading, counts, stuck=False):
         """(status, sentence) from the new status. Success is what the status shows, not the exit
-        code; a timeout or an unreadable status is 'unknown'."""
+        code (the installer's own exit code comes first, as a failure); a timeout or an unreadable
+        status is 'unknown'. `stuck`: the press was for a stuck slot, which must now be free."""
         if code == 'missing':
             return 'failed', MISSING
         if code == 'timeout':
@@ -892,31 +925,34 @@ class SandboxControl:
             return 'unknown', UNREAD_AFTER
         state = reading['state']
         totals = reading['totals']
+        if kind in ('slots', 'repair') and code != 0:
+            return 'failed', EXIT_WORDS.get(code, OTHER_EXIT)
         if kind == 'pause':
             ok = state == 'paused'
         elif kind == 'resume':
-            ok = state in ('ready', 'running')
+            ok = state in ('ready', 'running', 'downloading_images')
         else:
             ok = state in HEALTHY and (totals is None or totals == counts)
+            if kind == 'repair' and state == 'paused':
+                ok = False
             if ok and kind == 'slots' and totals is None:
                 return 'unknown', UNREAD_AFTER  # nothing says the new counts took
+            if ok and stuck and stuck_now(reading):
+                return 'failed', STILL_TAKEN
         if ok:
             return 'done', DONE[kind]
         if code == 0:
             return 'failed', NOT_REACHED
-        if code in EXIT_WORDS:
-            return 'failed', EXIT_WORDS[code]
-        return 'failed', OTHER_EXIT if kind in (
-            'slots',
-            'repair',
-        ) else 'Darkbloom couldn’t do this.'
+        return 'failed', EXIT_WORDS.get(code, 'Darkbloom couldn’t do this.')
 
     def run(self, request_id, kind, counts, why='user', stuck=False):
         status, detail = 'unknown', UNREAD_AFTER
         try:
-            self.save()  # the running command is on disk before anything is sent
+            if not self.save():  # the running command is on disk before anything is sent
+                status, detail = 'failed', NOT_SAVED
+                return
             code = self.send(kind, counts, why)
-            status, detail = self.outcome(kind, code, self.look(force=True), counts)
+            status, detail = self.outcome(kind, code, self.look(force=True), counts, stuck)
             self.sent_repair(kind, code, stuck)
         except Exception:
             log.exception('Sandbox: %s failed', kind)
@@ -973,6 +1009,8 @@ class SandboxControl:
         fresh = self.look(force=True)  # the decision is made on a reading from now
         if not self.stuck(fresh) or self.refusal('repair', fresh, False, False):
             return
+        if not enabled(self.o.state) or self.o.update_guard.active():
+            return  # the switch or an app update may have changed during that read
         counts = dict(self.known_totals(fresh))
         if not any(counts.values()):
             return
@@ -1075,6 +1113,7 @@ def unavailable(remote=False, reason='unavailable', now=None):
         'canResume': False,
         'canSlots': False,
         'canRepair': False,
+        'repairBlocker': None,
         'stuck': False,
         'autoRepair': False,
         'canAuto': False,

@@ -177,7 +177,7 @@ class ViewTests(Base):
             view = control.view()
             self.assertEqual(
                 (view['available'], view['reason'], view['blocker']),
-                (True, 'unreadable', sc.UNREADABLE),
+                (True, 'unreadable', sc.NOT_READ),
                 raw,
             )
             with self.assertRaises(sc.SandboxError):
@@ -1016,6 +1016,305 @@ class StuckTests(Base):
         self.guard.held = True
         self.step(control, 8)
         self.assertEqual(self.sent(), [])
+
+
+class ReviewTests(Base):
+    """What the review found: repair's answers, the gates of the automatic repair, the episode."""
+
+    switch, step, repairs = StuckTests.switch, StuckTests.step, StuckTests.repairs
+
+    def test_repair_of_a_stuck_slot_says_done_only_when_the_slot_is_free(self):
+        for code in (4, 2, 3, 1, 130, 64):
+            control = self.control('stuck', exit=code)
+            self.step(control, 6)
+            view = self.act(control, action='repair')
+            self.assertEqual(
+                self.result(view), ('failed', sc.EXIT_WORDS.get(code, sc.OTHER_EXIT)), code
+            )
+        control = self.control('stuck', repairs=False)  # exit 0, the slot still taken
+        self.step(control, 6)
+        self.assertEqual(
+            self.result(self.act(control, action='repair')), ('failed', sc.STILL_TAKEN)
+        )
+        control = self.control('stuck')
+        self.step(control, 6)
+        self.assertEqual(
+            self.result(self.act(control, action='repair')), ('done', sc.DONE['repair'])
+        )
+
+    def test_a_repair_that_ends_paused_is_not_running_again(self):
+        control = self.control('stuck')
+        self.step(control, 6)
+        run = self.db.run
+
+        def runner(argv, **kwargs):
+            done = run(argv, **kwargs)
+            if argv[2:3] == ['setup']:
+                self.db.sandbox['state'] = 'paused'
+            return done
+
+        self.o.runner = runner
+        self.assertEqual(
+            self.result(self.act(control, action='repair')), ('failed', sc.NOT_REACHED)
+        )
+
+    def test_slots_with_a_failing_installer_is_failed_even_when_the_status_looks_well(self):
+        control = self.control('ready', exit=1)
+        view = self.act(
+            control, action='slots', linux=5, macos=1, expected={'linux': 3, 'macos': 2}
+        )
+        self.assertEqual(self.result(view), ('failed', sc.OTHER_EXIT))
+
+    def test_a_resume_that_lands_in_downloading_images_took(self):
+        control = self.control('paused')
+        run = self.db.run
+
+        def runner(argv, **kwargs):
+            done = run(argv, **kwargs)
+            if argv[2:3] == ['resume']:
+                self.db.sandbox['state'] = 'downloading_images'
+            return done
+
+        self.o.runner = runner
+        self.assertEqual(
+            self.result(self.act(control, action='resume')), ('done', sc.DONE['resume'])
+        )
+
+    def test_the_switch_or_an_update_changing_during_the_forced_read_sends_nothing(self):
+        for change in (
+            lambda: self.o.state.update({sc.SETTING: {'enabled': False}}),
+            lambda: setattr(self.guard, 'held', True),
+        ):
+            self.guard.held = False
+            self.o.state.clear()
+            control = self.control('stuck', repairs=False)
+            self.step(control, 6)  # stuck, switch off
+            self.switch()
+            real = control.look
+
+            def look(force=False, real=real, change=change):
+                reading = real(force)
+                if force:
+                    change()
+                return reading
+
+            control.look = look
+            self.step(control)
+            self.assertEqual(self.repairs(), [])
+
+    def test_two_short_stuck_spells_are_not_one_long_episode(self):
+        control = self.control('stuck')
+        self.step(control, 6)
+        control.episode['attempts'] = 1  # a repair freed it
+        self.db.sandbox['used'] = {'linux': 0, 'macos': 0}
+        self.step(control)  # well: the hour starts
+        self.db.sandbox['used'] = {'linux': 0, 'macos': 1}
+        self.step(control, 1, seconds=1800)  # one clean-up reading, not a stuck slot
+        self.db.sandbox['used'] = {'linux': 0, 'macos': 0}
+        self.step(control, 1, seconds=1800)
+        self.assertEqual(control.episode['attempts'], 0)  # an hour with no stuck slot
+
+    def test_a_saved_episode_missing_its_id_or_healthy_time_still_loads(self):
+        for left_out in ('id', 'healthyAt'):
+            episode = {'id': 5, 'attempts': 2, 'next': 9.0, 'noticed': False, 'healthyAt': 7.0}
+            del episode[left_out]
+            self.history.cache(sc.KEY, {'episode': episode})
+            control = self.control('ready')
+            self.assertEqual((control.episode['attempts'], control.episode['next']), (2, 9.0))
+
+    def test_a_saved_working_request_with_nothing_running_is_unknown(self):
+        record = {
+            'id': rid(), 'signature': 'x', 'kind': 'pause', 'status': 'working',
+            'detail': sc.WORKING['pause'], 'at': self.clock[0],
+        }  # fmt: skip
+        self.history.cache(sc.KEY, {'requests': [record], 'running': None})
+        view = self.control('ready').view()
+        self.assertEqual(view['result']['status'], 'unknown')
+        self.assertTrue(view['canPause'])
+
+    def test_a_finished_result_is_shown_for_a_few_minutes_only(self):
+        control = self.control('ready')
+        self.act(control, action='pause')
+        self.assertIsNotNone(control.view()['result'])
+        self.clock[0] += sc.RESULT_SECONDS + 1
+        later = control.view()
+        self.assertIsNone(later['result'])
+        self.assertIsNotNone(later['lastRequestId'])  # the answer is kept for a retried ID
+        self.assertIsNone(self.again().view()['result'])
+
+    def test_repair_shown_but_not_pressable_says_why(self):
+        view = self.control('stopped').view()
+        self.assertEqual((view['canRepair'], view['repairBlocker']), (False, sc.NO_TOTALS))
+        control = self.control(
+            'stuck', state='running', jobs_running=1, used={'linux': 0, 'macos': 2}
+        )
+        self.step(control, 6)
+        view = control.view()
+        self.assertEqual(
+            (view['stuck'], view['canRepair'], view['repairBlocker']), (True, False, sc.JOBS)
+        )
+        with self.assertRaises(sc.SandboxError) as caught:
+            control.action({'action': 'repair', 'requestId': rid()})
+        self.assertEqual(str(caught.exception), sc.JOBS)
+        self.assertEqual(self.sent(), [])
+        self.assertIsNone(self.control('ready').view()['repairBlocker'])  # no repair is offered
+        control = self.control('stuck')
+        self.step(control, 6)
+        self.assertIsNone(control.view()['repairBlocker'])
+
+    def test_totals_above_the_installers_range_send_nothing_and_say_so(self):
+        self.switch()
+        control = self.control('stuck', repairs=False, linux=20)
+        self.step(control, 8)
+        self.assertEqual((self.sent(), control.requests), ([], []))
+        self.assertEqual(control.view()['repairBlocker'], sc.TOO_MANY)
+
+    def test_an_empty_slots_answer_keeps_the_last_known_totals(self):
+        control = self.control('ready')
+        control.view()
+        self.db.sandbox['raw'] = json.dumps(
+            {'schema': 1, 'installed': True, 'state': 'stopped', 'slots': {}}
+        )
+        self.clock[0] += sc.CHECK_SECONDS + 1
+        view = control.view()
+        self.assertEqual((control.totals, view['canRepair']), ({'linux': 3, 'macos': 2}, True))
+        self.db.sandbox['raw'] = None
+        self.db.sandbox.update(state='stopped', report_slots=[], jobs_running=None, accepting=False)
+        self.act(control, action='repair')
+        self.assertEqual(self.sent()[0][-4:], ['--linux-slots', '3', '--macos-slots', '2'])
+
+    def test_a_request_id_sent_twice_at_once_is_sent_once(self):
+        control = self.control('ready')
+        one = rid()
+        control.begin(one, 'sig', 'pause', None, 'user')
+        control.worker.join(10)
+        with self.assertRaises(sc.manager.Busy):
+            control.begin(one, 'sig', 'pause', None, 'user')
+        self.assertEqual(self.sent(), [['pause']])
+
+    def test_a_command_is_not_sent_when_its_record_cannot_be_saved(self):
+        control = self.control('ready')
+        with mock.patch.object(self.history, 'cache', side_effect=OSError('disk')):
+            view = self.act(control, action='pause')
+        self.assertEqual(self.result(view), ('failed', sc.NOT_SAVED))
+        self.assertEqual(self.sent(), [])
+
+    def test_the_running_command_is_saved_before_it_is_sent(self):
+        control = self.control('ready')
+        seen = []
+        run = self.db.run
+
+        def runner(argv, **kwargs):
+            if argv[2:3] == ['pause']:
+                seen.append((self.history.cache(sc.KEY) or {}).get('running'))
+            return run(argv, **kwargs)
+
+        self.o.runner = runner
+        self.act(control, action='pause')
+        self.assertEqual([r and r['kind'] for r in seen], ['pause'])
+
+    # -- one test per gate of the automatic repair, each counting the installers sent --
+
+    def test_gate_back_off_holds_between_passes(self):
+        self.switch()
+        control = self.control('stuck', repairs=False)
+        self.step(control, 6)
+        self.assertEqual(len(self.repairs()), 1)
+        self.step(control, 3, seconds=15)
+        self.assertEqual(len(self.repairs()), 1)
+
+    def test_gate_no_notice_after_one_repair(self):
+        self.switch()
+        control = self.control('stuck', repairs=False)
+        self.step(control, 6)
+        self.step(control, 1, seconds=15)
+        self.assertEqual(control.notices, [])
+
+    def test_gate_a_status_that_has_not_answered_since_a_timeout(self):
+        self.switch()
+        control = self.control('stuck', repairs=False)
+        self.step(control, 6)
+        self.clock[0] = control.episode['next'] + 1
+        control.unsure_at = self.clock[0]  # a reading at this moment does not count as after it
+        control.tick()
+        if control.worker is not None:
+            control.worker.join(10)
+        self.assertEqual(len(self.repairs()), 1)
+        self.step(control)  # a status that answers later does
+        self.assertEqual(len(self.repairs()), 2)
+
+    def test_gate_the_decision_is_made_on_a_fresh_reading(self):
+        control = self.control('stuck')
+        self.step(control, 6)  # stuck, switch off
+        self.switch()
+        self.db.sandbox['used'] = {'linux': 0, 'macos': 0}  # freed since the cached reading
+        self.clock[0] += 15  # the cached reading is not due again
+        control.tick()
+        if control.worker is not None:
+            control.worker.join(10)
+        self.assertEqual(self.repairs(), [])
+
+    def test_gate_a_job_running_blocks_both_repairs(self):
+        self.switch()
+        control = self.control(
+            'stuck', repairs=False, state='running', jobs_running=1, used={'linux': 0, 'macos': 2}
+        )
+        self.step(control, 8)
+        self.assertEqual(self.repairs(), [])
+        with self.assertRaises(sc.SandboxError):
+            control.action({'action': 'repair', 'requestId': rid()})
+        self.assertEqual(self.repairs(), [])
+
+    def test_gate_slots_need_a_known_job_count_and_a_fresh_reading(self):
+        control = self.control('ready', jobs_running=None)
+        with self.assertRaises(sc.SandboxError):
+            control.action(
+                {
+                    'action': 'slots',
+                    'requestId': rid(),
+                    'linux': 5,
+                    'macos': 1,
+                    'expected': {'linux': 3, 'macos': 2},
+                }
+            )
+        control = self.control('ready')
+        control.view()  # cached: ready, no job
+        self.db.sandbox.update(jobs_running=1, used={'linux': 0, 'macos': 1})
+        self.clock[0] += 5
+        with self.assertRaises(sc.SandboxError) as caught:
+            control.action(
+                {
+                    'action': 'slots',
+                    'requestId': rid(),
+                    'linux': 5,
+                    'macos': 1,
+                    'expected': {'linux': 3, 'macos': 2},
+                }
+            )
+        self.assertEqual(str(caught.exception), sc.JOBS)
+        self.assertEqual(self.sent(), [])
+
+    def test_gate_only_a_true_switch_is_on(self):
+        for value in (1, 'yes', [1], None):
+            self.o.state[sc.SETTING] = {'enabled': value}
+            self.assertFalse(sc.enabled(self.o.state), value)
+            control = self.control('stuck', repairs=False)
+            self.step(control, 8)
+            self.assertEqual(self.repairs(), [], value)
+
+    def test_gate_a_sandbox_not_taking_jobs_has_no_stuck_slot(self):
+        self.switch()
+        control = self.control('stuck', accepting=False)
+        self.step(control, 8)
+        self.assertFalse(control.view()['stuck'])
+        self.assertEqual(self.repairs(), [])
+
+    def test_gate_five_readings_are_needed_not_only_five_minutes(self):
+        self.switch()
+        control = self.control('stuck')
+        self.step(control, 4, seconds=100)  # four readings over 300 s
+        self.assertFalse(control.view()['stuck'])
+        self.assertEqual(self.repairs(), [])
 
 
 class PayTests(Base):

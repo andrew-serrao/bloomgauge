@@ -397,7 +397,7 @@ TOOLS = [
     (
         'get_sandbox',
         (
-            "The Darkbloom Sandbox on this Mac: whether it is ready, running or paused, its job "
+            'The Darkbloom Sandbox on this Mac: whether it is ready, running or paused, its job '
             'slots, any stuck slot, whether it repairs itself, and its recent pay. Read only: '
             'pausing, repairing and changing slots are done in the BloomGauge window.'
         ),
