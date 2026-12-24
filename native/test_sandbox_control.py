@@ -1195,14 +1195,15 @@ class ReviewTests(Base):
             return done
 
         self.switch()
-        for blind in (False, True):
+        # 6: taken again before another reading; blind: only a later reading shows the slot free.
+        for blind, passes in ((False, 8), (False, 6), (True, 8)):
             self.history.cache(sc.KEY, {})
             control = self.control('stuck')
             self.o.runner = runner if blind else run
             for _ in range(3):  # three stuck spells, each freed by its repair
                 self.db.sandbox['used'] = {'linux': 0, 'macos': 1}
-                self.step(control, 8)
-            self.assertEqual((len(self.repairs()), control.notices), (3, []), blind)
+                self.step(control, passes)
+            self.assertEqual((len(self.repairs()), control.notices), (3, []), (blind, passes))
             self.assertEqual(control.episode['attempts'], 0)
 
     def test_repair_of_a_stuck_slot_is_unknown_when_the_status_cannot_show_it_free(self):
