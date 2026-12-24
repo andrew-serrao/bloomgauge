@@ -20,7 +20,7 @@ export const INFERENCE_HELD_TEXT =
   'Darkbloom isn’t serving models while a Sandbox job runs.';
 export const AUTO_LABEL = 'Repair the Sandbox when a slot is stuck';
 export const AUTO_LINE =
-  'Off unless you turn it on. After 5 minutes with a slot taken and no job, BloomGauge runs the installer again, waiting longer between tries.';
+  'Off unless you turn it on. After 5 minutes with more slots taken than jobs running, BloomGauge runs the installer again, waiting longer between tries.';
 export const UNCONFIRMED =
   'Not confirmed. Check the Sandbox before trying again.';
 export const INTERRUPTED = 'Interrupted · checking…';
@@ -76,6 +76,8 @@ export type SandboxView = {
   canResume: boolean;
   canSlots: boolean;
   canRepair: boolean;
+  /** Why Repair is offered but can't be pressed, in words. */
+  repairBlocker: string | null;
   stuck: boolean;
   autoRepair: boolean;
   canAuto: boolean;
@@ -199,6 +201,7 @@ export function readSandbox(value: unknown): SandboxView | null {
     typeof v.canResume === 'boolean' &&
     typeof v.canSlots === 'boolean' &&
     typeof v.canRepair === 'boolean' &&
+    orNull(v.repairBlocker, (x): x is string => text(x, 400)) &&
     typeof v.stuck === 'boolean' &&
     typeof v.autoRepair === 'boolean' &&
     typeof v.canAuto === 'boolean' &&
@@ -281,11 +284,13 @@ export function slotLines(v: SandboxView): string[] {
 export function imageLines(v: SandboxView): string[] {
   return (
     v.images
-      // The image state's words aren't documented: a state naming a download, or any unfinished
-      // percentage while the Sandbox itself is downloading images.
+      // The image state's words aren't documented: a state naming a download in progress (not
+      // "downloaded" or "not_downloaded"), or any unfinished percentage while the Sandbox itself
+      // is downloading images.
       .filter(
         (i) =>
-          /download|pull|fetch/i.test(i.state ?? '') ||
+          (i.progress !== 100 &&
+            /^(downloading|pulling|fetching)(\b|_)/i.test(i.state ?? '')) ||
           (v.state === 'downloading_images' &&
             i.progress !== null &&
             i.progress < 100),
@@ -341,11 +346,6 @@ export function payRows(
 /** Repair is offered when the Sandbox is stopped, in error, or a slot is stuck. */
 export const repairShown = (v: SandboxView): boolean =>
   v.state === 'stopped' || v.state === 'error' || v.stuck;
-
-/** The jobs-at-a-time choice, from the totals the Sandbox reports (null: not known). */
-export const currentCounts = (
-  v: SandboxView,
-): Record<Platform, number> | null => v.totals;
 
 /** Why this choice can't be sent, or '' when it can. */
 export function slotsBlocker(

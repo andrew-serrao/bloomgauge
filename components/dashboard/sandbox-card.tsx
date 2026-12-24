@@ -114,7 +114,8 @@ export function SandboxCardView({
   const macos = ui.macos ?? counts?.macos ?? 0;
   const blocked = counts ? slotsBlocker(view, linux, macos) : '';
   const result = view.result;
-  const readable = view.state !== null;
+  // An old or unknown reading shows its words and no controls (the plan's 3a).
+  const readable = view.state !== null && !view.stale && view.known;
   const showAutoSwitch = view.canAuto && readable;
   const showRepair = readable && repairShown(view);
   const asking = ui.asking;
@@ -138,7 +139,7 @@ export function SandboxCardView({
       )}
       {view.stuck && (
         <output className="footnote manual-blocker">
-          A slot looks stuck: it is taken and no job is running.
+          A slot looks stuck: more slots are taken than jobs are running.
         </output>
       )}
       <StdRows label="Sandbox status">
@@ -196,7 +197,7 @@ export function SandboxCardView({
             </ul>
           </FoldRow>
         )}
-        {view.state === 'paused' ? (
+        {!readable ? null : view.state === 'paused' ? (
           <ActionRow
             label="Resume"
             line="The Sandbox takes jobs again."
@@ -223,7 +224,11 @@ export function SandboxCardView({
             actionLabel="Repair the Sandbox"
             disabled={!view.canRepair || locked}
             onAction={() => on.ask('repair')}
-          />
+          >
+            {!view.canRepair && !locked && view.repairBlocker && (
+              <p className="small muted">{view.repairBlocker}</p>
+            )}
+          </ActionRow>
         )}
         {view.remote ? (
           <div className="std-row">
@@ -249,20 +254,22 @@ export function SandboxCardView({
                 disabled={locked || !view.canSlots}
               >
                 <legend>Linux</legend>
-                <select
-                  aria-label="Linux jobs at a time"
-                  value={linux}
-                  onChange={(e) => {
-                    on.choose(Number(e.target.value), macos);
-                    on.ask(null);
-                  }}
-                >
-                  {Array.from({ length: LINUX_MAX + 1 }, (_, n) => (
-                    <option key={n} value={n}>
-                      {n}
-                    </option>
-                  ))}
-                </select>
+                <label className="tune-input">
+                  <select
+                    aria-label="Linux jobs at a time"
+                    value={linux}
+                    onChange={(e) => {
+                      on.choose(Number(e.target.value), macos);
+                      on.ask(null);
+                    }}
+                  >
+                    {Array.from({ length: LINUX_MAX + 1 }, (_, n) => (
+                      <option key={n} value={n}>
+                        {n}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               </fieldset>
               <fieldset
                 className="manual-trial-hours model-slots-choices"
