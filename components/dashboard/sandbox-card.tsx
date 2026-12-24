@@ -34,6 +34,7 @@ import {
   repairShown,
   resumeRequest,
   sandboxBusy,
+  sandboxControls,
   showSandbox,
   slotLines,
   slotsBlocker,
@@ -114,8 +115,7 @@ export function SandboxCardView({
   const macos = ui.macos ?? counts?.macos ?? 0;
   const blocked = counts ? slotsBlocker(view, linux, macos) : '';
   const result = view.result;
-  // An old or unknown reading shows its words and no controls (the plan's 3a).
-  const readable = view.state !== null && !view.stale && view.known;
+  const readable = sandboxControls(view);
   const showAutoSwitch = view.canAuto && readable;
   const showRepair = readable && repairShown(view);
   const asking = ui.asking;

@@ -218,6 +218,19 @@ export function readSandbox(value: unknown): SandboxView | null {
 export const showSandbox = (v: SandboxView | null): v is SandboxView =>
   !!v && v.available;
 
+/** The card has controls: not for an old or unknown reading, nor for an add-on that isn't set
+ * up or approved yet, where no command can be sent. */
+export const sandboxControls = (v: SandboxView): boolean =>
+  v.state !== null &&
+  !v.stale &&
+  v.known &&
+  ![
+    'not_installed',
+    'waiting_for_approval',
+    'waitlisted',
+    'enrolling',
+  ].includes(v.state);
+
 /** A command is running (or was, when BloomGauge closed): controls wait. */
 export const sandboxBusy = (v: SandboxView | null): boolean =>
   !!v && (v.checking || v.result?.status === 'working');
