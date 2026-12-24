@@ -24,7 +24,7 @@ fresh status answers. A command found running when the app starts is "outcome un
 
 Saved. One record in the history's cache (KEY): the latest requests with their answers, the
 command now running, the last slot totals read (Repair needs them when a stopped Sandbox
-reports none), the stuck-slot episode (since when, repairs sent, next try, notice sent) and the
+reports none), the stuck-slot episode (since when, repairs tried, next try, notice sent) and the
 notices waiting to go out. The switch for repairing by itself is one setting in the optimizer's
 own (SETTING), off until the person turns it on.
 
@@ -33,9 +33,9 @@ slots taken than jobs running, in ready or running, on every reading for 5 minut
 readings), with no workspace open. The only documented repair is running `setup` again with the
 same counts; that this frees a slot is unproven. With the switch on, that repair is sent by itself
 (why='recovery'), never while a job runs, the Sandbox is paused or updating, an app update runs or
-another Sandbox command runs, with a back-off between tries (the numbers of guardian_budget, copied
-here so this module stays public-safe; a test keeps them equal). Pay and "inference held" are read
-for the card only.
+another Sandbox command runs, with a back-off after every try, also one that changed nothing (the
+numbers of guardian_budget, copied here so this module stays public-safe; a test keeps them equal).
+Pay and "inference held" are read for the card only.
 
 Public-safe: imports no Guardian module.
 """
@@ -329,32 +329,40 @@ class SandboxWatch:
         return None if force else self.current(now)[0]
 
 
-def stuck_now(reading):
-    """This one reading shows a stuck slot: over both platforms together more slots are taken than
-    jobs are running, in ready or running, accepting jobs, with no workspace open (`workspaces`
-    counts only when it is a whole number). A slot being cleaned between jobs looks the same,
-    which is why a slot counts as stuck only after STUCK_SECONDS of readings (SandboxControl)."""
-    if reading['state'] not in ('ready', 'running') or reading['accepting'] is not True:
-        return False
+def extra_taken(reading):
+    """Over both platforms together more slots are taken than jobs are running; None when this
+    reading can't tell: a count is missing (free is reported only while the agent reports) or no
+    slot is reported at all."""
     slots, jobs = reading['slots'], reading['jobsRunning']
-    if slots is None or jobs is None or reading['workspaces']:
-        return False
-    taken = 0
-    for name in PLATFORMS:
-        if slots[name]['free'] is None:  # free is reported only while the agent reports
-            return False
-        taken += slots[name]['total'] - slots[name]['free']
-    return taken > jobs
+    if slots is None or jobs is None or any(slots[n]['free'] is None for n in PLATFORMS):
+        return None
+    if not any(slots[n]['total'] for n in PLATFORMS):
+        return None
+    return sum(slots[n]['total'] - slots[n]['free'] for n in PLATFORMS) > jobs
+
+
+def stuck_now(reading):
+    """This one reading shows a stuck slot: more slots taken than jobs running, in ready or
+    running, accepting jobs, with no workspace open (`workspaces` counts only when it is a whole
+    number). A slot being cleaned between jobs looks the same, which is why a slot counts as stuck
+    only after STUCK_SECONDS of readings (SandboxControl)."""
+    return (
+        reading['state'] in ('ready', 'running')
+        and reading['accepting'] is True
+        and not reading['workspaces']
+        and extra_taken(reading) is True
+    )
 
 
 def new_episode():
     """One stuck slot's story: `id` (when it began), the unbroken run of stuck readings (`since`,
-    `last`, `readings`), the repairs sent (`attempts`), the earliest the next automatic try
-    (`next`), whether its notice is queued (`noticed`) and when the slot was first seen well again
-    (`healthyAt`; an hour later the episode is over)."""
+    `last`, `readings`), every repair tried (`tries`, which sets the back-off), the repairs that ran
+    with no reading since that shows the slot free (`attempts`, for the notice), the earliest the
+    next automatic try (`next`), whether its notice is queued (`noticed`) and when the slot was
+    first seen well again (`healthyAt`; an hour later the episode is over)."""
     return {
-        'id': None, 'since': None, 'last': None, 'readings': 0, 'attempts': 0, 'next': 0,
-        'noticed': False, 'healthyAt': None,
+        'id': None, 'since': None, 'last': None, 'readings': 0, 'tries': 0, 'attempts': 0,
+        'next': 0, 'noticed': False, 'healthyAt': None,
     }  # fmt: skip
 
 
@@ -367,6 +375,7 @@ def load_episode(saved):
     at = lambda v: v is None or (number(v) and v >= 0)  # noqa: E731
     if (
         (saved.get('id') is None or count(saved.get('id')) is not None)
+        and count(saved.get('tries')) is not None
         and count(saved.get('attempts')) is not None
         and number(saved.get('next'))
         and isinstance(saved.get('noticed'), bool)
@@ -374,6 +383,7 @@ def load_episode(saved):
     ):
         out.update(
             id=saved.get('id'),
+            tries=saved['tries'],
             attempts=saved['attempts'],
             next=saved['next'],
             noticed=saved['noticed'],
@@ -459,10 +469,13 @@ class SandboxControl:
         if isinstance(running, dict) and isinstance(running.get('id'), str):
             # An installer can outlive the app: the outcome is unknown until a status answers.
             kind = running.get('kind') if running.get('kind') in KINDS else 'repair'
+            signature = next(
+                (r['signature'] for r in self.requests if r['id'] == running['id']), ''
+            )
             self.requests = [r for r in self.requests if r['id'] != running['id']] + [
                 {
                     'id': running['id'],
-                    'signature': '',
+                    'signature': signature,
                     'kind': kind,
                     'status': 'unknown',
                     'detail': INTERRUPTED,
@@ -536,6 +549,8 @@ class SandboxControl:
                 episode['healthyAt'] = None  # one taken-looking reading between jobs is not it
         else:
             episode.update(since=None, last=None, readings=0)
+            if extra_taken(reading) is False:
+                episode['attempts'] = 0  # the slot came free: those repairs didn't fail
             if episode['id'] is not None:
                 if episode['healthyAt'] is None:
                     episode['healthyAt'] = at
@@ -741,9 +756,9 @@ class SandboxControl:
         'auto', 'requestId', 'on'} (the switch for repairing by itself). Checked here against a
         fresh status, sent by a worker; a retried request ID is answered again, never sent twice.
         `slots`, `repair` and `auto` are the Mac window's: they run Darkbloom's installer."""
-        if not isinstance(data, dict):
+        if not isinstance(data, dict) or not isinstance(data.get('action'), str):
             raise SandboxError(BAD_REQUEST)
-        kind = data.get('action')
+        kind = data['action']
         extra = {'slots': {'linux', 'macos', 'expected'}, 'auto': {'on'}}.get(kind, set())
         if kind not in RECORDED or set(data) != {'action', 'requestId'} | extra:
             raise SandboxError(BAD_REQUEST)
@@ -801,11 +816,15 @@ class SandboxControl:
         log.info('Sandbox: %s requested from the %s', kind, 'phone' if remote else 'Mac')
         return self.view(remote)
 
-    def begin(self, request_id, signature, kind, counts, why, stuck=False):
-        """Record one command and start its worker; manager.Busy if another is running."""
+    def begin(self, request_id, signature, kind, counts, why, stuck=False, seen=None):
+        """Record one command and start its worker; manager.Busy if another is running. `seen`: the
+        request IDs when a repair by itself was decided; also Busy when another was made since, or
+        the outcome of one is unknown."""
         now = self.now()
         with self.lock:
-            if self.worker is not None and self.worker.is_alive():
+            if self.busy_locked():
+                raise manager.Busy(RUNNING)
+            if seen is not None and (self.unsure_at is not None or seen != self.request_ids()):
                 raise manager.Busy(RUNNING)
             if request_id and any(r['id'] == request_id for r in self.requests):
                 raise manager.Busy(RUNNING)  # the same request, sent twice at once
@@ -937,8 +956,11 @@ class SandboxControl:
                 ok = False
             if ok and kind == 'slots' and totals is None:
                 return 'unknown', UNREAD_AFTER  # nothing says the new counts took
-            if ok and stuck and stuck_now(reading):
-                return 'failed', STILL_TAKEN
+            if ok and stuck:
+                if stuck_now(reading):
+                    return 'failed', STILL_TAKEN
+                if reading['accepting'] is not True or extra_taken(reading) is not False:
+                    return 'unknown', UNREAD_AFTER  # nothing says the slot is free
         if ok:
             return 'done', DONE[kind]
         if code == 0:
@@ -947,17 +969,19 @@ class SandboxControl:
 
     def run(self, request_id, kind, counts, why='user', stuck=False):
         status, detail = 'unknown', UNREAD_AFTER
+        code = reading = None
         try:
             if not self.save():  # the running command is on disk before anything is sent
                 status, detail = 'failed', NOT_SAVED
                 return
             code = self.send(kind, counts, why)
-            status, detail = self.outcome(kind, code, self.look(force=True), counts, stuck)
-            self.sent_repair(kind, code, stuck)
+            reading = self.look(force=True)
+            status, detail = self.outcome(kind, code, reading, counts, stuck)
         except Exception:
             log.exception('Sandbox: %s failed', kind)
             status, detail = 'unknown', UNREAD_AFTER
         finally:
+            self.sent_repair(kind, code, stuck, reading)
             with self.lock:
                 for r in self.requests:
                     if r['id'] == request_id:
@@ -966,20 +990,24 @@ class SandboxControl:
             self.save()
             log.info('Sandbox: %s %s', kind, status)
 
-    def sent_repair(self, kind, code, stuck):
+    def sent_repair(self, kind, code, stuck, reading):
         """What a finished command means for the stuck-slot episode. A timeout leaves the outcome
         unknown (the installer may still run): nothing is sent until a status answers after it.
-        A repair of a stuck slot is an attempt, and sets the back-off, unless it never ran (the
-        command is missing) or a job had started (exit 4: wait for the next reading)."""
+        Every try at a stuck slot sets the back-off. It is an attempt too, unless the new status
+        shows the slot free, it never ran (code None: the record wasn't saved; or the command is
+        missing) or a job had started (exit 4)."""
         with self.lock:
             if code == 'timeout':
                 self.unsure_at = self.now()
-            if kind == 'repair' and stuck and code not in (4, 'missing'):
+            if kind == 'repair' and stuck:
                 episode = self.episode
-                episode['attempts'] += 1
+                episode['tries'] += 1
+                freed = reading is not None and extra_taken(reading) is False
+                if code not in (None, 4, 'missing') and not freed:
+                    episode['attempts'] += 1
                 ceiling = min(
                     BACKOFF_CAP_SECONDS,
-                    BACKOFF_BASE_SECONDS * 2 ** (episode['attempts'] - 1),
+                    BACKOFF_BASE_SECONDS * 2 ** (episode['tries'] - 1),
                 )
                 episode['next'] = self.now() + self.rng() * ceiling
 
@@ -1000,12 +1028,20 @@ class SandboxControl:
         if not enabled(self.o.state):
             return
         with self.lock:
-            wait = self.checking or self.unsure_at is not None or now < self.episode['next']
-        if wait or self.busy() or self.o.update_guard.active():
+            wait = (
+                self.checking
+                or self.unsure_at is not None
+                or now < self.episode['next']
+                or self.busy_locked()
+            )
+            seen = self.request_ids()
+        if wait or self.o.update_guard.active():
             return
-        self.repair_by_itself()
+        self.repair_by_itself(seen)
 
-    def repair_by_itself(self):
+    def repair_by_itself(self, seen):
+        """`seen`: the request IDs before the read below. A command sent during it (a Pause) may be
+        newer than its answer, so begin() then sends nothing."""
         fresh = self.look(force=True)  # the decision is made on a reading from now
         if not self.stuck(fresh) or self.refusal('repair', fresh, False, False):
             return
@@ -1015,7 +1051,7 @@ class SandboxControl:
         if not any(counts.values()):
             return
         try:
-            self.begin(str(uuid.uuid4()), '', 'repair', counts, 'recovery', True)
+            self.begin(str(uuid.uuid4()), '', 'repair', counts, 'recovery', True, seen)
         except manager.Busy:
             return
         log.info('Sandbox: repairing a stuck slot by itself')
@@ -1043,6 +1079,10 @@ class SandboxControl:
     def busy_locked(self):
         """busy() for a caller that holds self.lock."""
         return self.worker is not None and self.worker.is_alive()
+
+    def request_ids(self):
+        """The saved requests' IDs, oldest first (the caller holds self.lock)."""
+        return [r['id'] for r in self.requests]
 
     def send_pending(self, account, device, push, now):
         """Hand queued notices to the 'problems' channel (collector.notification_loop)."""
