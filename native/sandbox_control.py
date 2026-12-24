@@ -35,6 +35,7 @@ same counts; that this frees a slot is unproven. With the switch on, that repair
 (why='recovery'), never while a job runs, the Sandbox is paused or updating, an app update runs or
 another Sandbox command runs, with a back-off after every try, also one that changed nothing (the
 numbers of guardian_budget, copied here so this module stays public-safe; a test keeps them equal).
+Two repairs that didn't free the slot end it until a new episode: a pause, or an hour well.
 Pay and "inference held" are read for the card only.
 
 Public-safe: imports no Guardian module.
@@ -1027,7 +1028,8 @@ class SandboxControl:
         """One pass of the collector's Sandbox loop: read the status (at most every
         CHECK_SECONDS), queue the one notice of an episode, and, only with the switch on, repair a
         stuck slot by itself. Nothing is sent while a command runs, the outcome of one is unknown,
-        an app update runs, or the back-off hasn't run out; _repair then asks again, fresh."""
+        an app update runs, the back-off hasn't run out or this episode's notice was queued;
+        repair_by_itself then asks again, fresh."""
         if not self.watch.present():
             return
         reading = self.look()
@@ -1041,6 +1043,7 @@ class SandboxControl:
             wait = (
                 self.checking
                 or self.unsure_at is not None
+                or self.episode['noticed']  # two repairs didn't free it: a person has to look
                 or now < self.episode['next']
                 or self.busy_locked()
             )

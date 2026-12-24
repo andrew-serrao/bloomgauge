@@ -20,7 +20,7 @@ export const INFERENCE_HELD_TEXT =
   'Darkbloom isn’t serving models while a Sandbox job runs.';
 export const AUTO_LABEL = 'Repair the Sandbox when a slot is stuck';
 export const AUTO_LINE =
-  'Off unless you turn it on. After 5 minutes with more slots taken than jobs running, BloomGauge runs the installer again, waiting longer between tries.';
+  'Off unless you turn it on. After 5 minutes with more slots taken than jobs running, BloomGauge runs the installer again. If two tries don’t free the slot, it stops and sends one notice.';
 export const UNCONFIRMED =
   'Not confirmed. Check the Sandbox before trying again.';
 export const INTERRUPTED = 'Interrupted · checking…';

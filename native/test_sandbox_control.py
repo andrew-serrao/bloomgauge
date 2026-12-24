@@ -886,16 +886,16 @@ class StuckTests(Base):
 
     def next_attempt(self, control):
         """Tick a minute at a time until one more repair has been sent; the back-off it set."""
-        before = control.episode['attempts']
+        before = control.episode['tries']
         for _ in range(60):
             self.step(control)
-            if control.episode['attempts'] > before:
+            if control.episode['tries'] > before:
                 return control.episode['next'] - self.clock[0]
         self.fail('no repair was sent')
 
     def test_backoff_grows_and_one_hour_of_health_resets_it(self):
         self.switch()
-        control = self.control('stuck', repairs=False)
+        control = self.control('stuck', exit=4)  # refused each time, so no repair has failed
         self.assertAlmostEqual(self.next_attempt(control), 60, delta=2)
         # the slot stays taken for good; each try waits at most the ceiling (rng is 1.0 here)
         for want in (120, 240, 480, 960, 1800, 1800):
@@ -956,19 +956,34 @@ class StuckTests(Base):
     def test_a_timeout_blocks_sends_until_a_fresh_status(self):
         self.switch()
         control = self.control('stuck', repairs=False)
-        self.step(control, 6)
+        self.step(control, 5)
         with mock.patch.object(sc, 'SETUP_TIMEOUT', 1):
             self.db.sandbox['hang'] = True
-            self.clock[0] = control.episode['next'] + 1
-            control.tick()
-            control.worker.join(30)
+            self.step(control)
         self.assertIsNotNone(control.unsure_at)
-        count = len(self.repairs())
+        self.assertEqual(len(self.repairs()), 1)
         self.db.sandbox['hang'] = False
         self.clock[0] = control.episode['next'] + 1
         control.unsure_at = self.clock[0] + 1000  # no status has answered since
-        control.tick()
-        self.assertEqual(len(self.repairs()), count)
+        self.step(control, 1, seconds=0)
+        self.assertEqual(len(self.repairs()), 1)
+        control.unsure_at = None
+        self.step(control, 1, seconds=0)
+        self.assertEqual(len(self.repairs()), 2)
+
+    def test_a_slot_that_never_frees_gets_two_repairs_until_a_new_episode(self):
+        self.switch()
+        control = self.control('stuck', repairs=False)
+        self.step(control, 24 * 60, seconds=60)
+        self.assertEqual((len(self.repairs()), len(control.notices)), (2, 1))
+        control = self.again()  # a restart is no new episode
+        self.step(control, 10)
+        self.assertEqual(len(self.repairs()), 2)
+        self.db.sandbox['state'] = 'paused'
+        self.step(control)
+        self.db.sandbox['state'] = 'ready'
+        self.step(control, 6)
+        self.assertEqual(len(self.repairs()), 3)
 
     def test_one_notice_per_episode_after_the_second_failed_repair(self):
         self.switch()
