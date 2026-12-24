@@ -53,6 +53,7 @@ import { loginProblem } from '@/lib/darkbloom-signin';
 import { DarkbloomSetupArea } from '@/components/dashboard/getting-ready';
 import { DarkbloomScreen } from '@/components/dashboard/darkbloom-remove';
 import { DiskWritesCard } from '@/components/dashboard/disk-writes';
+import { SandboxCard } from '@/components/dashboard/sandbox-card';
 import { earningsErrorShown, readDarkbloomSetup } from '@/lib/darkbloom-setup';
 import { recordedHistory } from '@/lib/history-start';
 import { countingText } from '@/lib/glossary';
@@ -945,6 +946,9 @@ function DashboardContent() {
                 <DiskWritesCard
                   active={visible('this-mac') && tab === 'mac'}
                 />
+              </section>
+              <section id="sandbox" className="screen-section">
+                <SandboxCard active={visible('this-mac') && tab === 'mac'} />
               </section>
               <section id="darkbloom" className="screen-section">
                 <DarkbloomScreen
