@@ -82,6 +82,10 @@ const CONFIRM_TITLE = {
   repair: 'Repair the Sandbox?',
   slots: 'Change jobs at a time?',
 } as const;
+/** The box opens below the rows, so a short window would hide it. Stable, so a poll never scrolls. */
+const showConfirm = (box: HTMLElement | null) => {
+  box?.scrollIntoView({ block: 'nearest' });
+};
 const CONFIRM_BUTTON = {
   pause: 'Pause',
   resume: 'Resume',
@@ -326,6 +330,8 @@ export function SandboxCardView({
       </StdRows>
       {asking && (
         <div
+          key={asking}
+          ref={showConfirm}
           className="notice provider-confirm"
           role="group"
           aria-label={`Confirm: ${CONFIRM_TITLE[asking]}`}
