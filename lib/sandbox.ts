@@ -239,7 +239,7 @@ export const sandboxBusy = (v: SandboxView | null): boolean =>
 export const readingText = (v: SandboxView, now?: number): string | null =>
   v.stale && v.readAt !== null ? `Last read ${ageText(v.readAt, now)}` : null;
 
-/** The state line: "Ready for jobs", "Running 1 job", "Paused: no new jobs", "Stopped", or the
+/** The state line: "Ready for jobs", "Running 1 job", "Paused: 1 job finishing", "Stopped", or the
  * state's own text (with Darkbloom's `detail`). */
 export function stateText(v: SandboxView): string {
   if (!v.state)
@@ -247,18 +247,20 @@ export function stateText(v: SandboxView): string {
       ? 'Not readable right now'
       : 'Not available';
   const jobs = v.jobsRunning;
+  const count = jobs === 1 ? '1 job' : jobs ? `${jobs} jobs` : null;
   const detail = v.detail ? `: ${v.detail}` : '';
   switch (v.state) {
     case 'ready':
-      return 'Ready for jobs';
+      if (count) return `Running ${count}`;
+      return v.accepting === false
+        ? `Not taking jobs right now${detail}`
+        : 'Ready for jobs';
     case 'running':
-      return jobs === 1
-        ? 'Running 1 job'
-        : jobs
-          ? `Running ${jobs} jobs`
-          : 'Running jobs';
+      return `Running ${count ?? 'jobs'}`;
     case 'paused':
-      return 'Paused: no new jobs';
+      return count
+        ? `Paused: ${count} finishing, no new jobs`
+        : 'Paused: no new jobs';
     case 'stopped':
       return 'Stopped';
     case 'error':

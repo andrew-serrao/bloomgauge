@@ -6,8 +6,8 @@ change it, so this module reads `darkbloom sandbox status --json` and, after the
 runs `darkbloom sandbox pause`, `resume` and `setup` (never any other `sandbox` command).
 
 What it reads. Only an allowlist of the documented fields (parse): the state, its detail text, the
-version, the slot counts, running jobs, image downloads, whether the Sandbox accepts jobs, when it
-last looked for an update, and, only when present and well formed, the number of workspaces and
+version, the slot counts, running jobs, image downloads, whether the Sandbox accepts jobs, and,
+only when present and well formed, the number of workspaces and
 the VM cache size. `host_id`, `console_url`, disk paths and the root and detail texts of `disks`,
 `cache` and `workspaces` never leave this module. Nothing under ~/DarkbloomSandbox is read: the
 folder only has to exist (no folder, no card).
@@ -72,6 +72,7 @@ PAUSE_TIMEOUT = 60  # pause and resume are bound to 60 s
 SETUP_TIMEOUT = 15 * 60
 REQUESTS_KEPT = 16
 SETTLE_READS = 10  # the status can lag a finished command by a second: read again, 1 s apart
+SETTLE_S = 10  # and start no further read after this long: one read can take 15 s
 TICK_SECONDS = 15  # the watch's pass; the status itself is read every CHECK_SECONDS
 PAY_SECONDS = 60  # the pay rows are read at most this often
 PAY_DAYS = 7
@@ -235,13 +236,13 @@ def parse(document):
     for entry in document.get('images') if isinstance(document.get('images'), list) else []:
         if not isinstance(entry, dict) or entry.get('platform') not in PLATFORMS:
             continue
-        progress = entry.get('progress')
-        ok = type(progress) in (int, float) and math.isfinite(progress) and 0 <= progress <= 100
+        progress = entry.get('progress')  # 0 to 1
+        ok = type(progress) in (int, float) and math.isfinite(progress) and 0 <= progress <= 1
         images.append(
             {
                 'platform': entry['platform'],
                 'state': text(entry.get('state'), 40),
-                'progress': progress if ok else None,
+                'progress': progress * 100 if ok else None,
             }
         )
     workspaces = document.get('workspaces')
@@ -987,10 +988,13 @@ class SandboxControl:
                 status, detail = 'failed', NOT_SAVED
                 return
             code = self.send(kind, counts, why)
+            sent = time.monotonic()
             for left in reversed(range(SETTLE_READS)):
                 reading = self.look(force=True)
                 status, detail = self.outcome(kind, code, reading, counts, stuck)
                 if status == 'done' or code != 0 or not left:
+                    break
+                if time.monotonic() - sent >= SETTLE_S:
                     break
                 self.wait(1)
         except Exception:

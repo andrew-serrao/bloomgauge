@@ -17,7 +17,7 @@ BloomGauge runs beside Darkbloom on the provider's Mac. Darkbloom's privacy rest
 | `~/.darkbloom/watchdog.log` | Darkbloom's own restart history, for Keep this Mac earning's checks and reports | `guardian_*.py` |
 | `~/.darkbloom/auth_token` | Sent only to `api.darkbloom.dev/v1/provider/account-earnings` to read the owner's own earnings | `collector.py` (`fetch_earnings`) |
 | `~/.darkbloom/local.json` | Address of Darkbloom's authenticated local endpoint; refused unless private to the user and on loopback | `prewarm.py` |
-| `darkbloom sandbox status --json`, at most once a minute and again around each command, only when the Sandbox add-on's folder exists | Sandbox state, job slots, images, disk use. Its host ID, console link and paths are dropped (its one free-text `detail`, up to 200 characters, is shown as Darkbloom wrote it); the output of every Sandbox command is read and never logged | `sandbox_control.py` |
+| `darkbloom sandbox status --json`, at most once a minute, just before each command, and up to 10 times after it, only when the Sandbox add-on's folder exists | Sandbox state, job slots, images, disk use. Its host ID, console link and paths are dropped (its one free-text `detail`, up to 200 characters, is shown as Darkbloom wrote it); the output of every Sandbox command is read and never logged | `sandbox_control.py` |
 | Darkbloom's LaunchAgent plist and `provider.toml` | The model and options Darkbloom runs with | `optimizer.py`, `model_slots.py` |
 
 ## What it runs

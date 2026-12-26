@@ -4,6 +4,7 @@ Everything runs against fake_darkbloom's Sandbox in temporary folders: no real `
 command, no real add-on. Names, hosts and paths in the fake's documents are placeholders."""
 
 import copy
+import itertools
 import json
 import logging
 import subprocess
@@ -94,6 +95,11 @@ class Base(unittest.TestCase):
 class ParseTests(unittest.TestCase):
     def doc(self, **changes):
         return {'schema': 1, 'state': 'ready', **changes}
+
+    def test_image_progress_is_a_share_from_0_to_1(self):
+        for sent, kept in ((0.42, 42), (0, 0), (1, 100), (None, None), (42, None), (True, None)):
+            image = {'platform': 'macos', 'state': 'downloading', 'progress': sent}
+            self.assertEqual(sc.parse(self.doc(images=[image]))['images'][0]['progress'], kept)
 
     def test_unknown_schema_or_missing_state_is_nothing(self):
         for document in (
@@ -1209,6 +1215,34 @@ class ReviewTests(Base):
             self.result(self.act(control, action='resume')), ('done', sc.DONE['resume'])
         )
         self.assertEqual(self.waits, [1])
+
+    def unsettled(self, code=0):
+        """A resume that leaves the status paused: the result and how many reads followed it."""
+        control = self.control('paused')
+        run = self.db.run
+
+        def runner(argv, **kwargs):
+            done = run(argv, **kwargs)
+            if argv[2:3] == ['resume']:
+                self.db.sandbox.update(state='paused', calls=[])
+                done.returncode = code
+            return done
+
+        self.o.runner = runner
+        return self.result(self.act(control, action='resume')), len(self.reads())
+
+    def test_a_resume_that_never_shows_stops_after_ten_reads(self):
+        self.assertEqual(self.unsettled(), (('failed', sc.NOT_REACHED), 10))
+        self.assertEqual(self.waits, [1] * 9)
+
+    def test_slow_reads_stop_after_ten_seconds(self):
+        with mock.patch.object(sc.time, 'monotonic', side_effect=itertools.count(0, 6).__next__):
+            self.assertEqual(self.unsettled()[0], ('failed', sc.NOT_REACHED))
+        self.assertLess(len(self.waits), 3)
+
+    def test_a_failed_command_is_read_once(self):
+        (status, _), reads = self.unsettled(code=1)
+        self.assertEqual((status, reads, self.waits), ('failed', 1, []))
 
     def test_the_switch_or_an_update_changing_during_the_forced_read_sends_nothing(self):
         for change in (
