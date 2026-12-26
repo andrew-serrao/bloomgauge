@@ -112,6 +112,20 @@ class ParseTests(unittest.TestCase):
         ):
             self.assertIsNone(sc.parse(document), document)
 
+    def test_detail_never_carries_a_link_or_a_path(self):
+        link = 'Approve at https://console.example/device?code=ABCD-1234'
+        for state in sc.QUIET:
+            self.assertIsNone(sc.parse(self.doc(state=state, detail=link))['detail'], state)
+        for state in ('ready', 'error', 'some_new_state'):
+            reading = sc.parse(self.doc(state=state, detail=link))
+            self.assertEqual(reading['detail'], 'Approve at …', state)
+        for said, shown in (
+            ('No room in /Users/someone/vm, 3 GB left', 'No room in … 3 GB left'),
+            ('The agent stopped answering', 'The agent stopped answering'),
+        ):
+            reading = sc.parse(self.doc(state='error', detail=said))
+            self.assertEqual(reading['detail'], shown)
+
     def test_an_unknown_state_is_read_but_not_known(self):
         reading = sc.parse(self.doc(state='hibernating'))
         self.assertEqual((reading['state'], reading['known']), ('hibernating', False))

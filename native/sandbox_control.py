@@ -5,8 +5,8 @@ people's jobs in virtual machines on this Mac. Its own CLI is the only supported
 change it, so this module reads `darkbloom sandbox status --json` and, after the person confirms,
 runs `darkbloom sandbox pause`, `resume` and `setup` (never any other `sandbox` command).
 
-What it reads. Only an allowlist of the documented fields (parse): the state, its detail text, the
-version, the slot counts, running jobs, image downloads, whether the Sandbox accepts jobs, and,
+What it reads. Only an allowlist of the documented fields (parse): the state, its detail text (see
+public), the version, the slot counts, running jobs, image downloads, whether the Sandbox accepts jobs, and,
 only when present and well formed, the number of workspaces and
 the VM cache size. `host_id`, `console_url`, disk paths and the root and detail texts of `disks`,
 `cache` and `workspaces` never leave this module. Nothing under ~/DarkbloomSandbox is read: the
@@ -49,6 +49,7 @@ import logging
 import math
 import pathlib
 import random
+import re
 import sqlite3
 import subprocess
 import threading
@@ -99,6 +100,7 @@ STATES = (
     'not_installed waiting_for_approval waitlisted enrolling downloading_images ready running '
     'paused updating stopped error'
 ).split()
+QUIET = tuple(s for s in STATES if s not in ('ready', 'error'))  # the card shows no `detail` here
 ENROLLING = ('waiting_for_approval', 'waitlisted', 'enrolling')  # `setup` opens a browser here
 CAN_PAUSE = ('ready', 'running', 'downloading_images')
 HEALTHY = ('ready', 'running', 'paused', 'downloading_images', 'updating')
@@ -188,6 +190,11 @@ def text(value, limit):
     return out[:limit] or None
 
 
+def public(said):
+    """`said` with each word holding a link or a path as "…": this text also goes to the phone."""
+    return re.sub(r'\S*[/~]\S*', '…', said) if said else None
+
+
 def count(value):
     """A whole number from 0, else None (a boolean is not one)."""
     return value if type(value) is int and value >= 0 else None
@@ -255,7 +262,7 @@ def parse(document):
         'installed': installed if isinstance(installed, bool) else state != 'not_installed',
         'state': state,
         'known': state in STATES,
-        'detail': text(document.get('detail'), 200),
+        'detail': None if state in QUIET else public(text(document.get('detail'), 200)),
         'version': text(document.get('version'), 40),
         'slots': slots,
         'totals': {n: slots[n]['total'] for n in PLATFORMS} if slots else None,
