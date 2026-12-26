@@ -53,6 +53,7 @@ class Base(unittest.TestCase):
             save=lambda: None,
         )
         self.clock = [1_800_000_000.0]
+        self.waits = []
         (self.mac.home / sc.FOLDER).mkdir()
         patcher = mock.patch.object(bloom_events, 'emit')
         self.emit = patcher.start()
@@ -69,6 +70,7 @@ class Base(unittest.TestCase):
             clock=lambda: self.clock[0],
             identity=lambda: ('owner', 'device'),
             rng=lambda: 1.0,  # the longest back-off
+            wait=self.waits.append,
         )
 
     def sent(self):
@@ -1187,6 +1189,26 @@ class ReviewTests(Base):
         self.assertEqual(
             self.result(self.act(control, action='resume')), ('done', sc.DONE['resume'])
         )
+
+    def test_a_status_that_lags_a_finished_resume_is_read_again(self):
+        control = self.control('paused')
+        run = self.db.run
+
+        def runner(argv, **kwargs):
+            done = run(argv, **kwargs)
+            if argv[2:3] == ['resume']:
+                self.db.sandbox['state'] = 'paused'
+            return done
+
+        def wait(seconds):
+            self.waits.append(seconds)
+            self.db.sandbox['state'] = 'ready'
+
+        self.o.runner, control.wait = runner, wait
+        self.assertEqual(
+            self.result(self.act(control, action='resume')), ('done', sc.DONE['resume'])
+        )
+        self.assertEqual(self.waits, [1])
 
     def test_the_switch_or_an_update_changing_during_the_forced_read_sends_nothing(self):
         for change in (

@@ -71,6 +71,7 @@ STATUS_TIMEOUT = 15  # `sandbox status` answers within 10 s
 PAUSE_TIMEOUT = 60  # pause and resume are bound to 60 s
 SETUP_TIMEOUT = 15 * 60
 REQUESTS_KEPT = 16
+SETTLE_READS = 10  # the status can lag a finished command by a second: read again, 1 s apart
 TICK_SECONDS = 15  # the watch's pass; the status itself is read every CHECK_SECONDS
 PAY_SECONDS = 60  # the pay rows are read at most this often
 PAY_DAYS = 7
@@ -419,8 +420,9 @@ def number(value):
 
 
 class SandboxControl:
-    def __init__(self, optimizer, clock=None, identity=None, rng=None):
+    def __init__(self, optimizer, clock=None, identity=None, rng=None, wait=time.sleep):
         self.o = optimizer
+        self.wait = wait
         self.identity = identity or (lambda: ('', ''))  # (account, device) for the pay rows
         self.rng = rng or random.random
         self.now = clock or (lambda: time.time())  # looked up at each call: a test's clock applies
@@ -985,8 +987,12 @@ class SandboxControl:
                 status, detail = 'failed', NOT_SAVED
                 return
             code = self.send(kind, counts, why)
-            reading = self.look(force=True)
-            status, detail = self.outcome(kind, code, reading, counts, stuck)
+            for left in reversed(range(SETTLE_READS)):
+                reading = self.look(force=True)
+                status, detail = self.outcome(kind, code, reading, counts, stuck)
+                if status == 'done' or code != 0 or not left:
+                    break
+                self.wait(1)
         except Exception:
             log.exception('Sandbox: %s failed', kind)
             status, detail = 'unknown', UNREAD_AFTER
