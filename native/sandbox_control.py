@@ -223,7 +223,7 @@ def parse(document):
 
     {'installed', 'state', 'known' (a state of the table), 'detail', 'version', 'slots',
      'totals' ({'linux', 'macos'} or None), 'jobsRunning', 'accepting', 'images', 'workspaces',
-     'cache', 'lastUpdateCheck', 'disks' (how many)}"""
+     'cache', 'disks' (how many)}"""
     if not isinstance(document, dict) or document.get('schema') != 1:
         return None
     state = text(document.get('state'), 40)
@@ -266,7 +266,6 @@ def parse(document):
         'cache': {'usedBytes': used, 'maxBytes': most}
         if count(used) is not None and count(most) and used <= most
         else None,
-        'lastUpdateCheck': text(document.get('last_update_check'), 40),
         'disks': len(disks) if isinstance(disks, list) else None,
     }
 
@@ -687,7 +686,6 @@ class SandboxControl:
             images=reading['images'],
             workspaces=reading['workspaces'],
             cache=reading['cache'],
-            lastUpdateCheck=reading['lastUpdateCheck'],
             readAt=reading['readAt'],
             stale=stale,
             blocker=general,
@@ -1161,7 +1159,6 @@ def unavailable(remote=False, reason='unavailable', now=None):
         'images': [],
         'workspaces': None,
         'cache': None,
-        'lastUpdateCheck': None,
         'readAt': None,
         'stale': False,
         'checking': False,

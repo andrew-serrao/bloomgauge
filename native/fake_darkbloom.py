@@ -1313,7 +1313,7 @@ class FakeDarkbloom:
         doc = {
             'schema': 1, 'installed': True, 'version': s['version'], 'state': s['state'],
             'detail': s['detail'], 'accepting': s['accepting'], 'jobs_running': s['jobs_running'],
-            'last_update_check': '2026-01-01T00:00:00Z',
+            'last_update_check': 1767225600,
             'host_id': 'host-0000', 'console_url': 'https://console.example.test/h/host-0000',
             'disks': [{'name': 'disk-a', 'path': '/Volumes/Example/Sandbox', 'root': '/Example'}],
             'images': s['images'], 'agent_sessions': s['agent_sessions'],
@@ -1330,7 +1330,7 @@ class FakeDarkbloom:
             for name in s['report_slots']:
                 doc['slots'][name] = {'total': s[name]}
                 if reports:
-                    doc['slots'][name]['free'] = s[name] - s['used'][name]
+                    doc['slots'][name]['free'] = s[name] - s['used'][name] if s['accepting'] else 0
         return json.dumps(doc), 0
 
     def sandbox_command(self, argv, args, kwargs):

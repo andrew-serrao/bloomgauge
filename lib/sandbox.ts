@@ -283,9 +283,9 @@ export const stateWarn = (v: SandboxView): boolean =>
   v.stuck || v.state === 'stopped' || v.state === 'error';
 
 /** "macOS 1 of 2 in use", "Linux 0 of 3 in use". A platform with no slots, or none reported,
- * is left out. */
+ * is left out. While paused, Darkbloom reports every slot as taken: no lines then. */
 export function slotLines(v: SandboxView): string[] {
-  if (!v.slots) return [];
+  if (!v.slots || v.accepting === false) return [];
   return (['macos', 'linux'] as const).flatMap((p) => {
     const s = v.slots?.[p];
     if (!s || s.total <= 0 || s.free === null) return [];
