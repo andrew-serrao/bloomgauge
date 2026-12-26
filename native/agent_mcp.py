@@ -220,6 +220,10 @@ def alerts(_args):
     return {'alerts': get('/api/notifications'), 'demand': get('/api/demand-alerts')}
 
 
+def sandbox(_args):
+    return get('/api/sandbox')
+
+
 def request_id():
     return str(uuid.uuid4())
 
@@ -389,6 +393,16 @@ TOOLS = [
         'Current BloomGauge alerts and demand alerts for this Mac.',
         NONE,
         alerts,
+    ),
+    (
+        'get_sandbox',
+        (
+            'The Darkbloom Sandbox on this Mac: whether it is ready, running or paused, its job '
+            'slots, any stuck slot, whether it repairs itself, and its recent pay. Read only: '
+            'pausing, repairing and changing slots are done in the BloomGauge window.'
+        ),
+        NONE,
+        sandbox,
     ),
 ]
 # Changes: (name, description, schema, fn), each one a change the owner's phone can make.

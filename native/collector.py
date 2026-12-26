@@ -75,6 +75,7 @@ import darkbloom_card
 import nudge_key
 import agent_access
 import model_slots
+import sandbox_control
 import switch_rules
 import update_remote
 import app_restart
@@ -802,6 +803,9 @@ class Collector:
         # the person confirms (Mac or phone), then a plain restart (model_slots.py).
         self.model_slots = model_slots.attach(self.optimizer)
         self.optimizer.model_slots = self.model_slots  # the Guardian card names a rotation
+        # More → This Mac → Sandbox: status, Pause and Resume, jobs at a time, Repair through the
+        # `darkbloom sandbox` commands, after the person confirms (sandbox_control.py).
+        self.sandbox_control = sandbox_control.attach(self.optimizer, self.demand_identity)
         # Control → Manager Switching Rules (beta 52): your own points for leaving home and coming back,
         # on the Mac and the owner's phone; the Manager's own RuleData (switch_rules.py).
         self.switch_rules = switch_rules.attach(self.optimizer)
@@ -1183,6 +1187,8 @@ class Collector:
         ]
         # My Macs' reads of the other Macs: asleep until the page, the phone or the browser view asks.
         loops.append(lambda: self.machines.loop(self.stop))
+        if self.sandbox_control is not None:  # reads the Sandbox status, watches for a stuck slot
+            loops.append(lambda: self.sandbox_control.loop(self.stop))
         if self.feature_counts.enabled:  # its own thread: the site never holds anything up
             loops.append(lambda: self.feature_counts.loop(self.stop))
         if self.activity_sharing.enabled:  # its own thread: the site never holds anything up
@@ -1718,6 +1724,10 @@ class Collector:
                     self.optimizer.stall.send_pending(
                         account, device, self.alerts.channel('problems'), now
                     )
+                    if self.sandbox_control is not None:  # a slot a repair did not free
+                        self.sandbox_control.send_pending(
+                            account, device, self.alerts.channel('problems'), now
+                        )
                     pause = getattr(self.optimizer, 'pause_on_battery', None)
                     if pause is not None:  # a pause that could not be undone (guardian_pause)
                         pause.send_pending(account, device, self.alerts.channel('problems'), now)
@@ -3097,6 +3107,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if model_slots.handle_post(self):  # Mac or owner's phone; own action header
             return
+        if sandbox_control.handle_post(self):  # Mac; the phone only pauses and resumes
+            return
         if switch_rules.handle_post(self):  # Mac or owner's phone; own action header
             return
         if app_restart.handle_post(self):  # Mac, owner's phone or the app; own action header
@@ -3918,6 +3930,8 @@ class Handler(BaseHTTPRequestHandler):
         if browser_view.handle_get(self, path):  # the link only on the Mac, with the cookie
             return
         if model_slots.handle_get(self, path):
+            return
+        if sandbox_control.handle_get(self, path):
             return
         if switch_rules.handle_get(self, path):
             return

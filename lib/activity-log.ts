@@ -244,6 +244,9 @@ export const WORDS: Record<string, Record<string, string>> = {
     enable: 'Enabled Darkbloom’s launch agent',
     hold: 'Paused Darkbloom (models unloaded, still connected)',
     release: 'Released the pause on Darkbloom',
+    'sandbox-pause': 'Paused Sandbox jobs',
+    'sandbox-resume': 'Resumed Sandbox jobs',
+    'sandbox-setup': 'Ran the Sandbox installer',
     other: 'Sent Darkbloom a command',
   },
   result: {
@@ -399,6 +402,7 @@ export const WORDS: Record<string, Record<string, string>> = {
     machines: 'My Macs',
     'pay-levels': 'Pay levels',
     'agent-access': 'Let your agent make changes',
+    sandbox: 'Sandbox repair',
     other: 'A setting',
   },
   control: {

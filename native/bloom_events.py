@@ -133,10 +133,11 @@ STATUSES = _words(
 # sent or refused first: command_models, command_switch, restart_service, run_force_restart,
 # bootstrap_service and enable_service (launchctl) in optimizer.py, provider_control.py,
 # darkbloom_setup.py (login, logout), autopilot_view.py, guardian_idle.py write_cli (idle);
-# hold and release (`darkbloom addon hold|release`) in guardian_pause.py.
+# hold and release (`darkbloom addon hold|release`) in guardian_pause.py, sandbox-pause,
+# sandbox-resume and sandbox-setup (`darkbloom sandbox pause|resume|setup`) in sandbox_control.py.
 COMMAND_KINDS = _words(
     'start stop restart restart-force switch models status autopilot-on autopilot-off idle '
-    'login logout bootstrap enable hold release'
+    'login logout bootstrap enable hold release sandbox-pause sandbox-resume sandbox-setup'
 )
 
 # RESULTS: how a command ended (darkbloom.cmd result). 'refused*' means it was not sent: the
@@ -212,7 +213,7 @@ STALL_STEPS = _words('probe restart unstarted escape hold')
 SETTINGS = _words(
     'switch-rules switch-rules-week model-slots notifications notifications-native '
     'demand-alerts-notifications browser-view remote nudge-key energy-tariff guardian-alarm '
-    'usage pay-sharing feature-counts setup-counts machines pay-levels agent-access'
+    'usage pay-sharing feature-counts setup-counts machines pay-levels agent-access sandbox'
 )
 # ESTIMATE_SOURCES: where an expected-pay estimate's inputs came from (estimate.input source):
 # this Mac's own history, Macs of its class, or the network as a whole (Projections lane, Oct 27).

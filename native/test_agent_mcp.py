@@ -38,6 +38,12 @@ class ProtocolTests(unittest.TestCase):
         for t in tools:
             self.assertEqual(t['annotations']['readOnlyHint'], t['name'] in reads, t['name'])
 
+    def test_the_sandbox_is_read_only_for_the_agent(self):
+        reads = {name for name, *_ in agent_mcp.TOOLS}
+        self.assertIn('get_sandbox', reads)
+        changes = {name for name, *_ in agent_mcp.CHANGES}
+        self.assertFalse([n for n in changes if 'sandbox' in n or 'repair' in n])
+
     def test_unknown_protocol_gets_latest(self):
         (init,) = rpc(
             {

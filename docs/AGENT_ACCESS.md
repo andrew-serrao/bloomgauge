@@ -41,6 +41,7 @@ It uses the Python that comes with BloomGauge, so nothing else needs installing.
 | `get_network` | Darkbloom prices per token and each model's last day of demand |
 | `get_activity_log` | This Mac's Activity log (`limit`, `kind`) |
 | `get_alerts` | BloomGauge alerts and demand alerts |
+| `get_sandbox` | The Darkbloom Sandbox: state, job slots, any stuck slot, whether it repairs itself, recent pay. Read only: the agent cannot pause, repair or change slots |
 
 Expected pay is an estimate, not a promise.
 
